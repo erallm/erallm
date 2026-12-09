@@ -1,6 +1,6 @@
 # erallm.dev
 
-Source of [erallm.dev](https://erallm.dev). A [Void](https://github.com/voidzero-dev/void) project (Vite 8 + React 19) with `output: "static"`: the page prerenders to HTML at build time and only a few islands ship JavaScript (Pareto chart, memory fit slider with the wish form, copy buttons, analytics loader). No web fonts, no third-party script origins, no inline script or style.
+Source of [erallm.dev](https://erallm.dev). A [Void](https://github.com/voidzero-dev/void) project (Vite 8 + React 19) with `output: "static"`: the page prerenders to HTML at build time and only a few islands ship JavaScript (Pareto chart, memory fit slider with the wish form, copy buttons, analytics loader). No web fonts, no inline script or style, and strict CSP (`script-src` allows only `'self'` and Cloudflare's SRI-verified Web Analytics beacon).
 
 ```text
 website/
@@ -66,13 +66,14 @@ One-time setup, by an owner of the Cloudflare account that holds the `erallm.dev
 2. Create an API token with **Account → Cloudflare Pages → Edit** and add repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
 3. In **Workers & Pages → erallm-site → Custom domains**, add `erallm.dev` and `www.erallm.dev`. Add a **Redirect Rule** (`www.erallm.dev/*` → `https://erallm.dev/${1}`, 301) and turn on **Always Use HTTPS**.
 
-## Analytics (PostHog)
+## Analytics (PostHog + Cloudflare Web Analytics)
 
 `src/lib/analytics.ts` loads `posthog-js` after the page loads, and only when the build has `VITE_POSTHOG_KEY`. Without it (local builds, forks) the SDK is tree-shaken out entirely. With it, the SDK adds about 130 KB gzip, fetched after first paint.
 
 - Privacy: `cookieless_mode: "always"` (no cookies or localStorage; PostHog derives visitor identity from a server-side hash), Do Not Track respected, no session replay, surveys or external scripts. The wish form collects platform, memory size and two optional free-text fields; no email.
-- Transport: the SDK posts to `/relay/*` on erallm.dev, which `functions/relay/[[path]].ts` forwards to PostHog. The CSP stays `'self'`.
+- Transport: the SDK posts to `/relay/*` on erallm.dev, which `functions/relay/[[path]].ts` forwards to PostHog. `connect-src` stays `'self'`.
 - Events: `$pageview`, `$pageleave`, autocapture clicks, plus `fit_checked`, `wish_submitted`, `pareto_point_pinned`, `pareto_axis_changed`, `code_copied`.
+- Cloudflare Web Analytics (Core Web Vitals / RUM): enabled via Cloudflare **Automatic Setup** on the proxied `erallm.dev` zone rather than a manual HTML snippet, so Cloudflare injects `https://static.cloudflareinsights.com/beacon.min.js/v...` with automatic `sha512` Subresource Integrity (SRI) and reports to same-origin `/cdn-cgi/rum`. `public/_headers` permits `https://static.cloudflareinsights.com` in `script-src` (origin-scoped so versioned `/beacon.min.js/v...` paths match W3C CSP3 path rules) while keeping `connect-src 'self'`.
 
 Setup: create a PostHog project, turn on **cookieless mode** in its settings (otherwise PostHog drops cookieless events), then set repository variables `POSTHOG_KEY` (`phc_...`) and `POSTHOG_REGION` (`us` or `eu`), and the Pages environment variable `POSTHOG_REGION` for the relay.
 
@@ -83,7 +84,7 @@ Do not also connect the Pages project to Git: the workflow is the single deploy 
 - Every number comes from `src/data/metrics.ts` and must match `README.md` and the evidence it cites. The hero, footer, page metadata and charts read it directly. Prose that repeats numbers is written by hand: the FAQ and roadmap in `src/components/sections.tsx`, `public/llms.txt` and the baked-in `public/og.png` (source `og-src/og.html`). When a number changes, update `metrics.ts`, that prose, `public/llms.txt`, `README.md`, `docs/hf_model_cards/Qwen4-35B-A3B-EraLLM-4.2bpw.md` and `docs/hf_model_cards/Qwen4-35B-A3B-EraLLM-3.3bpw.md` in the same commit.
 - Never add a number that is not in the evidence. Pending results stay "pending".
 - Hashed files under `/assets/` are cached for a year as immutable. Figures under `/fig/` are cached for a day; give a changed figure a new filename.
-- The CSP allows only same-origin scripts and styles. Do not use React `style` props in server-rendered markup (they become inline `style` attributes), inline `<script>` code, or third-party embeds. Size bars with SVG attributes instead. JSON data blocks (`application/ld+json`) are fine.
+- The CSP allows same-origin scripts and styles plus Cloudflare's auto-injected Web Analytics beacon (`https://static.cloudflareinsights.com`); `connect-src` stays `'self'`. Do not use React `style` props in server-rendered markup (they become inline `style` attributes), inline `<script>` code, or third-party embeds. Size bars with SVG attributes instead. JSON data blocks (`application/ld+json`) are fine.
 - After `npm run build`, confirm `dist/client/index.html` has no `<script>` without `src` other than the JSON-LD block and no `style="` attribute.
 - Keep `<title>` 30-60 characters and the meta description 120-160 characters; keep one `<h1>`.
 - Re-render `og.png` after editing `og-src/og.html` with headless Chrome at a 1200x630 window.
