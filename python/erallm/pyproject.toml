@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "erallm"
-version = "0.1.0"
+version = "0.1.1"
 description = "EraLLM Python meta-package (installs erallm-format and erallm-quant)"
 readme = "README.md"
 license = "Apache-2.0"
@@ -23,16 +23,16 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "erallm-format>=0.1.0,<0.2.0",
-    "erallm-quant>=0.1.0,<0.2.0",
+    "erallm-format>=0.1.1,<0.2.0",
+    "erallm-quant>=0.1.1,<0.2.0",
 ]
 
 [project.optional-dependencies]
 torch = [
-    "erallm-quant[torch]>=0.1.0,<0.2.0",
+    "erallm-quant[torch]>=0.1.1,<0.2.0",
 ]
 eval = [
-    "erallm-eval>=0.1.0,<0.2.0",
+    "erallm-eval>=0.1.1,<0.2.0",
 ]
 
 [project.urls]

@@ -6,14 +6,21 @@ All notable changes to EraLLM public interfaces, defaults, and format contracts 
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-09
+
+### Changed
+- `runtime,release`: Label 0-GPU Linux release binaries with `-nocuda`, add actionable `cargo install --locked erallm --features cuda` recovery guidance in the CUDA stub error, auto-discover `nvcc` on `PATH` and `/opt/cuda` in `erallm-cuda`, and add the `erallm` Python meta-package alongside OIDC PyPI release automation.
+
 ### Fixed
-- Resolve `cargo-deny` workspace path-dependency wildcard bans by adding explicit workspace crate versions (`0.1.0`) and updating yanked `serde` (`1.0.229` -> `1.0.230`).
+- Bundle `LICENSE` and `THIRD_PARTY_NOTICES.md` in every Rust crate and Python package (PEP 639) for registry publishing.
+- Resolve `cargo-deny` workspace path-dependency wildcard bans by adding explicit workspace crate versions and updating yanked `serde` (`1.0.229` -> `1.0.230`).
 - Fix Python 3.11 (`numpy 2.4.6`) `pyright` return type in `erallm_quant.seq.ple_table.unpack_bytes_to_states`.
 - Include synthetic `LICENSE` fixture in `quant/tests/_synth_helpers.py` so native v1 CPU torch export verification passes.
 - Exclude `.pytest_tmp` in `scripts/hygiene_checks.py` privacy scan so repeated local test runs stay green.
 
 ### Added
-- 5-minute cold-verified quickstart guide ([docs/quickstart.md](docs/quickstart.md)), release policy ([RELEASES.md](RELEASES.md)), community health files ([CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SUPPORT.md](SUPPORT.md), `.github/CODEOWNERS`, `.github/release.yml`), and OIDC Trusted Publishing workflow drafts under `docs/release_workflows/`.
+- 5-minute cold-verified quickstart guide ([docs/quickstart.md](docs/quickstart.md)), release policy ([RELEASES.md](RELEASES.md)), community health files ([CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SUPPORT.md](SUPPORT.md), `.github/CODEOWNERS`, `.github/release.yml`), and visual-first `README.md`.
+- Lockstep changeset & release manager (`.changesets/`, `scripts/release.py`), Conventional Commits PR gate (`.github/workflows/pr-gate.yml`), cross-language CLI contract lock (`docs/contract/commands.lock`, `scripts/surface_checks.py`), and 0-GPU tagged binary release workflow (`.github/workflows/release-binaries.yml`).
 
 ## [0.1.0] - 2026-12-09
 

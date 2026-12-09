@@ -59,7 +59,12 @@ FORMAT_DEPENDENT_PYPROJECTS = (
     "eval/pyproject.toml",
     "python/erallm/pyproject.toml",
 )
-META_INIT_FILE = "python/erallm/src/erallm/__init__.py"
+INIT_VERSION_FILES = (
+    "format/python/src/erallm_format/__init__.py",
+    "quant/src/erallm_quant/__init__.py",
+    "eval/src/erallm_eval/__init__.py",
+    "python/erallm/src/erallm/__init__.py",
+)
 
 CODE_TRIGGER_PREFIXES = ("format/", "quant/", "runtime/", "eval/")
 CODE_TRIGGER_FILES = frozenset(
@@ -258,12 +263,12 @@ def check_repo(root: Path, *, expect_tag: str | None = None) -> tuple[SemVer | N
             if quant_pin not in pp.get("project", {}).get("dependencies", []):
                 errors.append(f"{rel}: dependencies must include `{quant_pin}`")
 
-    meta_init = root / META_INIT_FILE
-    if meta_init.is_file():
-        if f'__version__ = "{ws_ver}"' not in meta_init.read_text(encoding="utf-8"):
-            errors.append(f"{META_INIT_FILE}: __version__ != `{ws_ver}`")
-    else:
-        errors.append(f"missing {META_INIT_FILE}")
+    for init_rel in INIT_VERSION_FILES:
+        init_path = root / init_rel
+        if not init_path.is_file():
+            errors.append(f"missing {init_rel}")
+        elif f'__version__ = "{ws_ver}"' not in init_path.read_text(encoding="utf-8"):
+            errors.append(f"{init_rel}: __version__ != `{ws_ver}`")
 
     cff = root / "CITATION.cff"
     if cff.is_file():
@@ -369,17 +374,18 @@ def update_manifests(root: Path, new_ver: SemVer, release_date: str) -> None:
                 )
         pp_path.write_text(txt, encoding="utf-8")
 
-    meta_init = root / META_INIT_FILE
-    if meta_init.is_file():
-        meta_init.write_text(
-            _replace_once(
-                meta_init.read_text(encoding="utf-8"),
-                r'^(__version__\s*=\s*")[^"]+(")',
-                rf"\g<1>{ver_s}\g<2>",
-                META_INIT_FILE,
-            ),
-            encoding="utf-8",
-        )
+    for init_rel in INIT_VERSION_FILES:
+        init_path = root / init_rel
+        if init_path.is_file():
+            init_path.write_text(
+                _replace_once(
+                    init_path.read_text(encoding="utf-8"),
+                    r'^(__version__\s*=\s*")[^"]+(")',
+                    rf"\g<1>{ver_s}\g<2>",
+                    init_rel,
+                ),
+                encoding="utf-8",
+            )
 
     # 3. CITATION.cff
     cff_path = root / "CITATION.cff"
@@ -674,7 +680,10 @@ def cmd_self_test(_: argparse.Namespace) -> int:
             'eval = [\n    "erallm-eval>=0.1.0,<0.2.0",\n]\n',
             encoding="utf-8",
         )
-        (root / META_INIT_FILE).write_text('__version__ = "0.1.0"\n', encoding="utf-8")
+        for init_rel in INIT_VERSION_FILES:
+            p_init = root / init_rel
+            p_init.parent.mkdir(parents=True, exist_ok=True)
+            p_init.write_text('__version__ = "0.1.0"\n', encoding="utf-8")
         (root / "CITATION.cff").write_text(
             'cff-version: 1.2.0\nversion: "0.1.0"\ndate-released: "2026-12-09"\n', encoding="utf-8"
         )
