@@ -1,0 +1,53 @@
+# Fast PR gate: validates Conventional Commit PR title, non-empty privacy-clean PR body,
+# lockstep version consistency, and path-scoped `.changesets/*.md` presence.
+# Runs on title/body/label edits without re-triggering full Rust/Python CI.
+name: PR Gate
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-gate:
+    name: pr-gate (title, body, changeset)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Validate PR title and body (Conventional Commits + privacy)
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          python3 scripts/commit_check.py \
+            --title "$PR_TITLE" \
+            --pr-body-env PR_BODY \
+            --author "$PR_AUTHOR"
+      - name: Verify lockstep versions and changeset requirement
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          python3 scripts/release.py check .
+          python3 scripts/release.py check-pr \
+            --repo . \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --labels "$PR_LABELS" \
+            --author "$PR_AUTHOR"

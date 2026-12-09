@@ -7,3 +7,8 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: erallm-commit-msg
+        name: EraLLM Conventional Commits and privacy check
+        entry: python3 scripts/commit_check.py --msg-file
+        language: system
+        stages: [commit-msg]

@@ -1,0 +1,132 @@
+# Build and attach verified prebuilt `erallm` CLI tarballs + SHA-256 checksums to GitHub Releases.
+# Uses 100% GitHub-hosted 0-GPU runners (ADR-0005).
+# - Tag push `vX.Y.Z`: validates lockstep version, builds 3 targets, uploads tarballs + SHA256SUMS.txt.
+# - workflow_dispatch: runs preflight and target builds without creating a GitHub Release.
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-binaries-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  preflight:
+    name: preflight (lockstep version & tag guard)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - id: ver
+        name: Validate lockstep version and optional tag match
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            python3 scripts/release.py check . --expect-tag "${GITHUB_REF_NAME}"
+            ver="${GITHUB_REF_NAME#v}"
+          else
+            python3 scripts/release.py check .
+            ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          fi
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: [preflight]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.98.1"
+      - name: Build release erallm binary and run 0-GPU smoke test
+        run: |
+          cargo build --release --locked --bin erallm
+          ./target/release/erallm --version
+          ./target/release/erallm check --checkpoint format/vectors/minimal_checkpoint --json
+      - name: Package tarball and SHA-256 checksum
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          pkg="erallm-v${VERSION}-${TARGET}"
+          stage="target/release-pkg/${pkg}"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp target/release/erallm LICENSE THIRD_PARTY_NOTICES.md README.md "$stage/"
+          mkdir -p dist
+          tar -C target/release-pkg -czf "dist/${pkg}.tar.gz" "$pkg"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256")
+          else
+            (cd dist && shasum -a 256 "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256")
+          fi
+          cat "dist/${pkg}.tar.gz.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish GitHub Release assets
+    needs: [preflight, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Assemble combined SHA256SUMS.txt and upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd dist && sha256sum erallm-*.tar.gz > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/erallm-*.tar.gz dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/erallm-*.tar.gz dist/SHA256SUMS.txt \
+              --title "$TAG" \
+              --generate-notes
+          fi

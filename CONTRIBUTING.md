@@ -5,7 +5,8 @@ EraLLM is a volunteer-maintained open-source project (`v0.1.0`, Apache-2.0). We 
 ## Quick conventions (read before creating a branch)
 
 - **Target branch:** `main`. Use descriptive branch names (`fix/<topic>`, `feat/<topic>`, `docs/<topic>`).
-- **Commit format:** Conventional Commits with scope, e.g. `fix(format): reject zero-length tensor tables` or `docs(readme): clarify CUDA build flag`.
+- **Commit & PR title format:** Pull requests are squash-merged using the PR title. CI (`pr-gate`) validates Conventional Commits on PR titles (`<type>(<scope>): <summary>`, types `feat|fix|docs|perf|refactor|test|build|ci|chore|revert`, scopes `format|quant|runtime|eval|website|ci|docs|release|oss|deps|scripts|security|bench`) and privacy hygiene. Intermediate branch commits are not blocked on PRs; enable `.githooks/commit-msg` (`git config core.hooksPath .githooks`) to check local commits too.
+- **Changesets:** Code PRs touching `format/`, `quant/`, `runtime/`, `eval/`, `Cargo.toml`, or `pyproject.toml` must include a `.changesets/<slug>.md` file (see [.changesets/README.md](.changesets/README.md)). Pure `website/`, `docs/`, `.github/`, or `scripts/` PRs are exempt; internal-only code refactors may use the `skip-changelog` label.
 - **Licensing (no CLA):** Contributions are licensed under the Apache License 2.0 per Section 5 of [LICENSE](LICENSE). Developer Certificate of Origin sign-off (`git commit -s`) is optional and welcome.
 - **Large changes:** Open an issue before writing code so we can confirm scope before you invest time.
 - **Pull request template:** Follow [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) and keep each PR focused on one concern.
@@ -52,7 +53,7 @@ Expected final line from `./scripts/check.sh full`:
 [check] PASS (full)
 ```
 
-Optional git hook: `pre-commit install` (see `.pre-commit-config.yaml`).
+Optional git hooks: `git config core.hooksPath .githooks` (zero-dependency `commit-msg` check) or `pre-commit install --hook-type pre-commit --hook-type commit-msg` (see `.pre-commit-config.yaml`).
 
 ### Fork CI behavior
 

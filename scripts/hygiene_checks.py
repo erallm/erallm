@@ -30,7 +30,7 @@ HOSTED_RUNNERS = frozenset(
     {"ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-14"}
 )
 RELEASE_WORKFLOWS_WRITE_ALLOWLIST = frozenset(
-    {".github/workflows/release-rust.yml", ".github/workflows/release-python.yml"}
+    {f".github/workflows/release-{k}.yml" for k in ("rust", "python", "binaries")}
 )
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 

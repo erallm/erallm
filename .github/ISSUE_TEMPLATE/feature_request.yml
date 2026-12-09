@@ -1,6 +1,6 @@
 name: Feature request
 description: Suggest a capability, base model, backend or rate.
-labels: ["enhancement"]
+labels: ["enhancement", "triage"]
 body:
   - type: textarea
     id: problem
