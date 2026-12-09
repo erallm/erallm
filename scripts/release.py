@@ -52,8 +52,14 @@ PYPROJECT_FILES = (
     "format/python/pyproject.toml",
     "quant/pyproject.toml",
     "eval/pyproject.toml",
+    "python/erallm/pyproject.toml",
 )
-FORMAT_DEPENDENT_PYPROJECTS = ("quant/pyproject.toml", "eval/pyproject.toml")
+FORMAT_DEPENDENT_PYPROJECTS = (
+    "quant/pyproject.toml",
+    "eval/pyproject.toml",
+    "python/erallm/pyproject.toml",
+)
+META_INIT_FILE = "python/erallm/src/erallm/__init__.py"
 
 CODE_TRIGGER_PREFIXES = ("format/", "quant/", "runtime/", "eval/")
 CODE_TRIGGER_FILES = frozenset(
@@ -247,6 +253,17 @@ def check_repo(root: Path, *, expect_tag: str | None = None) -> tuple[SemVer | N
             deps = pp.get("project", {}).get("dependencies", [])
             if expected_pin not in deps:
                 errors.append(f"{rel}: dependencies must include `{expected_pin}`")
+        if rel == "python/erallm/pyproject.toml":
+            quant_pin = f"erallm-quant>={ws_ver},<{ws_ver.upper_compat_bound()}"
+            if quant_pin not in pp.get("project", {}).get("dependencies", []):
+                errors.append(f"{rel}: dependencies must include `{quant_pin}`")
+
+    meta_init = root / META_INIT_FILE
+    if meta_init.is_file():
+        if f'__version__ = "{ws_ver}"' not in meta_init.read_text(encoding="utf-8"):
+            errors.append(f"{META_INIT_FILE}: __version__ != `{ws_ver}`")
+    else:
+        errors.append(f"missing {META_INIT_FILE}")
 
     cff = root / "CITATION.cff"
     if cff.is_file():
@@ -342,7 +359,27 @@ def update_manifests(root: Path, new_ver: SemVer, release_date: str) -> None:
                 rf"\g<1>{ver_s},<{upper_s}\g<2>",
                 f"{rel} erallm-format pin",
             )
+        if rel == "python/erallm/pyproject.toml":
+            for dep in ("erallm-quant", r"erallm-quant\[torch\]", "erallm-eval"):
+                txt = _replace_once(
+                    txt,
+                    rf'("{dep}>=)[^"]+(",)',
+                    rf"\g<1>{ver_s},<{upper_s}\g<2>",
+                    f"{rel} {dep} pin",
+                )
         pp_path.write_text(txt, encoding="utf-8")
+
+    meta_init = root / META_INIT_FILE
+    if meta_init.is_file():
+        meta_init.write_text(
+            _replace_once(
+                meta_init.read_text(encoding="utf-8"),
+                r'^(__version__\s*=\s*")[^"]+(")',
+                rf"\g<1>{ver_s}\g<2>",
+                META_INIT_FILE,
+            ),
+            encoding="utf-8",
+        )
 
     # 3. CITATION.cff
     cff_path = root / "CITATION.cff"
@@ -606,6 +643,7 @@ def cmd_self_test(_: argparse.Namespace) -> int:
         (root / "format/python").mkdir(parents=True)
         (root / "quant").mkdir(parents=True)
         (root / "eval").mkdir(parents=True)
+        (root / "python/erallm/src/erallm").mkdir(parents=True)
         (root / ".changesets").mkdir(parents=True)
 
         deps_block = "\n".join(
@@ -629,6 +667,14 @@ def cmd_self_test(_: argparse.Namespace) -> int:
                 f'[project]\nname = "{pkg}"\nversion = "0.1.0"\ndependencies = [\n    "erallm-format>=0.1.0,<0.2.0",\n]\n',
                 encoding="utf-8",
             )
+        (root / "python/erallm/pyproject.toml").write_text(
+            '[project]\nname = "erallm"\nversion = "0.1.0"\ndependencies = [\n'
+            '    "erallm-format>=0.1.0,<0.2.0",\n    "erallm-quant>=0.1.0,<0.2.0",\n]\n'
+            '[project.optional-dependencies]\ntorch = [\n    "erallm-quant[torch]>=0.1.0,<0.2.0",\n]\n'
+            'eval = [\n    "erallm-eval>=0.1.0,<0.2.0",\n]\n',
+            encoding="utf-8",
+        )
+        (root / META_INIT_FILE).write_text('__version__ = "0.1.0"\n', encoding="utf-8")
         (root / "CITATION.cff").write_text(
             'cff-version: 1.2.0\nversion: "0.1.0"\ndate-released: "2026-12-09"\n', encoding="utf-8"
         )

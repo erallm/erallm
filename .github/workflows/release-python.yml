@@ -1,0 +1,166 @@
+# Publish EraLLM Python packages (`erallm-format`, `erallm-quant`, `erallm-eval`, `erallm`)
+# via OIDC Trusted Publishing + PEP 740 attestations (zero API tokens, zero restored caches).
+# - `vX.Y.Z-rc.N` tags publish to TestPyPI (`testpypi` environment).
+# - `vX.Y.Z` tags publish to PyPI (`release` environment).
+name: Release Python (PyPI)
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-python-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build and verify sdists/wheels (unprivileged, no cache)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Verify Git tag matches all Python package versions and CHANGELOG.md
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          uv run --no-project python -c "
+          import re, sys, tomllib
+          tag = '${tag}'
+          pep440 = re.sub(r'-rc\.([0-9]+)$', r'rc\1', tag)
+          for path in (
+              'format/python/pyproject.toml',
+              'quant/pyproject.toml',
+              'eval/pyproject.toml',
+              'python/erallm/pyproject.toml',
+          ):
+              ver = tomllib.load(open(path, 'rb'))['project']['version']
+              if ver != pep440:
+                  sys.exit(f'{path}: version {ver!r} != normalized tag {pep440!r} (from {tag!r})')
+          print('All 4 Python manifests match normalized tag:', pep440)
+          "
+          case "$tag" in
+            *-rc.*) echo "Pre-release tag ${tag}; skipping stable CHANGELOG heading check" ;;
+            *)
+              grep -qE "^## \[${tag}\]" CHANGELOG.md || {
+                echo "::error::CHANGELOG.md missing section header ## [${tag}]"
+                exit 1
+              }
+              ;;
+          esac
+      - name: Build sdists and wheels in dependency order
+        run: |
+          mkdir -p dist/format dist/quant dist/eval dist/meta
+          uv build format/python --out-dir dist/format
+          uv build quant --out-dir dist/quant
+          uv build eval --out-dir dist/eval
+          uv build python/erallm --out-dir dist/meta
+      - name: Inspect sdist contents and run twine strict metadata check
+        run: |
+          for archive in dist/*/*.tar.gz; do
+            echo "=== ${archive} ==="
+            tar tzf "${archive}"
+          done
+          uv tool run twine check --strict dist/format/* dist/quant/* dist/eval/* dist/meta/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-dists
+          path: dist/
+          retention-days: 7
+
+  publish-testpypi:
+    name: rehearse pre-release on TestPyPI (OIDC)
+    needs: [build]
+    if: contains(github.ref_name, '-rc.')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/erallm/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dists
+          path: dist/
+      - name: Publish erallm-format to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/format/
+          skip-existing: true
+          attestations: true
+      - name: Publish erallm-quant to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/quant/
+          skip-existing: true
+          attestations: true
+      - name: Publish erallm-eval to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/eval/
+          skip-existing: true
+          attestations: true
+      - name: Publish erallm meta-package to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/meta/
+          skip-existing: true
+          attestations: true
+
+  publish:
+    name: publish to PyPI (OIDC Trusted Publishing + PEP 740 attestations)
+    needs: [build]
+    if: "!contains(github.ref_name, '-rc.')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://pypi.org/project/erallm/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dists
+          path: dist/
+      - name: Publish erallm-format (L0 leaf)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/format/
+          skip-existing: true
+          attestations: true
+      - name: Publish erallm-quant (depends on erallm-format)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/quant/
+          skip-existing: true
+          attestations: true
+      - name: Publish erallm-eval (depends on erallm-format)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/eval/
+          skip-existing: true
+          attestations: true
+      - name: Publish erallm meta-package (depends on erallm-format and erallm-quant)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/meta/
+          skip-existing: true
+          attestations: true

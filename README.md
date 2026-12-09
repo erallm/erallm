@@ -61,11 +61,11 @@ hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw --local-dir Qwen4-35B-A3B-Era
 ./target/release/erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 ```
 
-Use `--backend cuda` on Linux. `serve` exposes `/v1/chat/completions`, `/v1/completions` and `/v1/models`. Requires Rust `1.98.1` (pinned). No GPU needed to build and run the conformance check: [docs/quickstart.md](docs/quickstart.md).
+Use `--backend cuda` on Linux (default CUDA build targets RTX 4090 / `sm_89`; set `CUDA_ARCH=sm_XX` for other NVIDIA GPUs). `serve` exposes `/v1/chat/completions`, `/v1/completions` and `/v1/models`. Requires Rust `1.98.1` (pinned). No GPU needed to build and run the conformance check: [docs/quickstart.md](docs/quickstart.md).
 
 ```bash planned
-cargo install --locked erallm                       # crates.io release planned
-uv pip install erallm-quant                         # PyPI release planned
+cargo install --locked erallm                       # macOS Metal (Linux CUDA: add --features cuda); crates.io v0.1.1 next
+uv pip install erallm                               # Python meta-package (erallm-format + erallm-quant); PyPI v0.1.1 next
 erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw   # direct Hub shorthand, planned
 ```
 

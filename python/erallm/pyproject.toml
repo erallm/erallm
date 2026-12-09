@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "erallm"
+version = "0.1.0"
+description = "EraLLM Python meta-package (installs erallm-format and erallm-quant)"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+authors = [{ name = "EraLLM Contributors" }]
+requires-python = ">=3.11"
+keywords = ["llm", "quantization", "trellis", "moe", "erallm"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "erallm-format>=0.1.0,<0.2.0",
+    "erallm-quant>=0.1.0,<0.2.0",
+]
+
+[project.optional-dependencies]
+torch = [
+    "erallm-quant[torch]>=0.1.0,<0.2.0",
+]
+eval = [
+    "erallm-eval>=0.1.0,<0.2.0",
+]
+
+[project.urls]
+Homepage = "https://erallm.dev"
+Repository = "https://github.com/erallm/erallm"
+Documentation = "https://github.com/erallm/erallm/blob/main/docs/quickstart.md"
+Issues = "https://github.com/erallm/erallm/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/erallm"]
