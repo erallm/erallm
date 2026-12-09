@@ -609,6 +609,7 @@ def check_privacy_and_policy(root: Path) -> Report:
         ".agents",
         ".ruff_cache",
         ".pytest_cache",
+        ".pytest_tmp",
         ".mypy_cache",
     }
     scanned = 0

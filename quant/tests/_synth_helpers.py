@@ -255,6 +255,7 @@ def write_synthetic_bf16_model(model_dir: Path, cfg: dict[str, Any], seed: int =
     (model_dir / "generation_config.json").write_text(
         json.dumps({"eos_token_id": cfg["eos_token_id"]}, indent=2), encoding="utf-8"
     )
+    (model_dir / "LICENSE").write_text("Apache-2.0 synthetic test license\n", encoding="utf-8")
     return model_dir
 
 
