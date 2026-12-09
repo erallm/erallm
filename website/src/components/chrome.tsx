@@ -34,7 +34,7 @@ export function Hero() {
     ["metrics", METRICS_DATE],
   ];
   return (
-    <section className="hero" aria-labelledby="title">
+    <section className="hero" id="hero" aria-labelledby="title">
       <div className="hero__head">
         <div>
           <h1 id="title" className="word"><Mark />EraLLM</h1>

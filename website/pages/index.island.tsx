@@ -18,8 +18,22 @@ cargo build --locked --release --bin erallm
   --checkpoint format/vectors/minimal_checkpoint --json
 ./scripts/check.sh fast    # 0-GPU gate`;
 
-const CHANNELS = `# HuggingFace checkpoints, live now
-erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw
+const HF_DOWNLOAD = `hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw \\
+  --local-dir Qwen4-35B-A3B-EraLLM-4.2bpw`;
+
+const HF_RUN_METAL = `erallm run Qwen4-35B-A3B-EraLLM-4.2bpw \\
+  --backend metal --prompt "Hello"`;
+
+/** Copied by the Release channels button: download, then run on macOS Metal. */
+const HF_RUN = `${HF_DOWNLOAD}\n${HF_RUN_METAL}`;
+
+const CHANNELS = `# HuggingFace checkpoints, live now (download locally first)
+${HF_DOWNLOAD}
+# macOS (Apple Silicon Metal):
+${HF_RUN_METAL}
+# Linux (NVIDIA CUDA):
+# erallm run Qwen4-35B-A3B-EraLLM-4.2bpw \\
+#   --backend cuda --prompt "Hello"
 # crates.io, coming soon
 cargo install erallm
 # PyPI, coming soon
@@ -93,6 +107,7 @@ export default function Home() {
             <div className="panel">
               <div className="code__head">
                 <span><b>Release channels</b><span className="code__state">checkpoints live, packages next</span></span>
+                <CopyButton text={HF_RUN} name="channels" />
               </div>
               <Code text={CHANNELS} />
               <p className="fine hw__note">
