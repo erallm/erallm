@@ -1,6 +1,6 @@
 # EraLLM
 
-> Open-source (Apache-2.0) low-bit LLM quantization, a language-neutral checkpoint format contract, and a native Rust inference runtime for NVIDIA CUDA and Apple Metal. Pre-release: checkpoints, crates and wheels are not published yet.
+> Open-source (Apache-2.0) low-bit LLM quantization, a language-neutral checkpoint format contract, and a native Rust inference runtime for NVIDIA CUDA and Apple Metal. v0.1.0 is live on GitHub and HuggingFace (4.2bpw and 3.3bpw checkpoints); crates.io and PyPI packages follow next (build from source today).
 
 ## Measured results (Qwen4-35B-A3B, 56.38B parameters)
 
@@ -8,7 +8,7 @@
 - EraLLM 3.3bpw (measured 3.3030 bpw): 21.70 GiB; mean KL 0.079905; 12.01% lower than ggml Q4_K_M (0.090807, 34.74 GiB). RTX 4090 decode 216.2 tok/s, peak VRAM 15.16 GiB with a 512-token prompt. Native v1 manifest 6931dcaa.
 - ExLlamaV3 4.17bpw on the same RTX 4090: 172.1 tok/s at 20.79 GiB peak VRAM.
 - Apple M4 Max ratios (1.82x decode vs llama.cpp with MTP, 1.68x vs mlx) come from prior release checkpoints of the same size class; re-benchmark on the final exports is pending. Minimum Mac memory: 32 GB for 3.3bpw (23.1 GiB peak RSS), more than 32 GB for 4.2bpw (29.0 GiB peak RSS).
-- Checkpoint names: Qwen4-35B-A3B-EraLLM-4.2bpw and Qwen4-35B-A3B-EraLLM-3.3bpw, one HuggingFace repository each under erallm-dev (not published yet).
+- Checkpoint names: Qwen4-35B-A3B-EraLLM-4.2bpw and Qwen4-35B-A3B-EraLLM-3.3bpw, one HuggingFace repository each under erallm-dev: https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw and https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw (collection: https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589).
 - Bits per weight = 8 x (shard bytes + PLE bytes) / 56,376,690,595 parameters. Disk GiB counts the whole checkpoint directory.
 - Task accuracy (EvalScope 1.15.1) for EraLLM checkpoints and baselines is pending.
 
@@ -16,4 +16,5 @@
 
 - [Site](https://erallm.dev/): results, hardware matrix, method, install, roadmap, methodology
 - [Source](https://github.com/erallm/erallm): format/, quant/, runtime/, eval/
+- [Checkpoints](https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589): Qwen4-35B-A3B-EraLLM-4.2bpw and Qwen4-35B-A3B-EraLLM-3.3bpw on HuggingFace
 - [Citation](https://github.com/erallm/erallm/blob/main/CITATION.cff)
