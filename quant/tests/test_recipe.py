@@ -61,7 +61,7 @@ def test_cli_version_exits_cleanly(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out.strip()
     assert (
         out
-        == f"erallm-quant 0.1.0 (codec={erallm_format.CODEC_ID} digest={erallm_format.CODEBOOK_DIGEST_PREFIX})"
+        == f"erallm-quant {erallm_quant.__version__} (codec={erallm_format.CODEC_ID} digest={erallm_format.CODEBOOK_DIGEST_PREFIX})"
     )
 
 
@@ -69,13 +69,16 @@ def test_package_versions_match_pyproject() -> None:
     import tomllib
 
     root = Path(__file__).resolve().parents[2]
+    seen: set[str] = set()
     for mod, pyproject in (
         (erallm_quant, root / "quant/pyproject.toml"),
         (erallm_format, root / "format/python/pyproject.toml"),
     ):
         declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
-        assert mod.__version__ == declared == "0.1.0"
+        assert mod.__version__ == declared
         assert "__version__" in mod.__all__
+        seen.add(declared)
+    assert len(seen) == 1
 
 
 def test_recipe_config_to_recipe_bridge_on_shipped_presets(tmp_path: Path) -> None:

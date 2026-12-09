@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.98.1"
 license = "Apache-2.0"
@@ -16,13 +16,13 @@ keywords = ["llm", "quantization", "trellis", "cuda", "metal"]
 
 [workspace.dependencies]
 # Internal workspace crates (strict 4-layer DAG: L0 -> L1 -> L2 -> L3)
-erallm-format = { version = "0.1.0", path = "format/rust" }
-erallm-runtime = { version = "0.1.0", path = "runtime/crates/erallm-runtime" }
-erallm-assets = { version = "0.1.0", path = "runtime/crates/erallm-assets" }
-erallm-tokenizer = { version = "0.1.0", path = "runtime/crates/erallm-tokenizer" }
-erallm-metal = { version = "0.1.0", path = "runtime/crates/erallm-metal" }
-erallm-cuda = { version = "0.1.0", path = "runtime/crates/erallm-cuda" }
-erallm-server = { version = "0.1.0", path = "runtime/crates/erallm-server" }
+erallm-format = { version = "0.1.1", path = "format/rust" }
+erallm-runtime = { version = "0.1.1", path = "runtime/crates/erallm-runtime" }
+erallm-assets = { version = "0.1.1", path = "runtime/crates/erallm-assets" }
+erallm-tokenizer = { version = "0.1.1", path = "runtime/crates/erallm-tokenizer" }
+erallm-metal = { version = "0.1.1", path = "runtime/crates/erallm-metal" }
+erallm-cuda = { version = "0.1.1", path = "runtime/crates/erallm-cuda" }
+erallm-server = { version = "0.1.1", path = "runtime/crates/erallm-server" }
 
 # Third-party crates (single source of version truth)
 anyhow = "1"
