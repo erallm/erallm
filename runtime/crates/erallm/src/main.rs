@@ -471,4 +471,6 @@ fn check_checkpoint(dir: &Path, as_json: bool, digest: &str, backends: &[String]
 }
 
 #[cfg(test)]
+mod doc_commands_tests;
+#[cfg(test)]
 mod main_tests;

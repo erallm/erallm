@@ -39,11 +39,13 @@ echo "[check] mode=$MODE python=$PY"
 # 1. Generated format tables (zero drift)
 "$PY" scripts/gen_format.py --check
 
-# 2. Core hygiene & lockstep version checks
+# 2. Core hygiene, lockstep version & surface contract checks
 for sub in config forbid-unsafe no-python py-imports filesize privacy; do
   "$PY" scripts/hygiene_checks.py "$sub" "$ROOT"
 done
 "$PY" scripts/release.py check "$ROOT"
+"$PY" scripts/surface_checks.py commands --check "$ROOT"
+"$PY" scripts/surface_checks.py terms "$ROOT"
 
 # 3. Rust formatting
 cargo fmt --all -- --check
@@ -101,6 +103,7 @@ fi
 "$PY" scripts/hygiene_checks.py self-test "$ROOT"
 "$PY" scripts/commit_check.py --self-test
 "$PY" scripts/release.py self-test
+"$PY" scripts/surface_checks.py self-test
 
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p erallm-cuda --features cuda --all-targets -- -D warnings

@@ -46,6 +46,7 @@ jobs:
               - 'deny.toml'
               - 'format/**'
               - 'runtime/**'
+              - 'docs/contract/**'
               - '.github/workflows/ci.yml'
             python:
               - 'pyproject.toml'
@@ -54,6 +55,7 @@ jobs:
               - 'quant/**'
               - 'eval/**'
               - 'scripts/**'
+              - 'docs/contract/**'
               - '.github/workflows/ci.yml'
             cxx:
               - '.clang-format'
@@ -85,6 +87,18 @@ jobs:
           python3 scripts/release.py check "$PWD"
           python3 scripts/commit_check.py --self-test
           python3 scripts/release.py self-test
+          python3 scripts/surface_checks.py commands --check "$PWD"
+          python3 scripts/surface_checks.py terms "$PWD"
+          python3 scripts/surface_checks.py self-test
+      - name: Run pinned actionlint on GitHub workflows
+        run: |
+          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          sha="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          tgz="${RUNNER_TEMP}/actionlint.tar.gz"
+          curl -fsSL "$url" -o "$tgz"
+          echo "${sha}  ${tgz}" | sha256sum -c -
+          tar -xzf "$tgz" -C "${RUNNER_TEMP}" actionlint
+          "${RUNNER_TEMP}/actionlint"
 
   secret-scan:
     name: secret-scan (gitleaks)

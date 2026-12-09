@@ -60,7 +60,7 @@ hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw --local-dir Qwen4-35B-A3B-Era
 
 Pass `--backend cuda` on Linux CUDA builds. Planned package channels and hub shorthand (per [ADR-0004](docs/adr/0004-single-brand-public-surface.md)):
 
-```bash
+```bash planned
 cargo install --locked erallm                              # crates.io, planned
 uv pip install erallm-quant                                # PyPI, planned
 erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw          # direct Hub shorthand, planned (today prints the `hf download` command)

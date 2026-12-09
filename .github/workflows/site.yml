@@ -10,10 +10,14 @@ on:
     branches: [main]
     paths:
       - "website/**"
+      - "docs/contract/commands.lock"
+      - "scripts/surface_checks.py"
       - ".github/workflows/site.yml"
   pull_request:
     paths:
       - "website/**"
+      - "docs/contract/commands.lock"
+      - "scripts/surface_checks.py"
       - ".github/workflows/site.yml"
   workflow_dispatch:
 
@@ -50,14 +54,16 @@ jobs:
           cache-dependency-path: website/package-lock.json
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund
-      - name: Typecheck
-        run: npm run typecheck
+      - name: Typecheck and lint (tsc + oxlint)
+        run: npm run check
       - name: Build static site
         env:
           # PostHog project key is public by design; unset disables analytics in the build.
           VITE_POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
           VITE_POSTHOG_REGION: ${{ vars.POSTHOG_REGION }}
         run: npm run build
+      - name: Verify rendered HTML CLI commands against commands.lock
+        run: python3 ../scripts/surface_checks.py site-commands dist/client --lock ../docs/contract/commands.lock
       - name: Verify CSP-clean HTML and no private paths
         run: |
           test -s dist/client/index.html
