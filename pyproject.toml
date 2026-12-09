@@ -87,4 +87,4 @@ markers = [
     "torch: requires optional PyTorch dependency (`uv sync --extra torch`)",
     "rust_cli: invokes `cargo run --bin erallm` for cross-language CLI checkpoint conformance",
 ]
-addopts = "-ra --strict-markers --basetemp=target/ref_audit/pytest_tmp"
+addopts = "-ra --strict-markers --basetemp=.pytest_tmp"

@@ -203,6 +203,7 @@ fn metal_open_rejects_unnormalized_topk_routing_before_shards() {
     assert!(err.to_string().contains("norm_topk_prob"), "{err}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn metal_store_reconciles_manifest_and_keys_shards_by_relative_path() {
     use erallm_runtime::fixtures::{
@@ -230,6 +231,7 @@ fn metal_store_reconciles_manifest_and_keys_shards_by_relative_path() {
     cleanup(&dir);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn metal_store_rejects_cross_shard_duplicate_keys() {
     use erallm_runtime::fixtures::{cleanup, scratch_dir, write_safetensors};
@@ -275,6 +277,7 @@ fn metal_store_rejects_cross_shard_duplicate_keys() {
     cleanup(&dir);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn metal_store_uses_the_passed_checkpoint_without_reopening() {
     use erallm_runtime::fixtures::{cleanup, qwen4_embed_checkpoint};

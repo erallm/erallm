@@ -463,7 +463,7 @@ def test_site_allowed_read_write_roots_enforced(tmp_path: Path) -> None:
             ("cache_root", "/srv/s/cache"),
             ("calib_root", "/srv/s/calib"),
             ("candidate_root", "/srv/s/runs"),
-            ("lock_path", "/var/lock/s.lock"),
+            ("lock_path", "/srv/s/locks/s.lock"),
             ("research_root", "/srv/s/data"),
         ),
         allowed_read_roots=("/srv/s/data", "/srv/s/calib"),
@@ -475,7 +475,7 @@ def test_site_allowed_read_write_roots_enforced(tmp_path: Path) -> None:
             "/srv/s/cache/_fast_viterbi",
             "/srv/s/cache/_cuda_cache",
         ),
-        allowed_lock_paths=("/var/lock/s.lock",),
+        allowed_lock_paths=("/srv/s/locks/s.lock",),
         forbidden_write_roots=("/srv/s/data", "/srv/s/calib"),
     )
     cfg = load_config(PRESETS_DIR / "3.3bpw.json", site=good_site)
@@ -552,7 +552,7 @@ def test_site_cache_and_lock_write_scopes_enforced() -> None:
             ("cache_root", "/srv/s/cache_parent"),
             ("calib_root", "/srv/s/calib"),
             ("candidate_root", "/srv/s/runs"),
-            ("lock_path", "/var/lock/s.lock"),
+            ("lock_path", "/srv/s/locks/s.lock"),
             ("research_root", "/srv/s/data"),
         ),
         allowed_read_roots=("/srv/s/data", "/srv/s/calib"),
@@ -564,11 +564,11 @@ def test_site_cache_and_lock_write_scopes_enforced() -> None:
             "/srv/s/cache_parent/_fast_viterbi",
             "/srv/s/cache_parent/_cuda_cache",
         ),
-        allowed_lock_paths=("/var/lock/s.lock",),
+        allowed_lock_paths=("/srv/s/locks/s.lock",),
         forbidden_write_roots=("/srv/s/data/reference_model", "/srv/s/cache_parent"),
     )
     cfg = load_config(PRESETS_DIR / "3.3bpw.json", site=scoped_site)
-    assert cfg.launch.lock_path == "/var/lock/s.lock"
+    assert cfg.launch.lock_path == "/srv/s/locks/s.lock"
 
     with pytest.raises(ValueError, match="allowed_cache_roots"):
         load_config(
@@ -592,7 +592,7 @@ def test_site_cache_and_lock_write_scopes_enforced() -> None:
         load_config(
             PRESETS_DIR / "3.3bpw.json",
             site=scoped_site,
-            overrides={"lock_path": "/var/lock/other.lock"},
+            overrides={"lock_path": "/srv/s/locks/other.lock"},
         )
 
     # Structural forbidden check still blocks bf16_dir even if misconfigured into allowed_cache_roots.
