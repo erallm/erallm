@@ -5,8 +5,22 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
-NVCC="${NVCC:-${CUDA_HOME}/bin/nvcc}"
+if [[ -z "${NVCC:-}" ]]; then
+    if [[ -n "${CUDA_HOME:-}" && -x "${CUDA_HOME}/bin/nvcc" ]]; then
+        NVCC="${CUDA_HOME}/bin/nvcc"
+    elif [[ -n "${CUDA_PATH:-}" && -x "${CUDA_PATH}/bin/nvcc" ]]; then
+        NVCC="${CUDA_PATH}/bin/nvcc"
+    elif command -v nvcc >/dev/null 2>&1; then
+        NVCC="$(command -v nvcc)"
+    elif [[ -x /usr/local/cuda/bin/nvcc ]]; then
+        NVCC="/usr/local/cuda/bin/nvcc"
+    elif [[ -x /opt/cuda/bin/nvcc ]]; then
+        NVCC="/opt/cuda/bin/nvcc"
+    else
+        echo "ERROR: nvcc not found (set CUDA_HOME, CUDA_PATH, or NVCC, or put nvcc on PATH)" >&2
+        exit 1
+    fi
+fi
 CXX="${CXX:-g++}"
 CUDAHOSTCXX="${CUDAHOSTCXX:-${CXX}}"
 AR="${AR:-ar}"

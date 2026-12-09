@@ -1,11 +1,9 @@
-# OIDC Trusted Publishing Workflow Drafts (Pending Approval)
+# OIDC Trusted Publishing Workflows
 
-These workflow files are **drafts** prepared per `RELEASES.md` and are intentionally stored under `docs/release_workflows/` instead of `.github/workflows/` so tag pushes do not trigger failing publish runs before registry configuration is complete.
+- **Active:** `.github/workflows/release-python.yml` (publishes all 4 Python packages: `erallm-format`, `erallm-quant`, `erallm-eval`, and the `erallm` meta-package to TestPyPI on `vX.Y.Z-rc.N` and PyPI on `vX.Y.Z`).
+- **Draft (pending first manual crates.io publish):** `docs/release_workflows/release-rust.yml` -> move to `.github/workflows/release-rust.yml` after completing the L0 -> L3 manual bootstrap below (`v0.1.2+`).
 
-Both files are validated against the exact `scripts/hygiene_checks.py config` workflow policy (40-char SHA-pinned actions, least-privilege permissions, GitHub-hosted runners, explicit `timeout-minutes`, and `concurrency`) and match the paths already allowlisted in `RELEASE_WORKFLOWS_WRITE_ALLOWLIST`:
-
-- `docs/release_workflows/release-rust.yml` -> `.github/workflows/release-rust.yml`
-- `docs/release_workflows/release-python.yml` -> `.github/workflows/release-python.yml`
+Both files are validated against `scripts/hygiene_checks.py config` (40-char SHA-pinned actions, least-privilege permissions, GitHub-hosted runners, explicit `timeout-minutes`, and `concurrency`) and match `RELEASE_WORKFLOWS_WRITE_ALLOWLIST`.
 
 ## One-time setup checklist before activating
 
@@ -14,9 +12,9 @@ Both files are validated against the exact `scripts/hygiene_checks.py config` wo
    - Create two protected GitHub Actions environments:
      - `testpypi`: restricted to `v*-rc.*` tags (used by `release-python.yml`'s `publish-testpypi` job with `repository-url: https://test.pypi.org/legacy/`).
      - `release`: restricted to stable `v*` tags (add required reviewers once a second maintainer joins; block self-review).
-2. **PyPI (`erallm-format`, `erallm-quant`, `erallm-eval`):**
-   - Rehearse on TestPyPI first: register Pending Trusted Publishers on `test.pypi.org` with owner `erallm`, repo `erallm`, workflow `release-python.yml`, environment `testpypi`, then push a `vX.Y.Z-rc.1` tag (with `pyproject.toml` versions set to `X.Y.Zrc1`) to exercise `publish-testpypi` (`repository-url: https://test.pypi.org/legacy/`). Note: `-rc.N` tags trigger Python TestPyPI rehearsal only (`release-rust.yml` triggers exclusively on stable `vX.Y.Z` tags because crates.io has no staging registry).
-   - Register Pending Trusted Publishers on `pypi.org` for all three packages (`erallm-format`, `erallm-quant`, `erallm-eval`) using owner `erallm`, repo `erallm`, workflow `release-python.yml`, environment `release`. Note: pending publishers do not reserve names; publish the first stable release promptly after creating them.
+2. **PyPI (`erallm-format`, `erallm-quant`, `erallm-eval`, `erallm`):**
+   - Rehearse on TestPyPI first: register Pending Trusted Publishers on `test.pypi.org` for all four packages (`erallm-format`, `erallm-quant`, `erallm-eval`, `erallm`) with owner `erallm`, repo `erallm`, workflow `release-python.yml`, environment `testpypi`, then push a `vX.Y.Z-rc.1` tag from a disposable branch (with `pyproject.toml` versions set to `X.Y.Zrc1`; never land `-rc` versions on `main`) to exercise `publish-testpypi`. Note: `-rc.N` tags trigger Python TestPyPI rehearsal only (`release-rust.yml` triggers exclusively on stable `vX.Y.Z` tags because crates.io has no staging registry).
+   - Register Pending Trusted Publishers on `pypi.org` for all four packages (`erallm-format`, `erallm-quant`, `erallm-eval`, `erallm`) using owner `erallm`, repo `erallm`, workflow `release-python.yml`, environment `release`. Note: pending publishers do not reserve names; publish the first stable release on the same day after rehearsal passes.
    - Confirm 2FA is enabled on every owner account and zero long-lived PyPI API tokens remain.
 3. **crates.io (`erallm-format`, `erallm-assets`, `erallm-runtime`, `erallm-tokenizer`, `erallm-cuda`, `erallm-metal`, `erallm-server`, `erallm`):**
    - crates.io requires the very first publication of each crate to be executed manually with a scoped, short-lived API token (`publish-new` + `publish-update`, stored via OS keychain `cargo:macos-keychain` rather than plaintext).

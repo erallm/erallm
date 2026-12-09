@@ -60,9 +60,9 @@ jobs:
           - os: macos-15
             target: aarch64-apple-darwin
           - os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-gnu-nocuda
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-gnu-nocuda
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,6 +75,10 @@ jobs:
           cargo build --release --locked --bin erallm
           ./target/release/erallm --version
           ./target/release/erallm check --checkpoint format/vectors/minimal_checkpoint --json
+          if command -v objdump >/dev/null 2>&1; then
+            echo "=== Max GLIBC symbols ==="
+            objdump -T ./target/release/erallm | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 5 || true
+          fi
       - name: Package tarball and SHA-256 checksum
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
@@ -116,17 +120,45 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: Assemble combined SHA256SUMS.txt and upload to GitHub Release
+      - name: Assemble combined SHA256SUMS.txt and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           (cd dist && sha256sum erallm-*.tar.gz > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
+          cat > dist/RELEASE_NOTES.md <<EOF
+          ## Prebuilt binaries
+
+          | Asset | Platform | Included backends |
+          |---|---|---|
+          | \`erallm-v${VERSION}-aarch64-apple-darwin.tar.gz\` | macOS Apple Silicon (arm64) | Metal, mock |
+          | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-nocuda.tar.gz\` | Linux x86_64 (0-GPU / check only) | mock (no CUDA) |
+          | \`erallm-v${VERSION}-aarch64-unknown-linux-gnu-nocuda.tar.gz\` | Linux aarch64 (0-GPU / check only) | mock (no CUDA) |
+
+          ### Install on Apple Silicon (Metal)
+
+          Download via \`curl\` to avoid macOS browser quarantine on unsigned binaries:
+
+          \`\`\`bash
+          curl -fsSL "https://github.com/erallm/erallm/releases/download/${TAG}/erallm-v${VERSION}-aarch64-apple-darwin.tar.gz" | tar -xz
+          ./erallm-v${VERSION}-aarch64-apple-darwin/erallm --version
+          \`\`\`
+
+          ### Install on Linux NVIDIA CUDA
+
+          Prebuilt Linux tarballs in this release are 0-GPU (\`-nocuda\`). For NVIDIA CUDA inference, install with \`--features cuda\` (set \`CUDA_ARCH=sm_XX\` for GPUs other than RTX 4090 / \`sm_89\`):
+
+          \`\`\`bash
+          cargo install --locked erallm --features cuda
+          \`\`\`
+          EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/erallm-*.tar.gz dist/SHA256SUMS.txt --clobber
           else
             gh release create "$TAG" dist/erallm-*.tar.gz dist/SHA256SUMS.txt \
               --title "$TAG" \
+              --notes-file dist/RELEASE_NOTES.md \
               --generate-notes
           fi

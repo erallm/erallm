@@ -66,8 +66,20 @@ fn main() {
 
     if let Ok(cuda_home) = env::var("CUDA_HOME").or_else(|_| env::var("CUDA_PATH")) {
         println!("cargo:rustc-link-search=native={cuda_home}/lib64");
+        let target_lib = PathBuf::from(&cuda_home).join("targets/x86_64-linux/lib");
+        if target_lib.is_dir() {
+            println!("cargo:rustc-link-search=native={}", target_lib.display());
+        }
     } else {
-        println!("cargo:rustc-link-search=native=/usr/local/cuda/lib64");
+        for dir in [
+            "/usr/local/cuda/lib64",
+            "/opt/cuda/lib64",
+            "/opt/cuda/targets/x86_64-linux/lib",
+        ] {
+            if PathBuf::from(dir).is_dir() {
+                println!("cargo:rustc-link-search=native={dir}");
+            }
+        }
     }
 
     println!("cargo:rustc-link-lib=static=erallm_cuda");

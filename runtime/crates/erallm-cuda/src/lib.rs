@@ -593,7 +593,7 @@ impl BackendFactory for CudaBackendFactory {
             let _ = spec;
             Err(RuntimeError::BackendUnavailable {
                 backend: "cuda".into(),
-                reason: "erallm-cuda compiled without `--features cuda`".into(),
+                reason: "erallm-cuda compiled without `--features cuda` (install with `cargo install --locked erallm --features cuda`, or build from source with `cargo build --locked --release -p erallm --features cuda`; set `CUDA_ARCH=sm_XX` for non-RTX-4090 GPUs)".into(),
             })
         }
     }
