@@ -1,0 +1,17 @@
+[package]
+name = "erallm-server"
+description = "OpenAI-compatible HTTP/SSE server built on erallm-runtime and erallm-tokenizer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+erallm-format = { workspace = true }
+erallm-runtime = { workspace = true }
+erallm-tokenizer = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

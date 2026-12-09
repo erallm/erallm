@@ -1,0 +1,38 @@
+<!doctype html>
+<!-- Source for public/og.png (1200x630). Render: see website/README.md. Not deployed. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>EraLLM OG card</title>
+<style>
+  html, body { margin: 0; width: 1200px; height: 630px; background: #F7F7F4; font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; color: #0B1220; font-feature-settings: "tnum" 1; -webkit-font-smoothing: antialiased; }
+  .w { padding: 64px 72px; height: 100%; box-sizing: border-box; display: grid; grid-template-rows: auto 1fr auto; }
+  .top { display: flex; align-items: center; gap: 14px; font-size: 30px; font-weight: 760; letter-spacing: -.02em; }
+  .top svg { width: 40px; height: 30px; }
+  .eb { margin-left: auto; color: #2563EB; font-size: 15px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+  h1 { margin: 44px 0 0; font-size: 58px; line-height: 1.05; letter-spacing: -.03em; font-weight: 760; max-width: 1000px; }
+  .row { display: grid; grid-template-columns: repeat(4, 1fr); background: #fff; border: 1px solid #E6E4DF; border-radius: 0; }
+  .row div { padding: 22px 24px; border-left: 1px solid #E6E4DF; }
+  .row div:first-child { border-left: 0; }
+  .row b { display: block; font-size: 40px; font-weight: 760; letter-spacing: -.03em; color: #2563EB; line-height: 1; }
+  .row b small { font-size: 17px; color: #334155; font-weight: 650; letter-spacing: 0; }
+  .row span { display: block; margin-top: 8px; font-size: 15px; color: #334155; }
+</style>
+</head>
+<body>
+<div class="w">
+  <div class="top">
+    <svg viewBox="-14 -10.5 28 21"><path fill="#0B1220" d="M-14-10.5H14V-4.5H-8V10.5H-14ZM-3-2.5h6v11h-6ZM8-2.5h6v13h-6Z"/></svg>
+    EraLLM
+    <span class="eb">erallm.dev</span>
+  </div>
+  <h1>Qwen4-35B-A3B in 27.85&nbsp;GiB. One checkpoint for RTX&nbsp;4090 and Apple&nbsp;Silicon.</h1>
+  <div class="row">
+    <div><b>27.85<small> GiB</small></b><span>4.2bpw on disk</span></div>
+    <div><b>−5.38<small>%</small></b><span>mean KL vs UD-Q4_K_XL</span></div>
+    <div><b>214.0<small> tok/s</small></b><span>RTX 4090 decode</span></div>
+    <div><b style="color:#0B1220">1.24×</b><span>vs ExLlamaV3 4.17bpw</span></div>
+  </div>
+</div>
+</body>
+</html>

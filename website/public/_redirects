@@ -1,0 +1,3 @@
+# Short links. Host-level redirects (www -> apex, http -> https) live in Cloudflare, not here.
+/github  https://github.com/erallm/erallm  302
+/cite    /#cite                            301

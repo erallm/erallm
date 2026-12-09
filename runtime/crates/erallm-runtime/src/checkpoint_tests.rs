@@ -1,0 +1,164 @@
+//! Native v1 **Checkpoint** contract tests (0-GPU): `minimal_checkpoint`, a synthetic Qwen4
+//! topology, and fail-closed rejection of legacy layouts, missing fields, and tampered tables.
+
+use std::fs;
+
+use crate::checkpoint::{manifest_ple_path, open_manifest, CheckpointConfig};
+use crate::fixtures::{
+    cleanup, minimal_checkpoint, minimal_checkpoint_dir, qwen4_checkpoint, read_manifest,
+    write_manifest,
+};
+
+fn err_text<T>(r: crate::Result<T>) -> String {
+    match r {
+        Ok(_) => panic!("expected an error"),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn minimal_checkpoint_manifest_opens() {
+    let m = open_manifest(&minimal_checkpoint_dir()).expect("minimal_checkpoint");
+    assert_eq!(m.architecture.id, "synthetic_moe_v1");
+    assert_eq!(m.tensors.len(), 1);
+    assert_eq!(m.eos_token_ids, vec![248046, 248044]);
+    let ple = manifest_ple_path(&minimal_checkpoint_dir()).unwrap();
+    assert!(ple.unwrap().ends_with("ple_table.bin"));
+}
+
+#[test]
+fn qwen4_fixture_derives_runtime_config() {
+    let dir = qwen4_checkpoint("ckpt_qwen4");
+    let ckpt = CheckpointConfig::open(&dir).expect("qwen4 fixture");
+    assert_eq!(ckpt.config().num_layers, 40);
+    assert_eq!(ckpt.config().hidden_size, 2048);
+    assert_eq!(ckpt.eos_token_ids(), &[248046, 248044]);
+    assert_eq!(ckpt.primary_eos_id(), 248044);
+    assert!(ckpt.ple_path().unwrap().ends_with("ple_table.bin"));
+    assert_eq!(ckpt.ple_aux().unwrap().n_heads, 16);
+    assert_eq!(ckpt.shard_files().len(), 1);
+    assert_eq!(ckpt.layer_has_ple().iter().filter(|&&b| b).count(), 1);
+    assert_eq!(ckpt.document()["model_type"], "qwen4_moe");
+    assert_eq!(ckpt.text_config()["num_hidden_layers"], 40);
+    assert_eq!(ckpt.text_config()["hidden_size"], 2048);
+    assert_eq!(ckpt.default_quant().group_size, 64);
+    cleanup(&dir);
+}
+
+#[test]
+fn ple_embed_dim_defaults_to_q4ples1_geometry() {
+    // A small hidden size with a silent topology takes the PLE width from the container.
+    let dir = qwen4_checkpoint("ckpt_ple_dim_default");
+    let mut m = read_manifest(&dir);
+    m["architecture"]["hidden_size"] = 256.into();
+    write_manifest(&dir, &m);
+    let ckpt = CheckpointConfig::open(&dir).expect("container-defined PLE width");
+    assert_eq!(ckpt.config().hidden_size, 256);
+    assert_eq!(
+        (ckpt.config().ple_heads, ckpt.config().ple_head_dim),
+        (16, 128)
+    );
+    assert_eq!(ckpt.text_config()["ple_embed_dim"], 2048);
+
+    // An explicit conflicting topology value still fails closed.
+    m["architecture"]["topology"]["ple_embed_dim"] = 256.into();
+    write_manifest(&dir, &m);
+    assert!(err_text(CheckpointConfig::open(&dir)).contains("mismatches topology PLE"));
+    cleanup(&dir);
+}
+
+#[test]
+fn legacy_metadata_files_are_rejected() {
+    for legacy in ["config.json", "model.safetensors.index.json"] {
+        let dir = qwen4_checkpoint(&format!("ckpt_legacy_{}", legacy.replace('.', "_")));
+        fs::write(dir.join(legacy), b"{}").unwrap();
+        let msg = err_text(CheckpointConfig::open(&dir));
+        assert!(msg.contains(legacy), "{legacy}: {msg}");
+        assert!(err_text(open_manifest(&dir)).contains(legacy));
+        cleanup(&dir);
+    }
+}
+
+#[test]
+fn missing_manifest_and_fields_are_rejected() {
+    let empty = crate::fixtures::scratch_dir("ckpt_empty");
+    assert!(CheckpointConfig::open(&empty).is_err());
+    cleanup(&empty);
+
+    type Mutate = fn(&mut serde_json::Value);
+    let cases: [(&str, Mutate); 4] = [
+        ("hidden_size", |m| {
+            m["architecture"]
+                .as_object_mut()
+                .unwrap()
+                .remove("hidden_size");
+        }),
+        ("eos_token_ids", |m| {
+            m.as_object_mut().unwrap().remove("eos_token_ids");
+        }),
+        ("format", |m| {
+            m.as_object_mut().unwrap().remove("format");
+        }),
+        ("ple", |m| {
+            m.as_object_mut().unwrap().remove("aux_containers");
+        }),
+    ];
+    for (tag, mutate) in cases {
+        let dir = qwen4_checkpoint(&format!("ckpt_missing_{tag}"));
+        let mut manifest = read_manifest(&dir);
+        mutate(&mut manifest);
+        write_manifest(&dir, &manifest);
+        assert!(
+            CheckpointConfig::open(&dir).is_err(),
+            "missing {tag} accepted"
+        );
+        cleanup(&dir);
+    }
+}
+
+#[test]
+fn tampered_ple_table_is_rejected() {
+    // Flip one header metadata byte (SHA-256 re-pinned): the metadata CRC32 rejects it.
+    let dir = minimal_checkpoint("ckpt_tamper_crc");
+    let ple = dir.join("ple_table.bin");
+    let mut raw = fs::read(&ple).unwrap();
+    raw[erallm_format::Q4PLES1_HEADER_BYTES] ^= 0x01;
+    fs::write(&ple, &raw).unwrap();
+    let mut manifest = read_manifest(&dir);
+    manifest["aux_containers"]["ple"]["sha256"] =
+        erallm_format::hex_encode(&erallm_format::sha256_bytes(&raw)).into();
+    write_manifest(&dir, &manifest);
+    let msg = err_text(open_manifest(&dir));
+    assert!(msg.contains("CRC32"), "{msg}");
+    cleanup(&dir);
+
+    // Flip one code byte: the whole-file SHA-256 rejects it.
+    let dir = minimal_checkpoint("ckpt_tamper_sha");
+    let ple = dir.join("ple_table.bin");
+    let mut raw = fs::read(&ple).unwrap();
+    let last = raw.len() - 1;
+    raw[last] ^= 0x01;
+    fs::write(&ple, &raw).unwrap();
+    let msg = err_text(open_manifest(&dir));
+    assert!(msg.to_lowercase().contains("sha"), "{msg}");
+    cleanup(&dir);
+}
+
+#[test]
+fn manifest_reopen_reflects_edits() {
+    let dir = qwen4_checkpoint("ckpt_reopen");
+    assert!(CheckpointConfig::open(&dir).is_ok());
+    let mut manifest = read_manifest(&dir);
+    manifest["eos_token_ids"] = serde_json::json!([7]);
+    manifest["architecture"]["topology"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ple_eos_token_id");
+    write_manifest(&dir, &manifest);
+    let ckpt = CheckpointConfig::open(&dir).expect("reopen after edit");
+    assert_eq!(ckpt.eos_token_ids(), &[7]);
+    assert_eq!(ckpt.primary_eos_id(), 7);
+    // Without an explicit (or legacy) PLE EOS, Backends get a hard error, not the stop list.
+    assert!(ckpt.ple_eos_token_id().is_err());
+    cleanup(&dir);
+}

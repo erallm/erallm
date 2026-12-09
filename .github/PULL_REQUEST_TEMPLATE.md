@@ -1,0 +1,29 @@
+## Summary
+
+<!-- What changes and why, in 1-3 sentences. Link the issue. -->
+
+## Bounded context
+
+- [ ] `format/`
+- [ ] `runtime/`
+- [ ] `quant/`
+- [ ] `eval/`
+- [ ] `website/` or docs only
+- [ ] CI / scripts
+
+## Checklist
+
+- [ ] `./scripts/check.sh full` passes locally (paste the last line below).
+- [ ] Glossary terms used; bare `model` limited to mainstream interop surfaces (`AGENTS.md` Rules 1 and 6), no bare `spec`.
+- [ ] Dependency direction respected (`format/` leaf; `quant/` and `runtime/` never import each other).
+- [ ] Generated tables regenerated with `scripts/gen_format.py`, not hand-edited.
+- [ ] No codec ID or container magic changed in place.
+- [ ] No temp-dir, host-specific or private paths; source files at or under 800 lines.
+- [ ] Any new or changed published number links its evidence record and states its scope.
+- [ ] ADR added if this decision is hard to reverse, surprising, and a real trade-off.
+
+## Verification
+
+```text
+<!-- e.g. [check] PASS (full) -->
+```

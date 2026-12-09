@@ -1,0 +1,25 @@
+[package]
+name = "erallm-cuda"
+description = "Feature-gated NVIDIA CUDA Backend for EraLLM over a C ABI (compiles as a stub without the cuda feature)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+[features]
+default = []
+cuda = []
+
+[dependencies]
+erallm-assets = { workspace = true }
+erallm-format = { workspace = true }
+erallm-runtime = { workspace = true }
+
+[dev-dependencies]
+erallm-runtime = { workspace = true, features = ["test-support"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

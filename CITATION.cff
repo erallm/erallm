@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use EraLLM in your research, please cite it using these metadata."
+title: "EraLLM: Frontier Quantization and Multi-Platform Native Runtime"
+abstract: >-
+  EraLLM is an open-source monorepo for low-bit LLM quantization, a
+  language-neutral checkpoint format contract with cross-language
+  conformance vectors, a native Rust inference runtime for NVIDIA CUDA and
+  Apple Metal, and pinned evaluation protocol tooling.
+type: software
+license: Apache-2.0
+repository-code: "https://github.com/erallm/erallm"
+url: "https://erallm.dev"
+keywords:
+  - quantization
+  - large language models
+  - mixture of experts
+  - trellis coded quantization
+  - inference runtime
+  - CUDA
+  - Metal
+version: "0.1.0"
+date-released: "2026-12-09"
+authors:
+  - alias: "EraLLM Contributors"

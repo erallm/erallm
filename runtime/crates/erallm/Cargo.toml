@@ -1,0 +1,32 @@
+[package]
+name = "erallm"
+description = "EraLLM CLI: check, run, serve, and bench native erallm-checkpoint v1 Checkpoints"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "erallm"
+path = "src/main.rs"
+
+[features]
+default = []
+cuda = ["erallm-cuda/cuda"]
+
+[dependencies]
+anyhow = { workspace = true }
+erallm-cuda = { workspace = true }
+erallm-format = { workspace = true }
+erallm-metal = { workspace = true }
+erallm-runtime = { workspace = true }
+erallm-server = { workspace = true }
+erallm-tokenizer = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+erallm-runtime = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

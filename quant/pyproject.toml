@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "erallm-quant"
+version = "0.1.0"
+description = "Frontier low-bit quantization recipes and encoders for EraLLM"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+dependencies = [
+    "erallm-format",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+torch = [
+    "torch>=2.5",
+]
+
+[project.scripts]
+erallm-quant = "erallm_quant.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/erallm_quant"]

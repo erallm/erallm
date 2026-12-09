@@ -1,0 +1,19 @@
+# EraLLM
+
+> Open-source (Apache-2.0) low-bit LLM quantization, a language-neutral checkpoint format contract, and a native Rust inference runtime for NVIDIA CUDA and Apple Metal. Pre-release: checkpoints, crates and wheels are not published yet.
+
+## Measured results (Qwen4-35B-A3B, 56.38B parameters)
+
+- EraLLM 4.2bpw (measured 4.2401 bpw): 27.85 GiB on disk; mean KL divergence to the BF16 reference 0.049016 over 530k tokens (1,038 x 512); 5.38% lower than Unsloth UD-Q4_K_XL (0.051801, 35.62 GiB). RTX 4090 decode 214.0 tok/s, peak VRAM 18.62 GiB with a 512-token prompt. Native v1 manifest ce52126f.
+- EraLLM 3.3bpw (measured 3.3030 bpw): 21.70 GiB; mean KL 0.079905; 12.01% lower than ggml Q4_K_M (0.090807, 34.74 GiB). RTX 4090 decode 216.2 tok/s, peak VRAM 15.16 GiB with a 512-token prompt. Native v1 manifest 6931dcaa.
+- ExLlamaV3 4.17bpw on the same RTX 4090: 172.1 tok/s at 20.79 GiB peak VRAM.
+- Apple M4 Max ratios (1.82x decode vs llama.cpp with MTP, 1.68x vs mlx) come from prior release checkpoints of the same size class; re-benchmark on the final exports is pending. Minimum Mac memory: 32 GB for 3.3bpw (23.1 GiB peak RSS), more than 32 GB for 4.2bpw (29.0 GiB peak RSS).
+- Checkpoint names: Qwen4-35B-A3B-EraLLM-4.2bpw and Qwen4-35B-A3B-EraLLM-3.3bpw, one HuggingFace repository each under erallm-dev (not published yet).
+- Bits per weight = 8 x (shard bytes + PLE bytes) / 56,376,690,595 parameters. Disk GiB counts the whole checkpoint directory.
+- Task accuracy (EvalScope 1.15.1) for EraLLM checkpoints and baselines is pending.
+
+## Links
+
+- [Site](https://erallm.dev/): results, hardware matrix, method, install, roadmap, methodology
+- [Source](https://github.com/erallm/erallm): format/, quant/, runtime/, eval/
+- [Citation](https://github.com/erallm/erallm/blob/main/CITATION.cff)

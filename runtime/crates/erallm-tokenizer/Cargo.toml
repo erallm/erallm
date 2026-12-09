@@ -1,0 +1,17 @@
+[package]
+name = "erallm-tokenizer"
+description = "Pure-Rust byte-level BPE tokenizer, streaming UTF-8 decoder, JSON grammar mask, and chat template renderer for EraLLM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+erallm-format = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,58 @@
+# EraLLM Metal MSL manifest (SHA-256, 44 files).
+# Paths are relative to a dump root:
+#   qwen4_35b/*  erallm check --dump-msl <root>/qwen4_35b --arch qwen4-35b
+#   qwen3_8/*    erallm check --dump-msl <root>/qwen3_8 --arch qwen3.8   (separate process)
+#   shaders/*    runtime/crates/erallm-metal/shaders/*.metal
+# All 44 entries are byte-identical to the frozen upstream reference generators.
+# Verify with runtime/crates/erallm-metal/shaders/verify_msl_manifest.sh (0 GPU).
+# Offline compile gate: xcrun metal -std=metal3.2 -Wall -Wextra -Werror -fno-fast-math.
+# Exception: gdnw.metal and main.metal add -Wno-unused-parameter. The only
+# diagnostics are unused parameters (gdnw: 19 x S_ck/layer_step; main: 3 x
+# lane/sg/qmm in one helper); removing them would break byte identity.
+# Known legacy tokens inside generated MSL comments and identifiers (EVORUN_METAL_*,
+# k_ple_spec1_unif, SPEC1, Sushi) are retained to preserve byte identity; they are
+# not part of any public interface.
+5ead0cbed41b0afb4c1196afb9bc295efff2e02e3069c0f70d52594a1b8567e1  qwen3_8/gdnw.metal
+ad7d8fe6a9c8fa58881b8097972f901eb0ce5faf995fadd562f78030e2759fe7  qwen3_8/hc2.metal
+3743f5eb73e5d8edbb80dbefd49532ae747b98d7896181bfc1032111d397fe6b  qwen3_8/hc2_mma16.metal
+dd8a55c31ef03f83325de032aba8bd47b80545aa0753a7a1350096f11935bd1a  qwen3_8/hc2_mma8.metal
+b76188e854cebae39ba8a873613121e6cec416b7a1579bf3b501b72e54824848  qwen3_8/hc2m.metal
+a7e7f6d162d3da03f0f672ae9a710506e85d38143679e539bd1ac79557f9aa56  qwen3_8/lmf1.metal
+351ae0a93c020abd1e4c294c8e6fc45692d5e514766bb6df7a500c54ce3f45f0  qwen3_8/main.metal
+dea42fc6376cdffe48618441b8937d69c99bbcaf3d2efc0b6b6e9a3cbc4e8a77  qwen3_8/stq.metal
+10f0b2abe87af0039c6d3d991e5f8ceae2a92c9ebf8f3042a701130d11bc6574  qwen3_8/wave3_qsa.metal
+cffb998a7eb7039e03a3000ad76b6da96c8763df85302c090802521b7e4d9e3f  qwen3_8/wave3_w6h_qsa.metal
+0d6a7719090e664076b584d5c73086b9cbafaae7274921eef6889bdc30a09d50  qwen3_8/wave4_k6_m6.metal
+09c2ab458ce14f8c2c928946878b317aa537c490e14a6d7d2b6838ffb9bb2c4d  qwen3_8/wave4_mtp.metal
+1babc443440cf13284ec2aff5f10e2c408967126dfe052cbd92830e9e8fcec07  qwen3_8/wave6_hc.metal
+e6b0918f69cbf1cf0652bb5d0f67e6288b07cf1188272d89cedfc2a7666ec441  qwen3_8/wave6a.metal
+3501678c534d5900413d89ac1f7f4e29bb434b9db943a4ac5f3e1e2354c47386  qwen3_8/wave6d_smat.metal
+03fa81d074c91089ddb6b81f7d2f61c24ecfd297d88318ec431cd8a2e98bd0ff  qwen3_8/wave6e_qsa.metal
+fdeefdfc323656599da4b297ce526b5590224cada45a723203693781c9fae763  qwen3_8/wave6g_gdn_wy.metal
+83d10ed9056e3147e4ea53e50b6f7135ce1588cbc1896789416df09d3a494532  qwen3_8/wave6h_decode.metal
+3b276ea6c246fc9cda59923f8f7162570576a21165c5ba803be37c5507e516f5  qwen3_8/wave6i_mps_pf.metal
+3b1cfb6b0cf770c3c754483cb26985e1a6b0c9d41c0f50b038ebf61946b573e0  qwen4_35b/gdnw.metal
+9ac7e25b59ac7fc59ba7f32deb08d9372ec1f8881ec14f13bacb95620b002e21  qwen4_35b/hc2.metal
+828590761cfec4faa36dc3d6a1694bd4090640b2ee8f1434bc65577d956d81a0  qwen4_35b/hc2_mma16.metal
+02895c59b623c0e074a6b781b1e54c6dc1855fcdfe2930ce5247744d52b7c130  qwen4_35b/hc2_mma8.metal
+9d2d9385d1e4b75c1d4c29c595a5e3005be75c7a3f05c3fa36bf6eeaddd9e912  qwen4_35b/lmf1.metal
+d1334ea7d4beb68cd653bced99af35c65cc08ce43ebdaf2e9d702fbf326418c1  qwen4_35b/main.metal
+bb1dcbd892ae9c7987bca17b1af75025d8fedc8e27f26b4bb9a4e1a85916525b  qwen4_35b/stq.metal
+882e8cb0c00a03cd96bc5270b247750ec560817baa6d7944b2da4c8eced32ea0  qwen4_35b/wave3_qsa.metal
+27162aa4e5bea8cadc8a6fef400e630c6686ee953d0fd4313bb2d15a950b7710  qwen4_35b/wave3_w6h_qsa.metal
+0b93540e3a38426d841087d58afe564ee232523c73a1c2e0ef521cc0a79082d9  qwen4_35b/wave4_k6_m6.metal
+09c2ab458ce14f8c2c928946878b317aa537c490e14a6d7d2b6838ffb9bb2c4d  qwen4_35b/wave4_mtp.metal
+cd1735433d25c6565afeb1e3b85cd19fb4e302ffcd1b76b94e7a428a6b3d3974  qwen4_35b/wave6_hc.metal
+2297b627a09607bb26b0e32bd11a98345cff192ae150b701c193c05a9ad88154  qwen4_35b/wave6a.metal
+61ffa8396699ba0139e966b860161b2f0ae4d99c6757fba3721254d5b9150b54  qwen4_35b/wave6d_smat.metal
+4c57b2761748713974d72fa0add45ed994c637fb6a9e1b3020fec081ed70abb8  qwen4_35b/wave6e_qsa.metal
+2cd9347780d46f6a355dc95f7aa863f616307d99d8e3e5c4bbd1da9b789c22b1  qwen4_35b/wave6g_gdn_wy.metal
+307c10a92c0056fa54668ab6584f1c7dca15a7ea6a8391fc3ffa9a3ce9b94efb  qwen4_35b/wave6h_decode.metal
+4d75bf6fed05f6bffc5edadb9bede37198004a188b8a6d17363f9b25f17fe0c6  qwen4_35b/wave6i_mps_pf.metal
+4f1974fba48480d1e9df42cc1a0a0a2d683021548280592f93dd45634a4aa3bb  shaders/q38_batched_b8_gdn_hc2.metal
+a79078b6532d600973a1c973cb45fa4ffb975fd67a365a8f3cce092257a9bf52  shaders/q38_hc2_a8_b8_lean.metal
+8444051c84ba6e431b267f94f0902b42f09108a7c2f8a1072149094368b3d50d  shaders/q38_hc2_a8_mma8_v2.metal
+22237843faac8555afc49cde4a6b3c3cf194b76e5d246be8d51f18f00f8dc3a9  shaders/q38_hc2_a8_sdn_m4.metal
+6f68c3bc088d32063e7cb8bc199f96c0bc5bead13beb4d26b6438e71143338e9  shaders/q38_moe_4bit_mma8.metal
+3d3f566574de25ddcf141e89ae98da80acc6e223a440835ebd01a51ce82fde89  shaders/q38_moe_b8_bw450.metal
+e2a9a8ff31c69957823f34fa8e07856af84beed31e8e78309d3b9f5cabac7aa7  shaders/q38_moe_grouped_q38c_b8.metal

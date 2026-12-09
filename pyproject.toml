@@ -1,0 +1,90 @@
+[project]
+name = "erallm-workspace"
+version = "0.1.0"
+description = "EraLLM: Frontier Quantization & Multi-Platform Native Runtime (Python workspace root)"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+dependencies = [
+    "erallm-format",
+    "erallm-quant",
+    "erallm-eval",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.9",
+    "pyright>=1.1.390",
+]
+
+[tool.uv.workspace]
+members = [
+    "format/python",
+    "quant",
+    "eval",
+]
+
+[tool.uv.sources]
+erallm-format = { workspace = true }
+erallm-quant = { workspace = true }
+erallm-eval = { workspace = true }
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+exclude = [
+    ".git",
+    ".venv",
+    "target",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Triton @triton.jit kernels must preserve verbatim AST parity with production kernels.
+"quant/src/erallm_quant/kernels/triton_ops.py" = ["SIM108"]
+# Keep explicit float guard (den <= 1e-30) branch untouched in Frank-Wolfe simplex QP solver.
+"quant/src/erallm_quant/hin/loost.py" = ["SIM108"]
+# Intentional CJK fullwidth comma in Chinese BPE roundtrip probe string.
+"quant/src/erallm_quant/export/tokenizer_cfg.py" = ["RUF001"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["erallm_format", "erallm_quant", "erallm_eval"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.pyright]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+include = [
+    "format/python/src",
+    "format/python/tests",
+    "quant/src",
+    "quant/tests",
+    "eval/src",
+    "eval/tests",
+    "scripts",
+]
+exclude = [
+    "**/__pycache__",
+    "target",
+    ".venv",
+]
+
+[tool.pytest.ini_options]
+testpaths = [
+    "format/python/tests",
+    "quant/tests",
+    "eval/tests",
+]
+markers = [
+    "gpu: requires local Apple Silicon or NVIDIA CUDA hardware (never run in CI)",
+    "torch: requires optional PyTorch dependency (`uv sync --extra torch`)",
+    "rust_cli: invokes `cargo run --bin erallm` for cross-language CLI checkpoint conformance",
+]
+addopts = "-ra --strict-markers --basetemp=target/ref_audit/pytest_tmp"

@@ -1,0 +1,4 @@
+# Minimum supported Rust version for clippy's MSRV-aware lints (`incompatible_msrv`).
+msrv = "1.98.1"
+# Maximum lines per Rust function (`clippy::too_many_lines`).
+too-many-lines-threshold = 120

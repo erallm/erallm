@@ -1,0 +1,3 @@
+# EraLLM cross-language source-file size budget (`.rs`, `.py`, `.cu`, `.cuh`, `.cpp`, `.h`).
+# Hard max for EVERY source file in `format/`, `quant/`, `runtime/`, `eval/`, `scripts/` is 800 lines.
+# 0 legacy exceptions: any non-comment entry in this file is rejected by `scripts/hygiene_checks.py filesize`.

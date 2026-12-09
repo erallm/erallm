@@ -1,0 +1,89 @@
+# erallm.dev: build, verify and deploy website/ to Cloudflare Pages. CPU-only, no GPU.
+# Pull requests deploy a preview at https://pr-<number>.erallm-site.pages.dev; main deploys production.
+# Required repository (or environment) secrets: CLOUDFLARE_API_TOKEN (Cloudflare Pages: Edit),
+# CLOUDFLARE_ACCOUNT_ID. Without them, or on pull requests from forks, the job builds and verifies only.
+# Optional repository variables: POSTHOG_KEY (phc_...) and POSTHOG_REGION (us or eu) enable analytics.
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "website/**"
+      - ".github/workflows/site.yml"
+  pull_request:
+    paths:
+      - "website/**"
+      - ".github/workflows/site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  WRANGLER_VERSION: "4.171.1"
+  PAGES_PROJECT: erallm-site
+
+jobs:
+  site:
+    name: site (build, verify, deploy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'site-preview' || 'site-production' }}
+      url: ${{ steps.deploy.outputs.url }}
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build static site
+        env:
+          # PostHog project key is public by design; unset disables analytics in the build.
+          VITE_POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
+          VITE_POSTHOG_REGION: ${{ vars.POSTHOG_REGION }}
+        run: npm run build
+      - name: Verify CSP-clean HTML and no private paths
+        run: |
+          test -s dist/client/index.html
+          test -s dist/client/404.html
+          while IFS= read -r -d '' html; do
+            if grep -q 'style="' "$html"; then echo "::error::inline style attribute in $html"; exit 1; fi
+            inline=$(grep -o '<script[^>]*>' "$html" | grep -v ' src=' | grep -vc 'application/ld+json' || true)
+            if [ "$inline" != "0" ]; then echo "::error::inline script in $html"; exit 1; fi
+          done < <(find dist/client -name '*.html' -print0)
+          if grep -rIlE '/Users/|/home/|file:/{2}' dist/client; then echo "::error::host path in build output"; exit 1; fi
+      - name: Deploy to Cloudflare Pages
+        id: deploy
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::Cloudflare secrets not set; skipping deploy"
+            exit 0
+          fi
+          if [ -n "$PR_NUMBER" ]; then branch="pr-$PR_NUMBER"; else branch=main; fi
+          npx --yes "wrangler@$WRANGLER_VERSION" pages deploy dist/client \
+            --project-name "$PAGES_PROJECT" --branch "$branch" --commit-dirty=true | tee deploy.log
+          url=$(grep -oE 'https://[a-z0-9.-]+\.pages\.dev' deploy.log | tail -1)
+          if [ "$branch" = main ]; then url=https://erallm.dev; fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployed \`$branch\`: $url" >> "$GITHUB_STEP_SUMMARY"

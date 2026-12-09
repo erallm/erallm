@@ -1,0 +1,27 @@
+{
+  "name": "erallm-site",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.22 <25 || >=26.12"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node -e \"require('node:fs').rmSync('.cloudflare',{recursive:true,force:true})\"",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@void/react": "1.13.1",
+    "posthog-js": "1.457.14",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vite": "8.4.2",
+    "void": "1.13.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
+  }
+}

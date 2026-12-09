@@ -1,0 +1,11 @@
+erallm check - run 0-GPU self-checks or validate a Checkpoint
+
+USAGE:
+  erallm check [OPTIONS]
+
+CHECK OPTIONS:
+  --checkpoint <dir>        Validate a native erallm-checkpoint v1 directory (0 GPU)
+  --json                    Emit a single machine-readable JSON object
+  --dump-msl <dir>          Export parameterized Metal audit shaders (0 GPU)
+  --dump-stq-msl <file>     Export the stq audit shader source (0 GPU)
+  --arch <arch>             Architecture preset for the audit exports: qwen4-35b (default)

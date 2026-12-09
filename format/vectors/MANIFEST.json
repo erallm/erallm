@@ -1,0 +1,10 @@
+{
+  "codebook_digest_sha256": "37f724318112c5fe1a586c3de2cc7f59fc3a9d7fc00ec0f703baecb7cb9b54cf",
+  "codec": "trellis-w15",
+  "files": {
+    "minimal_checkpoint/manifest.json": "a3ef68a04b250ea2f8f6948a3c0036bb04f38392c3e0cde5fb45cd4614916440",
+    "minimal_checkpoint/ple_table.bin": "3f4a7adf14832289815407132c0cda1923ac9340735f193ffc8313af829d61c7",
+    "minimal_checkpoint/weights_00001.bin": "46c162ef0c6f84e77eb2db0c5c78b85a22072355500d925a7fb2829d9fbf62d6"
+  },
+  "schema_version": 1
+}

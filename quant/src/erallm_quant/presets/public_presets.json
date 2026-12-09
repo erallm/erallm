@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "adr": "ADR-0004",
+  "bpw_formula": "8 * (shard_bytes + ple_bytes) / total_params",
+  "match_tolerance_bpw": 0.05,
+  "fill_in_instructions": "After final export finishes, set status to 'measured', bpw to the measured float from 8 * (shard_bytes + ple_bytes) / total_params, variant to '<X.Y>bpw', and measurement_sha256 to the native v1 checkpoint manifest.json SHA-256.",
+  "presets": [
+    {
+      "preset_id": "4.2bpw",
+      "status": "measured",
+      "variant": "4.2bpw",
+      "bpw": 4.2401,
+      "measurement_sha256": "ce52126fcf1bcdfd3cbdb61c3cae96bd55b13e3338d755bfd7fc80478ed33b78",
+      "internal_config": "4.2bpw.json"
+    },
+    {
+      "preset_id": "3.3bpw",
+      "status": "measured",
+      "variant": "3.3bpw",
+      "bpw": 3.303,
+      "measurement_sha256": "6931dcaaf4c5810e9509010959d5991c52cfadffa9204444dbf2f7b87cbf543f",
+      "internal_config": "3.3bpw.json"
+    }
+  ]
+}

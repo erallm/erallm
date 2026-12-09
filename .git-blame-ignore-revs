@@ -1,0 +1,2 @@
+# Revisions listed here are ignored by `git blame --ignore-revs-file .git-blame-ignore-revs`.
+# Record bulk formatting commits (such as initial clang-format pass after CUDA cutover) below.

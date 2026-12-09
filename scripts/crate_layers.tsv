@@ -1,0 +1,16 @@
+# EraLLM Rust workspace crate layering (4-layer strict DAG). Format: <crate> <layer>
+# Verified by scripts/hygiene_checks.py against `cargo metadata --locked` and docs/ARCHITECTURE.md.
+# Rules:
+#   - [dependencies] and [build-dependencies] must satisfy layer(dep) < layer(crate).
+#   - L0 (erallm-format) is the strict format leaf with zero runtime dependencies.
+#   - L1 crates (erallm-runtime, erallm-assets, erallm-tokenizer) depend only on L0.
+#   - Independent L2 stacks (erallm-metal, erallm-cuda, erallm-server) never depend on each other.
+#   - L3 (erallm) is the CLI adapter sink with zero workspace dependents.
+erallm-format     0
+erallm-runtime    1
+erallm-assets     1
+erallm-tokenizer  1
+erallm-metal      2
+erallm-cuda       2
+erallm-server     2
+erallm            3

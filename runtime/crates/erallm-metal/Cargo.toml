@@ -1,0 +1,30 @@
+[package]
+name = "erallm-metal"
+description = "Apple Silicon Metal Backend for EraLLM (non-macOS builds compile a stub)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+[dependencies]
+erallm-format = { workspace = true }
+erallm-runtime = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+erallm-assets = { workspace = true }
+libc = { workspace = true }
+memmap2 = { workspace = true }
+metal = { workspace = true }
+rayon = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+erallm-runtime = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+erallm-tokenizer = { workspace = true }
+
+[lints]
+workspace = true

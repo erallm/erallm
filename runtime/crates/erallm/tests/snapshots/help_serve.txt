@@ -1,0 +1,37 @@
+erallm serve - start the OpenAI-compatible HTTP/SSE server
+
+USAGE:
+  erallm serve <MODEL> [OPTIONS]
+
+ENDPOINTS:
+  /v1/chat/completions, /v1/completions, /v1/models, /health
+
+SAMPLING:
+  Omitted temperature / top_p / top_k / min_p come from the Checkpoint generation_config.json.
+  A request seed reproduces a stream only under the same configuration (including
+  --speculative); an omitted seed is drawn at random per request.
+
+ARGUMENTS:
+  <MODEL>                   Local Checkpoint directory. A Hugging Face reference such as
+                            erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw[:rev] prints the
+                            `hf download` command to fetch it first.
+
+SERVE OPTIONS:
+  --host <ip>               Bind address (default: 127.0.0.1)
+  --port <u16>              Listen port (default: 8080)
+  --served-model-name <id>  Name advertised on /v1/models (alias: --served-name)
+
+LOAD OPTIONS:
+  --checkpoint <dir>        Alias for <MODEL>
+  --backend <id>            auto (default) | metal | cuda | mock
+  --backend-opt <K=V>       Repeatable backend-specific option
+  --speculative <mode>      auto (default) | off | mtp | pld | mtp+pld
+                            auto = mtp+pld when the Checkpoint has an MTP head, else pld.
+                            On Metal, greedy output under off can differ from the batched
+                            verify modes at rare FP16 near-ties.
+  --no-speculative          Same as --speculative off
+  --num-speculative-tokens <n>
+                            auto (default) or 1..=5 draft tokens per step
+  --prefill-m <1..=256>     Prefill chunk size (default: 256)
+  --max-seq <n>             Maximum context length in tokens (default: 8192)
+  --device-id <n>           Accelerator device ordinal (default: 0)

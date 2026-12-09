@@ -1,0 +1,356 @@
+//! Zero-copy multi-shard Safetensors loader driven by the native **Manifest** shard list.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use std::collections::BTreeSet;
+
+use erallm_format::{FormatError, Manifest, Result};
+use serde_json::Value;
+
+use crate::mmap::MmapFile;
+
+/// Metadata for a single tensor slice within a Safetensors shard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TensorDescriptor {
+    /// Raw Safetensors dtype string (e.g. `"U16"`, `"F16"`, `"BF16"`, `"U32"`).
+    pub dtype_name: String,
+    /// Tensor dimensions.
+    pub shape: Vec<usize>,
+    /// Shard index inside [`SafetensorsStore::files`].
+    pub file_index: usize,
+    /// Absolute byte start offset within the shard file.
+    pub start: usize,
+    /// Absolute byte end offset within the shard file.
+    pub end: usize,
+}
+
+impl TensorDescriptor {
+    /// Exact payload length in bytes.
+    #[inline]
+    pub fn byte_len(&self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+}
+
+/// Element byte width for every standard HuggingFace Safetensors scalar dtype.
+pub fn safetensors_dtype_elem_bytes(dtype_name: &str) -> Option<usize> {
+    match dtype_name {
+        "F64" | "I64" | "U64" => Some(8),
+        "F32" | "I32" | "U32" => Some(4),
+        "F16" | "BF16" | "I16" | "U16" => Some(2),
+        "F8_E4M3" | "F8_E5M2" | "I8" | "U8" | "BOOL" => Some(1),
+        _ => None,
+    }
+}
+
+/// Checked `[start, end)` byte offset calculation for a Safetensors tensor entry.
+pub fn checked_tensor_range(
+    file_len: usize,
+    header_len: u64,
+    o0: u64,
+    o1: u64,
+) -> Result<(usize, usize)> {
+    if file_len < 8 {
+        return Err(FormatError::Contract(format!(
+            "file len {file_len} < 8-byte safetensors header"
+        )));
+    }
+    let n = usize::try_from(header_len)
+        .map_err(|_| FormatError::Contract(format!("header len {header_len} overflows usize")))?;
+    let data_base = 8usize
+        .checked_add(n)
+        .ok_or_else(|| FormatError::Contract(format!("header end 8 + {n} overflows usize")))?;
+    if data_base > file_len {
+        return Err(FormatError::Contract(format!(
+            "header end {data_base} exceeds file len {file_len}"
+        )));
+    }
+    if o1 < o0 {
+        return Err(FormatError::Contract(format!(
+            "inverted data_offsets [{o0}, {o1}]"
+        )));
+    }
+    let off0 = usize::try_from(o0)
+        .map_err(|_| FormatError::Contract(format!("o0 {o0} overflows usize")))?;
+    let off1 = usize::try_from(o1)
+        .map_err(|_| FormatError::Contract(format!("o1 {o1} overflows usize")))?;
+    let start = data_base.checked_add(off0).ok_or_else(|| {
+        FormatError::Contract(format!("start offset {data_base} + {off0} overflows usize"))
+    })?;
+    let end = data_base.checked_add(off1).ok_or_else(|| {
+        FormatError::Contract(format!("end offset {data_base} + {off1} overflows usize"))
+    })?;
+    if end > file_len {
+        return Err(FormatError::Contract(format!(
+            "byte range [{start}..{end}] exceeds file len {file_len}"
+        )));
+    }
+    Ok((start, end))
+}
+
+/// Infer `(group_size, bits)` for an MLX affine-quantized matrix from `weight.shape[-1]` (`wc` u32 words),
+/// `scales.shape[-1]` (`ng` groups), and an optional manifest-derived group size hint.
+pub fn infer_affine_gs_bits(wc: usize, ng: usize, cfg_gs: Option<usize>) -> Option<(usize, usize)> {
+    if ng == 0 {
+        return None;
+    }
+    let try_gs = |gs: usize| -> Option<(usize, usize)> {
+        let k = ng.checked_mul(gs)?;
+        let total_bits = wc.checked_mul(32)?;
+        if k == 0 || total_bits % k != 0 {
+            return None;
+        }
+        let bits = total_bits / k;
+        (bits == 4 || bits == 8).then_some((gs, bits))
+    };
+    if let Some(gs) = cfg_gs {
+        if let Some(res) = try_gs(gs) {
+            return Some(res);
+        }
+    }
+    for gs in [64usize, 128, 32] {
+        if Some(gs) == cfg_gs {
+            continue;
+        }
+        if let Some(res) = try_gs(gs) {
+            return Some(res);
+        }
+    }
+    None
+}
+
+/// Sorted, de-duplicated Safetensors shard file names referenced by a **Manifest**.
+pub fn manifest_shard_names(manifest: &Manifest) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for t in manifest.tensors.values() {
+        if let Some(shard) = &t.shard {
+            names.insert(shard.clone());
+        }
+        for g in t.groups.iter().flatten() {
+            names.insert(g.shard.clone());
+        }
+    }
+    names.into_iter().collect()
+}
+
+/// Memory-mapped multi-shard Safetensors directory loader.
+#[derive(Debug)]
+pub struct SafetensorsStore {
+    dir: PathBuf,
+    files: Vec<PathBuf>,
+    maps: Vec<MmapFile>,
+    tensors: HashMap<String, TensorDescriptor>,
+}
+
+impl SafetensorsStore {
+    /// Map exactly the shards referenced by a validated native **Manifest** and reconcile every
+    /// header with the declarations two-way ([`crate::reconcile::reconcile_headers`]): shard
+    /// placement by normalized relative path, codec-implied keys, dtypes, shapes, `rate_n`, and
+    /// ragged `groups`, with no undeclared tensors.
+    ///
+    /// # Safety
+    ///
+    /// This memory-maps every manifest-declared shard. The caller must guarantee that no process truncates or writes
+    /// those files while the returned value (or any slice borrowed from it) is alive; otherwise
+    /// reads are undefined behavior.
+    #[allow(unsafe_code)]
+    pub unsafe fn open_manifest(dir: &Path, manifest: &Manifest) -> Result<Self> {
+        let files: Vec<PathBuf> = manifest_shard_names(manifest)
+            .into_iter()
+            .map(|n| dir.join(n))
+            .collect();
+        // SAFETY: forwarded to the caller by this function's `# Safety` contract.
+        let store = unsafe { Self::open_files(dir, files)? };
+        store.reconcile_with_manifest(manifest)?;
+        Ok(store)
+    }
+
+    /// Two-way reconciliation of every mapped tensor header with the **Manifest** declarations.
+    pub fn reconcile_with_manifest(&self, manifest: &Manifest) -> Result<()> {
+        use crate::reconcile::{reconcile_headers, shard_key, HeaderEntry};
+        let mut headers = HashMap::with_capacity(self.tensors.len());
+        for (name, d) in &self.tensors {
+            headers.insert(
+                name.clone(),
+                HeaderEntry {
+                    shard: shard_key(&self.dir, &self.files[d.file_index])?,
+                    dtype: d.dtype_name.clone(),
+                    shape: d.shape.clone(),
+                },
+            );
+        }
+        reconcile_headers(manifest, &headers)
+    }
+
+    /// Open an explicit ordered list of Safetensors shard files.
+    ///
+    /// # Safety
+    ///
+    /// This memory-maps every file in `files`. The caller must guarantee that no process truncates or writes
+    /// those files while the returned value (or any slice borrowed from it) is alive; otherwise
+    /// reads are undefined behavior.
+    #[allow(unsafe_code)]
+    pub unsafe fn open_files(dir: &Path, files: Vec<PathBuf>) -> Result<Self> {
+        let mut maps = Vec::with_capacity(files.len());
+        let mut tensors = HashMap::new();
+
+        for (file_index, path) in files.iter().enumerate() {
+            // SAFETY: forwarded to the caller by this function's `# Safety` contract.
+            let map = unsafe { MmapFile::open(path)? };
+            let bytes = map.as_bytes();
+            if bytes.len() < 8 {
+                return Err(FormatError::Contract(format!(
+                    "{}: safetensors file too short ({} B)",
+                    path.display(),
+                    bytes.len()
+                )));
+            }
+            let hlen_bytes: [u8; 8] = bytes[..8]
+                .try_into()
+                .map_err(|_| FormatError::Contract("failed to read 8-byte header length".into()))?;
+            let header_len = u64::from_le_bytes(hlen_bytes);
+            let (hdr_end, _) = checked_tensor_range(bytes.len(), header_len, 0, 0)?;
+            let hdr: Value = serde_json::from_slice(&bytes[8..hdr_end])?;
+            let obj = hdr.as_object().ok_or_else(|| {
+                FormatError::Contract(format!(
+                    "{}: safetensors header is not a JSON object",
+                    path.display()
+                ))
+            })?;
+
+            for (name, val) in obj {
+                if name == "__metadata__" {
+                    continue;
+                }
+                let dtype_name = val
+                    .get("dtype")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| FormatError::Contract(format!("tensor {name} missing dtype")))?
+                    .to_string();
+                let elem_bytes = safetensors_dtype_elem_bytes(&dtype_name).ok_or_else(|| {
+                    FormatError::Contract(format!("tensor {name} unsupported dtype '{dtype_name}'"))
+                })?;
+                let shape_arr = val
+                    .get("shape")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| FormatError::Contract(format!("tensor {name} missing shape")))?;
+                let mut shape = Vec::with_capacity(shape_arr.len());
+                let mut numel: usize = 1;
+                for dim in shape_arr {
+                    let d_u64 = dim.as_u64().ok_or_else(|| {
+                        FormatError::Contract(format!(
+                            "tensor {name} has negative or non-integer shape dimension"
+                        ))
+                    })?;
+                    let d = usize::try_from(d_u64).map_err(|_| {
+                        FormatError::Contract(format!(
+                            "tensor {name} shape dimension {d_u64} overflows usize"
+                        ))
+                    })?;
+                    numel = numel.checked_mul(d).ok_or_else(|| {
+                        FormatError::Contract(format!("tensor {name} shape element count overflow"))
+                    })?;
+                    shape.push(d);
+                }
+                let expected_bytes = numel.checked_mul(elem_bytes).ok_or_else(|| {
+                    FormatError::Contract(format!("tensor {name} byte size overflow"))
+                })?;
+                let offs = val
+                    .get("data_offsets")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        FormatError::Contract(format!("tensor {name} missing data_offsets"))
+                    })?;
+                if offs.len() != 2 {
+                    return Err(FormatError::Contract(format!(
+                        "tensor {name} data_offsets must have length 2"
+                    )));
+                }
+                let o0 = offs[0].as_u64().ok_or_else(|| {
+                    FormatError::Contract(format!("tensor {name} invalid or negative start offset"))
+                })?;
+                let o1 = offs[1].as_u64().ok_or_else(|| {
+                    FormatError::Contract(format!("tensor {name} invalid or negative end offset"))
+                })?;
+                let (start, end) = checked_tensor_range(bytes.len(), header_len, o0, o1)?;
+                let actual_bytes = end - start;
+                if actual_bytes != expected_bytes {
+                    return Err(FormatError::Contract(format!(
+                        "tensor {name} byte len {actual_bytes} != expected {expected_bytes} ({dtype_name} shape={shape:?})"
+                    )));
+                }
+
+                tensors.insert(
+                    name.clone(),
+                    TensorDescriptor {
+                        dtype_name,
+                        shape,
+                        file_index,
+                        start,
+                        end,
+                    },
+                );
+            }
+            maps.push(map);
+        }
+
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            files,
+            maps,
+            tensors,
+        })
+    }
+
+    /// Root directory passed to [`Self::open_manifest`].
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Ordered shard file paths.
+    pub fn files(&self) -> &[PathBuf] {
+        &self.files
+    }
+
+    /// Number of indexed tensors.
+    pub fn len(&self) -> usize {
+        self.tensors.len()
+    }
+
+    /// Whether zero tensors were indexed.
+    pub fn is_empty(&self) -> bool {
+        self.tensors.is_empty()
+    }
+
+    /// Look up tensor descriptor by name.
+    pub fn descriptor(&self, name: &str) -> Option<&TensorDescriptor> {
+        self.tensors.get(name)
+    }
+
+    /// Zero-copy raw byte slice for `name`.
+    pub fn tensor_bytes(&self, name: &str) -> Result<&[u8]> {
+        let info = self
+            .tensors
+            .get(name)
+            .ok_or_else(|| FormatError::Contract(format!("tensor '{name}' not found")))?;
+        Ok(&self.maps[info.file_index].as_bytes()[info.start..info.end])
+    }
+
+    /// Iterate zero-copy `(name, descriptor, raw_bytes)` views across all mapped shards.
+    pub fn iter_tensors(&self) -> impl Iterator<Item = (&str, &TensorDescriptor, &[u8])> {
+        self.tensors.iter().map(|(name, desc)| {
+            let slice = &self.maps[desc.file_index].as_bytes()[desc.start..desc.end];
+            (name.as_str(), desc, slice)
+        })
+    }
+
+    /// Evict shard `file_index` from the Linux OS page cache via `POSIX_FADV_DONTNEED`.
+    pub fn advise_dontneed_shard(&self, file_index: usize) -> Result<()> {
+        let map = self.maps.get(file_index).ok_or_else(|| {
+            FormatError::Contract(format!("shard index {file_index} out of range"))
+        })?;
+        map.advise_dontneed_range(0, map.as_bytes().len() as u64)?;
+        Ok(())
+    }
+}

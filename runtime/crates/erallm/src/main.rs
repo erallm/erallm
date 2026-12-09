@@ -1,0 +1,474 @@
+//! L3 unified `erallm` CLI entrypoint (`serve`, `run`, `bench`, `check`).
+#![forbid(unsafe_code)]
+
+mod cli;
+mod env_knobs;
+mod help;
+
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{bail, Context, Result};
+use erallm_runtime::{
+    BackendCatalog, BackendLoadSpec, CheckpointConfig, GenerateRequest, GenerationDefaults,
+    GenerationDriver, ModelConfig, SamplingParams,
+};
+use erallm_server::{bind_and_serve, ServerState};
+use erallm_tokenizer::{
+    render_qwen4_chat_template, synthetic_byte_tokenizer, BpeTokenizer, Qwen4ChatOptions,
+    StreamDecoder, ThinkingStreamSplitter,
+};
+
+use cli::{parse_args_os, BenchCmd, CheckCmd, Command, LoadArgs, RunCmd, ServeCmd};
+use serde_json::json;
+
+fn main() -> Result<()> {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let cmd = parse_args_os(&args)?;
+    if !matches!(cmd, Command::Help(_) | Command::Version) {
+        env_knobs::warn_unstable_env();
+    }
+    match cmd {
+        Command::Help(topic) => {
+            print!("{}", help::help_text(topic));
+            Ok(())
+        }
+        Command::Version => {
+            print!("{}", version_text()?);
+            Ok(())
+        }
+        Command::Check(cmd) => run_check(&cmd),
+        Command::Serve(cmd) => run_serve(&cmd),
+        Command::Run(cmd) => run_generate(&cmd),
+        Command::Bench(cmd) => run_bench(&cmd),
+    }
+}
+
+/// Assemble the default pluggable backend catalog (zero OS-specific branching).
+fn default_catalog() -> BackendCatalog {
+    let mut catalog = BackendCatalog::new();
+    catalog
+        .register(erallm_metal::factory())
+        .register(erallm_cuda::factory())
+        .register(erallm_runtime::mock::factory());
+    catalog
+}
+
+/// `erallm --version`: crate version, git revision, format contract, codebook digest, and the
+/// compiled backends.
+fn version_text() -> Result<String> {
+    let digest = erallm_format::verify_builtin_trellis_w15()?;
+    let backends: Vec<String> = default_catalog()
+        .list()
+        .into_iter()
+        .filter(|d| d.available && d.id != "mock")
+        .map(|d| d.id.to_string())
+        .collect();
+    Ok(format!(
+        "erallm {}
+git: {}
+format: {} v{}
+codebook: trellis-w15 {digest}
+backends: {}
+",
+        env!("CARGO_PKG_VERSION"),
+        env!("BUILD_GIT_SHA"),
+        erallm_format::CHECKPOINT_FORMAT_ID,
+        erallm_format::CHECKPOINT_FORMAT_VERSION,
+        if backends.is_empty() {
+            "none".to_string()
+        } else {
+            backends.join(", ")
+        },
+    ))
+}
+
+/// Load the root `tokenizer.json` as a regular file (symlinks are rejected), if present.
+fn read_checkpoint_tokenizer(checkpoint_dir: &Path) -> Result<Option<BpeTokenizer>> {
+    let bytes = erallm_runtime::checkpoint::read_root_file(checkpoint_dir, "tokenizer.json")?;
+    bytes
+        .map(|b| {
+            BpeTokenizer::from_json_bytes(&b).with_context(|| {
+                format!("load tokenizer {}/tokenizer.json", checkpoint_dir.display())
+            })
+        })
+        .transpose()
+}
+
+fn load_tokenizer_or_mock(checkpoint_dir: &Path, backend_id: &str) -> Result<Arc<BpeTokenizer>> {
+    if let Some(tok) = read_checkpoint_tokenizer(checkpoint_dir)? {
+        return Ok(Arc::new(tok));
+    }
+    if backend_id == "mock" {
+        return Ok(Arc::new(synthetic_byte_tokenizer()?));
+    }
+    bail!("tokenizer.json not found in {}", checkpoint_dir.display());
+}
+
+fn join_u32_csv(ids: &[u32]) -> String {
+    ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+}
+
+fn open_driver_and_tokenizer(
+    load: &LoadArgs,
+    repeating_mock: bool,
+) -> Result<(Arc<GenerationDriver>, Arc<BpeTokenizer>)> {
+    let catalog = default_catalog();
+    let resolved_id = catalog.resolve(&load.backend)?.id();
+    let mut spec = load.to_load_spec()?;
+    let tokenizer = load_tokenizer_or_mock(&spec.checkpoint_dir, resolved_id)?;
+
+    if resolved_id == "mock" {
+        let scripted = tokenizer.encode("Hello from EraLLM mock backend.<|im_end|>", true);
+        spec.extra
+            .entry("default_stop_ids".into())
+            .or_insert_with(|| join_u32_csv(&tokenizer.default_eos_ids()));
+        spec.extra
+            .entry("scripted_tokens".into())
+            .or_insert_with(|| join_u32_csv(&scripted));
+        if repeating_mock {
+            spec.extra
+                .entry("repeating".into())
+                .or_insert_with(|| "true".into());
+        }
+    }
+
+    let driver = Arc::new(catalog.open(resolved_id, &spec)?);
+    Ok((driver, tokenizer))
+}
+
+fn run_serve(cmd: &ServeCmd) -> Result<()> {
+    let dir = cmd.load.checkpoint_dir()?;
+    let defaults = GenerationDefaults::read(&dir)?;
+    let (driver, tokenizer) = open_driver_and_tokenizer(&cmd.load, false)?;
+    let max_model_len = usize::try_from(cmd.load.max_seq).context("--max-seq must be >= 0")?;
+    let state = ServerState::new(driver, tokenizer)
+        .with_generation_defaults(defaults)
+        .with_max_model_len(max_model_len);
+    bind_and_serve(&cmd.host, cmd.port, state)?;
+    Ok(())
+}
+
+fn run_generate(cmd: &RunCmd) -> Result<()> {
+    let (driver, tokenizer) = open_driver_and_tokenizer(&cmd.load, false)?;
+    let (prompt_text, thinking) = render_run_prompt(cmd)?;
+    let prompt_ids = tokenizer.encode(&prompt_text, true);
+    // Leave `stop_ids` empty so `GenerationDriver` uses the authoritative checkpoint EOS list
+    // whenever `ignore_eos == false`.
+    let mut sampling = SamplingParams::default();
+    sampling.temperature = cmd.temperature;
+    sampling.max_tokens = cmd.max_tokens;
+    sampling.ignore_eos = cmd.ignore_eos;
+    let req = GenerateRequest::new(prompt_ids, sampling);
+    let mut dec = StreamDecoder::new(&tokenizer, true).with_preserve_think_tags(thinking);
+    let mut splitter = ThinkingStreamSplitter::new(thinking);
+    let mut stdout = std::io::stdout();
+    let mut stderr = std::io::stderr();
+    // Reasoning goes to stderr and the answer to stdout, so `> file` captures only the answer.
+    let mut emit = |(reasoning, content): (String, String)| {
+        if !reasoning.is_empty() {
+            let _ = stderr.write_all(reasoning.as_bytes());
+            let _ = stderr.flush();
+        }
+        if !content.is_empty() {
+            let _ = stdout.write_all(content.as_bytes());
+            let _ = stdout.flush();
+        }
+    };
+    let outcome = driver.generate_stream(&req, &mut |ev| {
+        let piece = dec.push(ev.token_id);
+        if !piece.is_empty() {
+            emit(splitter.push(&piece));
+        }
+        true
+    })?;
+    let tail = dec.finish();
+    if !tail.is_empty() {
+        emit(splitter.push(&tail));
+    }
+    emit(splitter.finish());
+    if thinking {
+        eprintln!();
+    }
+    writeln!(std::io::stdout())?;
+    let (pp_tps, dec_toks, tg_tps) = throughput_stats(&outcome);
+    eprintln!(
+        "erallm run: backend={} prompt={} completion={} prefill={:.4}s ({pp_tps:.1} tok/s) decode={:.4}s ({tg_tps:.1} tok/s, {dec_toks} tok) finish={:?}",
+        driver.backend_id(),
+        outcome.prompt_tokens,
+        outcome.completion_tokens,
+        outcome.prefill_secs,
+        outcome.decode_secs,
+        outcome.finish_reason
+    );
+    Ok(())
+}
+
+/// Prompt text for `erallm run` and whether its output starts inside `<think>`.
+fn render_run_prompt(cmd: &RunCmd) -> Result<(String, bool)> {
+    if !cmd.chat_template {
+        return Ok((cmd.prompt.clone(), false));
+    }
+    let opts = Qwen4ChatOptions {
+        enable_thinking: cmd.enable_thinking,
+        reasoning_effort: cmd.reasoning_effort.clone(),
+        ..Qwen4ChatOptions::default()
+    };
+    let messages = [json!({"role": "user", "content": cmd.prompt})];
+    let rendered = render_qwen4_chat_template(&messages, None, &opts)?;
+    Ok((rendered.prompt, rendered.thinking_enabled))
+}
+
+fn throughput_stats(outcome: &erallm_runtime::GenerateOutcome) -> (f64, usize, f64) {
+    let pp_tps = if outcome.prefill_secs > 0.0 {
+        outcome.prompt_tokens as f64 / outcome.prefill_secs
+    } else {
+        0.0
+    };
+    let dec_toks = outcome.completion_tokens.saturating_sub(1);
+    let tg_tps = if outcome.decode_secs > 0.0 {
+        dec_toks as f64 / outcome.decode_secs
+    } else {
+        0.0
+    };
+    (pp_tps, dec_toks, tg_tps)
+}
+
+fn build_bench_prompt_ids(prompt_len: usize, file_tokens: Option<&[u32]>) -> Result<Vec<u32>> {
+    if prompt_len == 0 {
+        bail!("--prompt-len must be >= 1");
+    }
+    match file_tokens {
+        Some(toks) => {
+            if toks.is_empty() {
+                bail!("--prompt-file tokenized to 0 tokens");
+            }
+            Ok((0..prompt_len).map(|i| toks[i % toks.len()]).collect())
+        }
+        None => Ok((0..prompt_len).map(|i| ((i % 200) + 32) as u32).collect()),
+    }
+}
+
+fn run_bench(cmd: &BenchCmd) -> Result<()> {
+    if cmd.prompt_len == 0 {
+        bail!("--prompt-len must be >= 1");
+    }
+    if cmd.gen_len == 0 {
+        bail!("--gen-len must be >= 1");
+    }
+    if cmd.reps == 0 {
+        bail!("--reps must be >= 1");
+    }
+    let (driver, tokenizer) = open_driver_and_tokenizer(&cmd.load, true)?;
+    let file_tokens = match &cmd.prompt_file {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("read --prompt-file {}", path.display()))?;
+            let toks = tokenizer.encode(&text, true);
+            if toks.is_empty() {
+                bail!("--prompt-file '{}' tokenized to 0 tokens", path.display());
+            }
+            Some(toks)
+        }
+        None => None,
+    };
+    let prompt_ids = build_bench_prompt_ids(cmd.prompt_len, file_tokens.as_deref())?;
+    let mut sampling = SamplingParams::default();
+    sampling.temperature = 0.0;
+    sampling.max_tokens = cmd.gen_len;
+    sampling.ignore_eos = true;
+    let req = GenerateRequest::new(prompt_ids, sampling);
+    for rep in 0..cmd.reps {
+        // `GenerationDriver::generate_stream` resets device state inside its exclusive session lock.
+        let t0 = Instant::now();
+        let outcome = driver.generate_stream(&req, &mut |_| true)?;
+        let elapsed = t0.elapsed().as_secs_f64();
+        let (pp_tps, dec_toks, tg_tps) = throughput_stats(&outcome);
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &id in &outcome.generated_ids {
+            h ^= u64::from(id);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        println!(
+            "bench rep {rep}: backend={} prompt={} gen={} prefill={:.4}s ({pp_tps:.1} tok/s) decode={:.4}s ({tg_tps:.1} tok/s, {dec_toks} tok) total={elapsed:.4}s hash={h:016x}",
+            driver.backend_id(),
+            outcome.prompt_tokens,
+            outcome.completion_tokens,
+            outcome.prefill_secs,
+            outcome.decode_secs,
+        );
+    }
+    Ok(())
+}
+
+fn run_check(cmd: &CheckCmd) -> Result<()> {
+    let catalog = default_catalog();
+
+    // 1. Offline 0-GPU backend audit artifact export routed strictly through BackendFactory seam.
+    if let Some(out_dir) = &cmd.dump_msl {
+        let factory = catalog
+            .find("metal")
+            .context("metal backend factory not registered")?;
+        let paths = factory.audit_artifacts(&cmd.arch, out_dir)?;
+        for path in &paths {
+            let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            println!("dump-msl ({}): {} ({bytes} B)", cmd.arch, path.display());
+        }
+        return Ok(());
+    }
+    if let Some(out_file) = &cmd.dump_stq_msl {
+        let factory = catalog
+            .find("metal")
+            .context("metal backend factory not registered")?;
+        let src = factory.audit_named_artifact("stq", &cmd.arch)?;
+        if let Some(parent) = out_file.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(out_file, &src)?;
+        println!(
+            "dump-stq-msl ({}): {} ({} B)",
+            cmd.arch,
+            out_file.display(),
+            src.len()
+        );
+        return Ok(());
+    }
+
+    // 2. Optional 0-GPU native v1 checkpoint audit (exact `--json` contract).
+    let digest = erallm_format::verify_builtin_trellis_w15()?;
+    let backends: Vec<String> = catalog
+        .list()
+        .into_iter()
+        .filter(|d| d.available)
+        .map(|d| d.id.to_string())
+        .collect();
+    if let Some(dir) = &cmd.checkpoint_dir {
+        return check_checkpoint(dir, cmd.json, &digest, &backends);
+    }
+    if cmd.json {
+        let payload = json!({
+            "status": "ok",
+            "format": erallm_server::supported_format(),
+            "trellis_w15_digest": digest,
+            "trellis_w15_prefix": erallm_format::CODEBOOK_DIGEST_PREFIX,
+            "backends": backends,
+            "server_default_port": erallm_server::DEFAULT_PORT,
+        });
+        println!("{payload}");
+        return Ok(());
+    }
+
+    // 3. Default 0-GPU self-test across L0-L2 crates via BackendCatalog::diagnose_all().
+    let q4 = ModelConfig::qwen4_35b();
+    q4.validate()?;
+    let q38 = ModelConfig::qwen38_125b();
+    q38.validate()?;
+    let tok = synthetic_byte_tokenizer()?;
+    let mut spec = BackendLoadSpec::new(".");
+    spec.served_name = Some("selftest".into());
+    spec.extra.insert(
+        "default_stop_ids".into(),
+        join_u32_csv(&tok.default_eos_ids()),
+    );
+    spec.extra.insert(
+        "scripted_tokens".into(),
+        join_u32_csv(&tok.encode("ok<|im_end|>", true)),
+    );
+    let mock = catalog.open("mock", &spec)?;
+    let out = mock.generate_stream(
+        &GenerateRequest::new(tok.encode("ping", true), SamplingParams::default()),
+        &mut |_| true,
+    )?;
+
+    let mut diag_parts = Vec::new();
+    for (desc, diag) in catalog.diagnose_all() {
+        let state = if desc.available { "ready" } else { "stub" };
+        if diag.details.is_empty() {
+            diag_parts.push(format!("{}:{state}", desc.id));
+        } else {
+            let kv: Vec<String> = diag
+                .details
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            diag_parts.push(format!("{}:{state}({})", desc.id, kv.join(",")));
+        }
+    }
+    println!(
+        "erallm check PASS (0-GPU): trellis_digest={digest} backends=[{}] mock_gen_tokens={}",
+        diag_parts.join(","),
+        out.completion_tokens,
+    );
+    Ok(())
+}
+
+/// Validate a native v1 **Checkpoint** (`open_checkpoint` plus runtime config for supported
+/// **Architectures**) and report it as text or the stable `--json` object.
+fn check_checkpoint(dir: &Path, as_json: bool, digest: &str, backends: &[String]) -> Result<()> {
+    // One integrity pass: the runtime configuration reuses the manifest it validated.
+    let manifest = erallm_runtime::checkpoint::open_manifest(dir)?;
+    let runtime = if erallm_runtime::checkpoint::is_runtime_architecture(&manifest.architecture.id)
+    {
+        Some(CheckpointConfig::from_manifest(dir, Arc::clone(&manifest))?)
+    } else {
+        erallm_runtime::checkpoint::check_generation_config_eos(dir, &manifest)?;
+        None
+    };
+    let arch = manifest.architecture.id.as_str();
+    read_checkpoint_tokenizer(dir)?;
+    if as_json {
+        let payload = json!({
+            "status": "ok",
+            "format": manifest.format,
+            "format_version": manifest.format_version,
+            "architecture": arch,
+            "tensor_count": manifest.tensors.len(),
+            "trellis_w15_digest": digest,
+            "backends": backends,
+        });
+        println!("{payload}");
+        return Ok(());
+    }
+    let ple = match manifest
+        .aux_containers
+        .get(erallm_runtime::checkpoint::PLE_AUX_KEY)
+    {
+        Some(aux) => format!(
+            "{} v{} rows={} head_dim={}",
+            aux.container, aux.version, aux.total_rows, aux.head_dim
+        ),
+        None => "none".to_string(),
+    };
+    match &runtime {
+        Some(ckpt) => {
+            let cfg = ckpt.config();
+            println!(
+                "ok: checkpoint={} arch={arch} layers={} d={} experts={} topk={} shards={} tensors={} eos={:?} yarn={} ple={ple} digest={}",
+                dir.display(),
+                cfg.num_layers,
+                cfg.hidden_size,
+                cfg.num_experts,
+                cfg.top_k,
+                ckpt.shard_files().len(),
+                manifest.tensors.len(),
+                ckpt.eos_token_ids(),
+                cfg.rope.is_yarn(),
+                erallm_format::CODEBOOK_DIGEST_PREFIX,
+            );
+        }
+        None => println!(
+            "ok: checkpoint={} arch={arch} tensors={} ple={ple} digest={}",
+            dir.display(),
+            manifest.tensors.len(),
+            erallm_format::CODEBOOK_DIGEST_PREFIX,
+        ),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod main_tests;

@@ -1,0 +1,53 @@
+# Rust build & audit outputs
+/target/
+**/target/
+**/*.rs.bk
+
+# Python & uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+*.egg-info/
+dist/
+build/
+
+# CUDA / Metal local build caches
+_cuda_cache/
+_triton/
+_inductor/
+_torch_ext/
+*.air
+*.metallib
+
+# Large weights, checkpoints, and local corpora (never commit)
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.ckpt
+*.npz
+*.npy
+!format/vectors/*.bin
+!format/vectors/*.json
+
+# OS & editor junk
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# erallm.dev (Void + Vite). node_modules, dist and .void are symlinks into target/website,
+# created by website/bootstrap.sh so generated files with host paths stay out of the scanned tree.
+/website/node_modules
+/website/dist
+/website/.void
+/website/.cloudflare
+/website/.void-wrangler.jsonc
+/website/void.lock.json
+/website/.chrome-*

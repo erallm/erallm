@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = [
+    "format/rust",
+    "runtime/crates/*",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+repository = "https://github.com/erallm/erallm"
+
+[workspace.dependencies]
+# Internal workspace crates (strict 4-layer DAG: L0 -> L1 -> L2 -> L3)
+erallm-format = { path = "format/rust" }
+erallm-runtime = { path = "runtime/crates/erallm-runtime" }
+erallm-assets = { path = "runtime/crates/erallm-assets" }
+erallm-tokenizer = { path = "runtime/crates/erallm-tokenizer" }
+erallm-metal = { path = "runtime/crates/erallm-metal" }
+erallm-cuda = { path = "runtime/crates/erallm-cuda" }
+erallm-server = { path = "runtime/crates/erallm-server" }
+
+# Third-party crates (single source of version truth)
+anyhow = "1"
+libc = "0.2"
+memmap2 = "0.9"
+metal = "0.33"
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+unicode-normalization = "0.1"
+
+[workspace.lints.rust]
+future_incompatible = { level = "warn", priority = -1 }
+nonstandard_style = { level = "warn", priority = -1 }
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_docs = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+redundant_clone = "warn"
+manual_while_let_some = "warn"
+needless_collect = "warn"
+large_enum_variant = "warn"
+too_many_lines = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

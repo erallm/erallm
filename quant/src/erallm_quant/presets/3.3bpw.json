@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "name": "3.3bpw",
+  "parity_scope": "3.3bpw_40layer",
+  "bf16_dir": "${research_root}/reference_model",
+  "infra_dir": "${calib_root}/infra",
+  "n_layers": 40,
+  "impl": "fast",
+  "device": "cuda",
+  "no_lock": true,
+  "out_dir": null,
+  "calib": {
+    "public_kld_npz": "${calib_root}/public_kld_blocks512.npz",
+    "expert_calib_seqs": -1,
+    "dense_calib_seqs": 588,
+    "window_len": 512
+  },
+  "experts": {
+    "pair_grid": "grid_9pair_gu2to4_dn2to4",
+    "units_per_layer": 2384,
+    "units_by_layer": null,
+    "units_by_layer_json": null,
+    "max_groups": 8,
+    "lam_ood": 0.25,
+    "h_in_mode": "w64_pbunion_cold",
+    "loost_cold_thresh": 8192,
+    "fisher_dir": "${research_root}/fisher",
+    "yaqa_fisher": true,
+    "safe_yaqa": true,
+    "cs_svh": false,
+    "cs_eps": 0.015,
+    "cs_mode": "block128",
+    "cs_max_block_rms": 2.0,
+    "polish_scales": true,
+    "polish_lam_u": 0.1,
+    "polish_lam_v": 0.01,
+    "chain_quant_gu": true,
+    "sequential_quant_path": false,
+    "base_ckpt": null,
+    "override_stage_b_dir": null,
+    "comp_alpha_max": 0.0
+  },
+  "allocation": {
+    "mode": "inline",
+    "cost": {
+      "cost_mode": "rob_only",
+      "gamma": 0.0,
+      "lam_rob": 1.0,
+      "pen2": 1.0,
+      "n_floor": 512.0,
+      "winsor_q": null
+    },
+    "pool_mask": true,
+    "source": null,
+    "envelope": {
+      "pool_u_range": [
+        ["grid_9pair_gu2to4_dn2to4", 2224, 2544, 32]
+      ],
+      "units_run": 2384,
+      "lam_ood": 0.25
+    },
+    "cross_layer": {
+      "kind": "qe02b_fisher",
+      "fisher_summary_json": "${research_root}/fisher/fisher_summary.json",
+      "u_ref": 2384,
+      "u_step": 32,
+      "headroom_frac": 0.5,
+      "curv_transform": "linear"
+    }
+  },
+  "dense": {
+    "stage_a_dir": "${research_root}/stage_a_3.3bpw",
+    "expert_arm": "exp_3p10_loost",
+    "ple_arm": "u_3p10_f3",
+    "embed_bits": 8,
+    "mtp_expert_bpw": 3.0,
+    "expert_max_k": 5,
+    "dense_fisher_npz": "${research_root}/fisher/fisher_dense_diag.npz",
+    "cs_eps": 0.015,
+    "cs_mode": "block128",
+    "cs_max_block_rms": 2.0,
+    "sequential_quant_path": true,
+    "ple_bin_path": "${research_root}/ple_3.3bpw/ple_table.bin",
+    "affine_gptq": true,
+    "polish_scales": true,
+    "no_assemble": true
+  },
+  "budget": {
+    "max_total_gib": 22.0,
+    "max_active_non_ple_gib": 14.5,
+    "max_groups_per_layer": 8,
+    "min_calib_seqs": 168
+  },
+  "launch": {
+    "lock_path": "${lock_path}",
+    "candidate_root": "${candidate_root}",
+    "env": {
+      "TRITON_CACHE_DIR": "${cache_root}/_triton",
+      "TORCHINDUCTOR_CACHE_DIR": "${cache_root}/_inductor",
+      "TORCH_EXTENSIONS_DIR": "${cache_root}/_torch_ext",
+      "FAST_VITERBI_CACHE": "${cache_root}/_fast_viterbi",
+      "CUDA_CACHE_PATH": "${cache_root}/_cuda_cache",
+      "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+      "PYTHONUNBUFFERED": "1",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "W3_FAST_LDL_FP32": "1",
+      "W3_FAST_SY_FINAL_FP32": "1",
+      "W3_FAST_POLISH_REFINE": "1",
+      "W3_FAST_NO_FWHT_EXT": "0",
+      "W3_FAST_QP_NO_EXT": "0",
+      "W3_FAST_PROF": "0"
+    }
+  }
+}

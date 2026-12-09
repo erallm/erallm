@@ -1,0 +1,15 @@
+# erallm.dev is open documentation for an Apache-2.0 project.
+# Search and AI retrieval crawlers are welcome so answers can cite measured numbers.
+User-agent: *
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Claude-SearchBot
+Allow: /
+
+Sitemap: https://erallm.dev/sitemap.xml

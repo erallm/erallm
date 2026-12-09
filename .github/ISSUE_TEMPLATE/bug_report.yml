@@ -1,0 +1,60 @@
+name: Bug report
+description: Something in format/, runtime/, quant/, eval/ or the website does not behave as documented.
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For security issues, use private reporting instead (see SECURITY.md).
+  - type: dropdown
+    id: context
+    attributes:
+      label: Bounded context
+      options:
+        - format (erallm-format, codecs, conformance vectors)
+        - runtime (erallm CLI, CUDA, Metal)
+        - quant (erallm-quant)
+        - eval (erallm-eval)
+        - website (erallm.dev)
+        - CI / scripts
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit SHA or version
+      placeholder: "git rev-parse HEAD"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands. Attach or link a minimal checkpoint or manifest if the bug depends on one.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: OS and architecture, Rust and Python versions, GPU or Apple chip and driver if relevant.
+      placeholder: |
+        OS: macOS 26 arm64
+        rustc: 1.98.1
+        Python: 3.13
+        Device: Apple M4 Max, 64 GB
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output of the failing command, for example `erallm check --checkpoint <dir> --json`.
+      render: text

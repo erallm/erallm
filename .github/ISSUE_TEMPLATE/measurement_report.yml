@@ -1,0 +1,42 @@
+name: Measurement report
+description: Reproduce, dispute or extend a published fidelity or throughput number.
+labels: ["measurement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every published number states its scope (hardware, checkpoint, token set, prompt length, run count). Please give the same scope for yours so we can compare like with like.
+  - type: input
+    id: claim
+    attributes:
+      label: Published number
+      description: Quote it and link where it appears (README, erallm.dev, Model Card).
+      placeholder: "RTX 4090 decode 214.0 tok/s, EraLLM 4.2bpw, 512-token prompt"
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Report type
+      options:
+        - Could not reproduce
+        - Reproduced, different result
+        - Reproduced, matches
+        - New hardware or baseline
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: Hardware, driver, checkpoint revision and branch, baseline build and flags (for example `-ncmoe 4`, `ngl 36`).
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Your result
+      description: Raw numbers, run count, and the exact command. Attach JSON output if available.
+      render: text
+    validations:
+      required: true

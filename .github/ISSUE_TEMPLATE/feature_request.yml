@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest a capability, base model, backend or rate.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you need
+      description: What are you trying to do, and what stops you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Suggested change
+      description: Interface sketch, CLI flags or format changes. Use glossary terms (Checkpoint, Recipe, Rate, Codec).
+    validations:
+      required: true
+  - type: dropdown
+    id: format_change
+    attributes:
+      label: Does this change the on-disk format contract?
+      description: Codec IDs and container magics are immutable; incompatible binary changes need a new ID or version (ADR-0003) and an ADR when meeting the AGENTS.md criteria.
+      options:
+        - "No"
+        - "Yes"
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

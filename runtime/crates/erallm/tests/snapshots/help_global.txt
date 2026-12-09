@@ -1,0 +1,20 @@
+erallm - local inference runtime for native erallm-checkpoint v1 Checkpoints
+
+USAGE:
+  erallm <COMMAND> [OPTIONS]
+  erallm <COMMAND> --help
+
+COMMANDS:
+  serve    Start the OpenAI-compatible HTTP/SSE server
+  run      Generate text from a single prompt
+  bench    Benchmark prefill/decode throughput
+  check    Run 0-GPU self-checks or validate a Checkpoint directory
+  version  Print version, git revision, format, codebook digest, and compiled backends
+
+GLOBAL OPTIONS:
+  -h, --help                Print help
+  -V, --version             Print version information
+
+EXAMPLE:
+  hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw --local-dir Qwen4-35B-A3B-EraLLM-4.2bpw
+  erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --prompt "Hello"
