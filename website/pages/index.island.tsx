@@ -1,7 +1,7 @@
 import "../src/styles/site.css";
 import { Footer, Header, Hero } from "../src/components/chrome";
 import { Faq, Layers, M4Max, NextSteps, Rtx4090 } from "../src/components/sections";
-import { HF_COLLECTION, REPO, hfRepoUrl } from "../src/data/metrics";
+import { CRATES_URL, HF_COLLECTION, PYPI_URL, RELEASE_URL, REPO, VERSION, hfRepoUrl } from "../src/data/metrics";
 import ParetoChart from "../src/islands/ParetoChart" with { island: "visible" };
 import FitPicker from "../src/islands/FitPicker" with { island: "visible" };
 import CopyButton from "../src/islands/CopyButton" with { island: "visible" };
@@ -18,26 +18,18 @@ cargo build --locked --release --bin erallm
   --checkpoint format/vectors/minimal_checkpoint --json
 ./scripts/check.sh fast    # 0-GPU gate`;
 
-const HF_DOWNLOAD = `hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw \\
-  --local-dir Qwen4-35B-A3B-EraLLM-4.2bpw`;
-
-const HF_RUN_METAL = `erallm run Qwen4-35B-A3B-EraLLM-4.2bpw \\
-  --backend metal --prompt "Hello"`;
-
-/** Copied by the Release channels button: download, then run on macOS Metal. */
-const HF_RUN = `${HF_DOWNLOAD}\n${HF_RUN_METAL}`;
-
-const CHANNELS = `# HuggingFace checkpoints, live now (download locally first)
-${HF_DOWNLOAD}
-# macOS (Apple Silicon Metal):
-${HF_RUN_METAL}
-# Linux (NVIDIA CUDA):
-# erallm run Qwen4-35B-A3B-EraLLM-4.2bpw \\
-#   --backend cuda --prompt "Hello"
-# crates.io, coming soon
+const INSTALL = `# macOS Apple Silicon (Metal) or 0-GPU check
 cargo install --locked erallm
-# PyPI, coming soon
-uv pip install erallm-quant`;
+# Linux with NVIDIA CUDA instead:
+# cargo install --locked erallm --features cuda
+# Python: erallm-format and erallm-quant
+uv pip install erallm
+# Download a checkpoint, then run it on Metal
+hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw \\
+  --local-dir Qwen4-35B-A3B-EraLLM-4.2bpw
+erallm run Qwen4-35B-A3B-EraLLM-4.2bpw \\
+  --backend metal --prompt "Hello"
+# Linux CUDA: use --backend cuda instead`;
 
 const BIBTEX = `@software{erallm2026,
   title   = {EraLLM: Frontier Quantization and
@@ -89,14 +81,28 @@ export default function Home() {
         </section>
 
         <section className="sec" id="install" aria-labelledby="h-install">
-          <div className="sec__head"><h2 id="h-install">Build from source today</h2><span className="kicker">install</span></div>
+          <div className="sec__head"><h2 id="h-install">Install {VERSION}</h2><span className="kicker">install</span></div>
           <p className="sec__lead">
-            The format reader, conformance vectors and the native runtime (<code>erallm run</code>, <code>serve</code>,{" "}
-            <code>bench</code>, <code>check</code> on CUDA and Metal) build from source today. The{" "}
-            <a href={hfRepoUrl("4.2bpw")}>4.2bpw</a> and <a href={hfRepoUrl("3.3bpw")}>3.3bpw</a> checkpoints are live on
-            HuggingFace. <code>erallm check</code> also verifies the bundled minimal checkpoint, with no GPU needed.
+            {VERSION} is published on <a href={CRATES_URL}>crates.io</a>, <a href={PYPI_URL}>PyPI</a> and{" "}
+            <a href={RELEASE_URL}>GitHub Releases</a> (prebuilt macOS arm64 Metal and Linux <code>-nocuda</code> binaries with{" "}
+            <code>SHA256SUMS.txt</code>), alongside the verified <a href={HF_COLLECTION}>HuggingFace</a> checkpoints (
+            <a href={hfRepoUrl("4.2bpw")}>4.2bpw</a>, <a href={hfRepoUrl("3.3bpw")}>3.3bpw</a>). Building from source also works,
+            and <code>erallm check</code> verifies the bundled minimal checkpoint with no GPU needed.
           </p>
           <div className="codes">
+            <div className="panel">
+              <div className="code__head">
+                <span><b>Install and run</b><span className="code__state code__state--ok">{VERSION} live</span></span>
+                <CopyButton text={INSTALL} name="install" />
+              </div>
+              <Code text={INSTALL} />
+              <p className="fine hw__note">
+                Prebuilt binaries (macOS Metal, Linux <code>-nocuda</code>) and <code>SHA256SUMS.txt</code> are on{" "}
+                <a href={RELEASE_URL}>GitHub Releases</a>. Packages: <a href={CRATES_URL}>crates.io</a>,{" "}
+                <a href={PYPI_URL}>PyPI</a> (<code>erallm-eval</code> is published separately). Checkpoints:{" "}
+                <a href={HF_COLLECTION}>HuggingFace</a>. Running a Hub repository ID directly with <code>erallm run</code> is planned.
+              </p>
+            </div>
             <div className="panel">
               <div className="code__head">
                 <span><b>Build from source</b><span className="code__state code__state--ok">available now</span></span>
@@ -104,24 +110,13 @@ export default function Home() {
               </div>
               <Code text={BUILD} />
             </div>
-            <div className="panel">
-              <div className="code__head">
-                <span><b>Release channels</b><span className="code__state">checkpoints live, packages next</span></span>
-                <CopyButton text={HF_RUN} name="channels" />
-              </div>
-              <Code text={CHANNELS} />
-              <p className="fine hw__note">
-                The 4.2bpw and 3.3bpw checkpoint repositories are live on <a href={HF_COLLECTION}>HuggingFace</a>. The crates.io and
-                PyPI packages follow next.
-              </p>
-            </div>
           </div>
           <Layers />
         </section>
 
         <section className="sec" id="roadmap" aria-labelledby="h-road">
           <div className="sec__head"><h2 id="h-road">Next steps</h2><span className="kicker">roadmap</span></div>
-          <p className="sec__lead">The format, both exports, the quantizer and the runtime cutover are done. v0.1.0 is live on GitHub and HuggingFace. crates.io and PyPI packages, EvalScope results and the M4 Max re-benchmark come next.</p>
+          <p className="sec__lead">The format, both exports, the quantizer and the runtime cutover are done. {VERSION} packages (crates.io, PyPI, GitHub Releases) and verified HuggingFace checkpoints are live. EvalScope results and the M4 Max re-benchmark come next.</p>
           <NextSteps />
         </section>
 

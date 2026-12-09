@@ -25,7 +25,7 @@ export interface Point {
 /** Date of the verified metrics packet every number below comes from. */
 export const METRICS_DATE = "2026-12-08";
 /** Last content change of the page (JSON-LD dateModified, sitemap lastmod). */
-export const PAGE_DATE = "2026-12-09";
+export const PAGE_DATE = "2026-12-10";
 export const TOKENS = { total: "530k", sequences: 1038, length: 512 };
 export const PARAMS = 56_376_690_595;
 /** Manifest SHA-256 prefixes of the published native v1 checkpoints. */
@@ -38,6 +38,11 @@ export const hfRepo = (rate: string, base: string = BASE) => `${HF_ORG}/${ckptNa
 export const hfRepoUrl = (rate: string) => `https://huggingface.co/${HF_ORG}/${ckptName(rate)}`;
 export const HF_COLLECTION = "https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589";
 export const REPO = "https://github.com/erallm/erallm";
+/** Current published release tag across GitHub Releases, crates.io and PyPI. */
+export const VERSION = "v0.1.1";
+export const RELEASE_URL = `${REPO}/releases/tag/${VERSION}`;
+export const CRATES_URL = "https://crates.io/crates/erallm";
+export const PYPI_URL = "https://pypi.org/project/erallm/";
 export const SITE = "https://erallm.dev";
 
 export const points: Point[] = [
