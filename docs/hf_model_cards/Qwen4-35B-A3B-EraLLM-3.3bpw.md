@@ -15,57 +15,75 @@ tags:
   - metal
 ---
 
-# Qwen4-35B-A3B-EraLLM-3.3bpw
+<p align="center">
+  <img alt="Qwen4-35B-A3B EraLLM 3.3bpw (3.3030 bpw measured): 21.70 GiB on disk, 14.38 GiB non-PLE shards, mean KL 0.079905 vs BF16 (-12.01% vs ggml Q4_K_M), 216.2 tok/s decode and 15.16 GiB peak VRAM on RTX 4090, 23.1 GiB peak RSS on Apple M4 Max (prior release checkpoint of the same size class)." src="assets/card-hero-3.3bpw-light.svg" width="100%">
+</p>
 
-Low-bit **3.3bpw** (`3.3030 bpw` measured) checkpoint of [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) in the native `erallm-checkpoint` v1 format. One checkpoint directory runs natively on NVIDIA CUDA (single RTX 4090 with large KV headroom) and Apple Metal (Apple Silicon, 32 GB or more unified memory).
+**[Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) in 21.70 GiB: -12.01% mean KL vs ggml Q4_K_M and 13.04 GiB smaller. Fits 32 GB Apple Silicon (Metal) and leaves the most KV headroom on a single RTX 4090 (CUDA).**
 
-- **Collection:** [Qwen4-35B-A3B · EraLLM](https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589) (all published rates for this base model; at most 3 published rates per base model)
-- **Sibling variant:** [erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) (`27.85 GiB` disk, highest fidelity for 24 GB CUDA GPUs and >32 GB Apple Silicon)
+[erallm.dev](https://erallm.dev) · [GitHub](https://github.com/erallm/erallm) · [Collection](https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589) · Sibling: [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) · Apache-2.0
 
-## Variants in this Collection
+<table>
+  <tr>
+    <td width="50%"><a href="https://erallm.dev/#results"><img alt="Disk footprint against 530k-token mean KL divergence" src="https://erallm.dev/fig/pareto-frontier-1600.webp"></a></td>
+    <td width="50%"><a href="https://erallm.dev/#results"><img alt="Decode throughput and peak VRAM on RTX 4090, and speedup ratios on Apple M4 Max" src="https://erallm.dev/fig/speed-and-hardware-1600.webp"></a></td>
+  </tr>
+</table>
 
-| Repository | Measured rate | Disk | Non-PLE shards | PLE table | Mean KL vs BF16 | RTX 4090 decode | RTX 4090 peak VRAM (512) | Apple Silicon peak RSS ‡ | Manifest |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| [`Qwen4-35B-A3B-EraLLM-4.2bpw`](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) | 4.2401 bpw | 27.85 GiB | 18.14 GiB | 9.69 GiB | 0.049016 | 214.0 tok/s | 18.62 GiB | 29.0 GiB | `ce52126f` |
-| **[`Qwen4-35B-A3B-EraLLM-3.3bpw`](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw)** (this repo) | 3.3030 bpw | 21.70 GiB | 14.38 GiB | 7.30 GiB | 0.079905 | 216.2 tok/s | 15.16 GiB | 23.1 GiB | `6931dcaa` |
+## Pick a variant
 
-Which repository:
+| Repository | Measured rate | Disk | Non-PLE shards | Mean KL vs BF16 | RTX 4090 decode · peak VRAM | Apple Silicon peak RSS ‡ | Manifest |
+|---|---:|---:|---:|---:|---:|---:|---|
+| [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) | 4.2401 bpw | 27.85 GiB | 18.14 GiB | 0.049016 | 214.0 tok/s · 18.62 GiB | 29.0 GiB | `ce52126f` |
+| **[3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) (this repo)** | **3.3030 bpw** | **21.70 GiB** | **14.38 GiB** | **0.079905** | **216.2 tok/s · 15.16 GiB** | **23.1 GiB** | `6931dcaa` |
 
-- **Apple Silicon, 32 GB:** **3.3bpw** (23.1 GiB peak RSS in this size class). 24 GB Macs are too tight for either variant.
-- **RTX 4090 (24 GB):** **3.3bpw** (15.16 GiB peak) leaves generous VRAM headroom for long context. Choose [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) (18.62 GiB peak) for highest fidelity.
+- **Apple Silicon, 32 GB:** this repo (23.1 GiB peak RSS in this size class).
+- **RTX 4090 (24 GB):** this repo (15.16 GiB peak) leaves generous VRAM headroom for long context. Choose [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) (18.62 GiB peak) for highest fidelity.
+- **24 GB Macs:** too tight for either variant.
 
-## Files
+<sub>Mean KL against BF16 over 530k tokens. RTX 4090: decode and peak VRAM at a 512-token prompt, MTP off. ‡ Apple M4 Max, prior release checkpoints of the same size class, not yet re-measured on final exports. Task accuracy (EvalScope 1.15.1) pending.</sub>
 
-This repository holds one native `erallm-checkpoint` v1 directory directly on `main`:
+## Quickstart
 
-| File | Content |
-|---|---|
-| `manifest.json` | Root manifest (`6931dcaa`): format version 1, architecture topology, per-tensor codec declarations, `eos_token_ids`, auxiliary containers, codec codebook digest and PLE SHA-256 |
-| `model-00001-of-00004.safetensors` .. `model-00004-of-00004.safetensors` | Encoded tensors (4 shards) |
-| `ple_table.bin` | Per-layer embedding table in the `Q4PLES1` container |
-| `tokenizer.json`, `tokenizer_config.json`, `generation_config.json` | Tokenizer assets and generation stop tokens (matching `manifest.eos_token_ids`) |
-| `chat_template.jinja`, `tiktoken.model`, `LICENSE` | Upstream chat template, tiktoken vocabulary and Apache-2.0 license text |
+Build `erallm` from source inside a clone of [github.com/erallm/erallm](https://github.com/erallm/erallm) (crates.io release pending). Run the build line for your platform:
 
-There is no `config.json` or `model.safetensors.index.json`: `manifest.json` is the single entry point, and `transformers` cannot load these files directly.
+```bash
+cargo build --locked --release -p erallm --features cuda   # NVIDIA CUDA
+cargo build --locked --release --bin erallm                # Apple Silicon Metal
+export PATH="$PWD/target/release:$PATH"
+```
 
-## Usage
+Download and verify the checkpoint:
 
 ```bash
 hf download erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw --local-dir Qwen4-35B-A3B-EraLLM-3.3bpw
 erallm check --checkpoint Qwen4-35B-A3B-EraLLM-3.3bpw --json
+```
 
-# NVIDIA CUDA (build with: cargo build --locked --release -p erallm --features cuda)
+Generate, or serve the OpenAI-compatible HTTP API (`/v1/chat/completions`):
+
+```bash
+# NVIDIA CUDA
 erallm run Qwen4-35B-A3B-EraLLM-3.3bpw --backend cuda --prompt "Explain trellis-coded quantization."
 erallm serve Qwen4-35B-A3B-EraLLM-3.3bpw --backend cuda --port 8080
 
-# Apple Silicon Metal (build with: cargo build --locked --release --bin erallm)
+# Apple Silicon Metal
 erallm run Qwen4-35B-A3B-EraLLM-3.3bpw --backend metal --prompt "Explain trellis-coded quantization."
 erallm serve Qwen4-35B-A3B-EraLLM-3.3bpw --backend metal --port 8080
 ```
 
-Direct hub shorthand (`erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw`) is planned ([ADR-0004](https://github.com/erallm/erallm/blob/main/docs/adr/0004-single-brand-public-surface.md)); build `erallm` from source until crates.io release lands.
+Direct hub shorthand (`erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw`) is planned ([ADR-0004](https://github.com/erallm/erallm/blob/main/docs/adr/0004-single-brand-public-surface.md)). These files load only through `erallm`; `transformers` cannot read them directly.
 
-## Fidelity
+## Limitations
+
+- KL divergence measures distribution closeness to BF16, not task accuracy. Task accuracy is pending.
+- Measured hardware is one RTX 4090 and one Apple M4 Max. Other GPUs and Macs are untested.
+- Quantization inherits the base model's behavior, biases and safety properties, and can change them in ways KL divergence does not capture.
+
+<details>
+<summary><b>Full fidelity and throughput tables</b></summary>
+
+### Fidelity
 
 530k tokens (1,038 sequences x 512 tokens). Mean KL divergence of each checkpoint's next-token distribution against the BF16 reference over the reference's top 256 tokens. Same token set and scoring rule for every row.
 
@@ -80,9 +98,7 @@ Direct hub shorthand (`erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw`) is pl
 - 3.3bpw vs ggml Q4_K_M: -12.01% overall KL, 13.04 GiB smaller.
 - UD-Q4_K_XL needed partial CPU offload (`ngl 36`) on 24 GiB for the KL run; this changes speed, not outputs.
 
-![Disk footprint against 530k-token mean KL divergence](https://erallm.dev/fig/pareto-frontier-1600.webp)
-
-## Throughput
+### Throughput
 
 **RTX 4090, frozen exports (MTP off, apples-to-apples).** Mean of 2 warm runs, 128 generated tokens, 128-token greedy output parity passes on text and code.
 
@@ -97,13 +113,30 @@ ExLlamaV3 4.17bpw is a speed reference, not an equal-fidelity comparison. UD-Q4_
 
 ‡ **Apple M4 Max, prior release checkpoints of the same size class** (interleaved 12-arm ABBA runs, not yet re-measured on final exports): decode 1.82x llama.cpp and 1.68x mlx with MTP on, 1.19x llama.cpp with MTP off; 4K end-to-end 1.27x llama.cpp and 1.08x mlx; mlx leads pure prefill by 16-25%; needle retrieval at 128K 12/12; peak RSS 23.1 GiB (3.3bpw class) and 29.0 GiB (4.2bpw class).
 
-![Decode throughput on RTX 4090 and speedup ratios on Apple M4 Max](https://erallm.dev/fig/speed-and-hardware-1600.webp)
-
-## Task accuracy
+### Task accuracy
 
 Pending. Task-accuracy evaluation (EvalScope 1.15.1) on both EraLLM exports and baselines will be published once the full run completes under one pinned protocol.
 
-## How the checkpoint is built
+</details>
+
+<details>
+<summary><b>Checkpoint layout and how it is built</b></summary>
+
+### Files
+
+This repository holds one native `erallm-checkpoint` v1 directory directly on `main`:
+
+| File | Content |
+|---|---|
+| `manifest.json` | Root manifest (`6931dcaa`): format version 1, architecture topology, per-tensor codec declarations, `eos_token_ids`, auxiliary containers, codec codebook digest and PLE SHA-256 |
+| `model-00001-of-00004.safetensors` .. `model-00004-of-00004.safetensors` | Encoded tensors (4 shards, 14.38 GiB) |
+| `ple_table.bin` | Per-layer embedding table in the `Q4PLES1` container (7.30 GiB) |
+| `tokenizer.json`, `tokenizer_config.json`, `generation_config.json` | Tokenizer assets and generation stop tokens (matching `manifest.eos_token_ids`) |
+| `chat_template.jinja`, `tiktoken.model`, `LICENSE` | Upstream chat template, tiktoken vocabulary and Apache-2.0 license text |
+
+There is no `config.json` or `model.safetensors.index.json`: `manifest.json` is the single entry point, and `transformers` cannot load these files directly.
+
+### Build
 
 - **Codec:** `trellis-w15`, a 15-bit sliding-window trellis over 16x16 tiles at 57 rates from 1 to 8 bits per weight in 1/8-bit steps (even `rate_n = 16..=128`); codebook digest `37f72431`.
 - **Allocation:** one global rate budget across layers and parameter groups, assigned by dynamic programming over sensitivity measured on a calibration set audited for zero 16-gram overlap against the public KLD evaluation corpus. Routed MoE experts share at most 8 `(gate/up, down)` rate pairs per layer.
@@ -112,19 +145,14 @@ Pending. Task-accuracy evaluation (EvalScope 1.15.1) on both EraLLM exports and 
 
 Format contract: [format/FORMAT.md](https://github.com/erallm/erallm/blob/main/format/FORMAT.md).
 
-## Limitations
+</details>
 
-- KL divergence measures distribution closeness to BF16, not task accuracy. Task accuracy is pending.
-- Measured hardware is one RTX 4090 and one Apple M4 Max. Other GPUs and Macs are untested.
-- Quantization inherits the base model's behavior, biases and safety properties, and can change them in ways KL divergence does not capture.
-
-## License and attribution
+<details>
+<summary><b>License, third-party notices and citation</b></summary>
 
 - Checkpoint weights: derived from [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), licensed under the Apache License 2.0, Copyright 2026 Alibaba Cloud. The upstream repository ships no `NOTICE` file. These checkpoints are quantized from the 2026-12-04 upstream snapshot; the 2026-12-07 upstream update changed the MTP module and kept the license.
 - EraLLM format, runtime and tools: Apache-2.0, see [THIRD_PARTY_NOTICES.md](https://github.com/erallm/erallm/blob/main/THIRD_PARTY_NOTICES.md).
 - EraLLM is not affiliated with or endorsed by Alibaba Cloud (Qwen), NVIDIA, Apple, Unsloth, or the ExLlamaV3, llama.cpp, ggml or mlx projects.
-
-## Citation
 
 ```bibtex
 @software{erallm2026,
@@ -135,3 +163,5 @@ Format contract: [format/FORMAT.md](https://github.com/erallm/erallm/blob/main/f
   license = {Apache-2.0}
 }
 ```
+
+</details>
