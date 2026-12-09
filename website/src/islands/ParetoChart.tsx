@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { comparisons, familyLabel, points, TOKENS, METRICS_DATE, type Family, type Point } from "../data/metrics";
 import { track } from "../lib/analytics";
 import { Glyph, markerPath } from "../components/glyph";
@@ -85,7 +85,9 @@ function Plot({ axis, narrow, sel, onHover, onPick }: PlotArgs) {
   const dominated = [[f0[0], m.t], ...front, [right, fk[1]], [right, m.t]].map(([x, y]) => `${x!.toFixed(1)},${y!.toFixed(1)}`).join(" ");
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} role="group" className={narrow ? "chart__narrow" : "chart__wide"}
+    <svg viewBox={`0 0 ${W} ${H}`} className={narrow ? "chart__narrow" : "chart__wide"}
+      // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- SVG cannot contain <fieldset>; role="group" names the focusable points.
+      role="group"
       aria-label={`Mean KL divergence against ${axis === "disk" ? "disk footprint" : "weights without the PLE table"}, log scale. Tab moves between points.`}>
       <g className="ax">
         <polygon className="dom" points={dominated} />
@@ -137,7 +139,9 @@ function Plot({ axis, narrow, sel, onHover, onPick }: PlotArgs) {
         return (
           <g key={p.id}>
             <g className={`pt pt--${p.family}${p.kind === "sweep" ? " pt--sweep" : ""}${p.id === sel ? " is-sel" : ""}`}
-              transform={`translate(${cx.toFixed(1)},${cy.toFixed(1)})`} tabIndex={0} role="button"
+              transform={`translate(${cx.toFixed(1)},${cy.toFixed(1)})`} tabIndex={0}
+              // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- SVG cannot contain <button>; this <g> handles Enter and Space itself.
+              role="button"
               aria-label={`${p.name}: ${gib(val(p))}, mean KL ${p.kl.toFixed(4)}`} aria-pressed={p.id === sel}
               onPointerEnter={() => onHover(p.id)} onPointerLeave={() => onHover(null)}
               onFocus={() => onHover(p.id)} onBlur={() => onHover(null)} onClick={pick}
@@ -223,6 +227,13 @@ function PointCard({ p, pinned, onClear }: { p: Point; pinned: boolean; onClear:
 export default function ParetoChart() {
   const [axis, setAxis] = useState<Axis>("disk");
   const [pin, setPin] = useState<string | null>(null);
+  // Escape unpins the selected point. Listen on the window only while a point is pinned.
+  useEffect(() => {
+    if (!pin) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPin(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pin]);
   const [hover, setHover] = useState<string | null>(null);
   const shown = hover ?? pin;
   const p = shown ? byId[shown] : undefined;
@@ -238,12 +249,12 @@ export default function ParetoChart() {
   const plot = { axis, sel: pin, onHover: setHover, onPick };
 
   return (
-    <div onKeyDown={(e) => { if (e.key === "Escape") setPin(null); }}>
+    <div>
       <div className="bar">
-        <div className="seg" role="group" aria-label="Horizontal axis">
+        <fieldset className="seg" aria-label="Horizontal axis">
           <button type="button" aria-pressed={axis === "disk"} onClick={() => changeAxis("disk")}>Disk footprint</button>
           <button type="button" aria-pressed={axis === "gpu"} onClick={() => changeAxis("gpu")}>Without PLE</button>
-        </div>
+        </fieldset>
         <span className="bar__meta">{TOKENS.total} tokens · {TOKENS.sequences.toLocaleString("en-US")} × {TOKENS.length} · metrics {METRICS_DATE}</span>
       </div>
       <div className="pareto">

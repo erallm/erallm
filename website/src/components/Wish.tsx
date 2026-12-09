@@ -36,11 +36,11 @@ export default function Wish({ platform, platformLabel, memoryGb, verdict }: Pro
 
   if (phase === "sent" || phase === "off") {
     return (
-      <p className="wish wish__done" role="status">
+      <output className="wish wish__done">
         {phase === "sent"
           ? `Wish recorded for ${platformLabel}, ${memoryGb} GB. Wishes help decide which base models and rates we publish next.`
           : "Wishes are not recorded in this build."}
-      </p>
+      </output>
     );
   }
 

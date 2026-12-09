@@ -33,7 +33,9 @@ Supported Node versions follow `engines` in `package.json`: 24.22+ on the 24 lin
 cd website
 ./bootstrap.sh          # npm ci into ../target/website, then symlinks node_modules, dist, .void
 npm run dev             # http://localhost:5173
-npm run typecheck
+npm run typecheck       # tsc only
+npm run lint            # oxlint, config in .oxlintrc.json; warnings fail
+npm run check           # typecheck + lint; run before committing
 npm run build           # writes dist/client/
 ```
 

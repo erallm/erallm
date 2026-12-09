@@ -9,7 +9,9 @@
     "dev": "vite",
     "build": "vite build && node -e \"require('node:fs').rmSync('.cloudflare',{recursive:true,force:true})\"",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --deny-warnings",
+    "check": "tsc --noEmit && npm run lint"
   },
   "dependencies": {
     "@void/react": "1.13.1",
@@ -22,6 +24,7 @@
   "devDependencies": {
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "oxlint": "1.97.0",
     "typescript": "5.9.3"
   }
 }

@@ -48,14 +48,15 @@ export default function FitPicker() {
   const smallest = [...scored].sort((a, b) => a.peak - b.peak)[0];
   const roomy = fits.length === scored.length && scored.every((r) => r.free >= r.peak);
   const verdict = fits[0] ? (roomy ? "roomy" : "fits") : tight[0] ? "tight" : "none";
+  const pickRate = fits[0]?.rate ?? "";
 
   // One event per settled choice, not per slider tick.
   useEffect(() => {
     const t = window.setTimeout(() => {
-      void track("fit_checked", { platform, memory_gb: cap, verdict, pick: fits[0]?.rate ?? "" });
+      void track("fit_checked", { platform, memory_gb: cap, verdict, pick: pickRate });
     }, 900);
     return () => window.clearTimeout(t);
-  }, [platform, cap]);
+  }, [platform, cap, verdict, pickRate]);
 
   let rec;
   if (fits[0]) {
@@ -75,11 +76,11 @@ export default function FitPicker() {
     <div className="panel fit">
       <div className="hw__head">
         <h3>Which checkpoint fits my machine?</h3>
-        <div className="seg" role="group" aria-label="Platform">
+        <fieldset className="seg" aria-label="Platform">
           {(Object.keys(LABEL) as Platform[]).map((p) => (
             <button key={p} type="button" aria-pressed={platform === p} onClick={() => pick(p)}>{LABEL[p]}</button>
           ))}
-        </div>
+        </fieldset>
       </div>
 
       <div className="fit__mem">
