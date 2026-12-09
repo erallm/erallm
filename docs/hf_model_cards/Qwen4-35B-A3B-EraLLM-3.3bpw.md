@@ -45,12 +45,11 @@ tags:
 
 ## Quickstart
 
-Build `erallm` from source inside a clone of [github.com/erallm/erallm](https://github.com/erallm/erallm) (crates.io release pending). Run the build line for your platform:
+Install `erallm` `v0.1.1` from [crates.io](https://crates.io/crates/erallm) (or download prebuilt macOS Metal / Linux `-nocuda` binaries from [GitHub Releases](https://github.com/erallm/erallm/releases/tag/v0.1.1)):
 
 ```bash
-cargo build --locked --release -p erallm --features cuda   # NVIDIA CUDA
-cargo build --locked --release --bin erallm                # Apple Silicon Metal
-export PATH="$PWD/target/release:$PATH"
+cargo install --locked erallm --features cuda   # Linux NVIDIA CUDA (default sm_89; set CUDA_ARCH=sm_XX)
+cargo install --locked erallm                   # Apple Silicon Metal (on by default)
 ```
 
 Download and verify the checkpoint:

@@ -90,6 +90,8 @@ jobs:
           python3 scripts/surface_checks.py commands --check "$PWD"
           python3 scripts/surface_checks.py terms "$PWD"
           python3 scripts/surface_checks.py self-test
+          python3 scripts/metrics_checks.py check "$PWD"
+          python3 scripts/metrics_checks.py self-test
       - name: Run pinned actionlint on GitHub workflows
         run: |
           url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
@@ -120,14 +122,10 @@ jobs:
           "${RUNNER_TEMP}/gitleaks" git --redact --no-banner -v .
 
   rust-lint:
-    name: rust-lint (${{ matrix.os }})
+    name: rust-lint (ubuntu-latest)
     needs: [changes, hygiene]
     if: always() && needs.hygiene.result == 'success' && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true')
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15]
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,7 +137,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: rust-lint-${{ matrix.os }}
+          shared-key: rust-lint-ubuntu-latest
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: rustfmt check
         run: cargo fmt --all -- --check
@@ -151,11 +149,6 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --no-deps
-      - name: Verify offline MSL manifest and compile shaders (macOS)
-        if: matrix.os == 'macos-15'
-        run: |
-          cargo build --locked --release --bin erallm
-          ./runtime/crates/erallm-metal/shaders/verify_msl_manifest.sh
 
   rust-msrv:
     name: rust-msrv (1.98.1)
@@ -193,7 +186,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -316,7 +309,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -338,6 +331,53 @@ jobs:
           cargo test --locked -p erallm-format --test conformance_vectors
           cargo run --locked --bin erallm -- check --checkpoint format/vectors/minimal_checkpoint --json
 
+  rust-macos:
+    name: rust-macos (macos-15, lint + MSL + test + conformance, 0-GPU)
+    needs: [changes, hygiene]
+    if: always() && needs.hygiene.result == 'success' && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true')
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.98.1"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-macos-15
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: rustfmt, clippy, and rustdoc -D warnings
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked -p erallm-cuda --features cuda --all-targets -- -D warnings
+          cargo doc --locked --workspace --no-deps
+      - name: Verify offline MSL manifest and compile shaders (macOS)
+        run: |
+          cargo build --locked --release --bin erallm
+          ./runtime/crates/erallm-metal/shaders/verify_msl_manifest.sh
+      - name: cargo test --locked --workspace --release --offline
+        run: |
+          cargo fetch --locked
+          cargo test --locked --workspace --release --offline
+      - name: Verify generated tables, Python vectors, and Rust CLI check
+        run: |
+          uv sync --frozen --dev
+          uv run python scripts/gen_format.py --check
+          uv run pytest format/python/tests -m "not gpu"
+          uv run pytest -m "rust_cli and not gpu and not torch"
+          cargo test --locked -p erallm-format --test conformance_vectors
+          cargo run --locked --bin erallm -- check --checkpoint format/vectors/minimal_checkpoint --json
+
   ci-summary:
     name: ci-summary
     if: always()
@@ -349,6 +389,7 @@ jobs:
       - rust-msrv
       - rust-deny
       - rust-test
+      - rust-macos
       - python
       - python-torch
       - cxx-format
@@ -365,6 +406,7 @@ jobs:
           RES_RUST_MSRV: ${{ needs.rust-msrv.result }}
           RES_RUST_DENY: ${{ needs.rust-deny.result }}
           RES_RUST_TEST: ${{ needs.rust-test.result }}
+          RES_RUST_MACOS: ${{ needs.rust-macos.result }}
           RES_PYTHON: ${{ needs.python.result }}
           RES_PYTHON_TORCH: ${{ needs.python-torch.result }}
           RES_CXX_FMT: ${{ needs.cxx-format.result }}
@@ -376,7 +418,7 @@ jobs:
               exit 1
             fi
           done
-          for r in "$RES_RUST_LINT" "$RES_RUST_MSRV" "$RES_RUST_DENY" "$RES_RUST_TEST" "$RES_PYTHON" "$RES_PYTHON_TORCH" "$RES_CXX_FMT" "$RES_CONF"; do
+          for r in "$RES_RUST_LINT" "$RES_RUST_MSRV" "$RES_RUST_DENY" "$RES_RUST_TEST" "$RES_RUST_MACOS" "$RES_PYTHON" "$RES_PYTHON_TORCH" "$RES_CXX_FMT" "$RES_CONF"; do
             if [ "$r" != "success" ] && [ "$r" != "skipped" ]; then
               echo "::error::path-filtered job failed ($r)"
               exit 1

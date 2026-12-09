@@ -156,7 +156,7 @@ Supported environment variables: `ERALLM_CUDA_LIB_DIR` (build), `ERALLM_QUANT_SI
 | Native v1 format, conformance vectors, `erallm-quant` cutover, lossless `4.2bpw` / `3.3bpw` exports | Done |
 | Runtime cutover: `run`, `serve`, `bench`, `check` on CUDA and Metal | Done |
 | Public launch v0.1.0: GitHub, erallm.dev, Hugging Face checkpoints | Done |
-| `crates.io` / `PyPI` packages | Next |
+| `crates.io` / `PyPI` packages & `v0.1.1` prebuilt binaries | Done |
 | Task accuracy (EvalScope 1.15.1), Apple M4 Max final-export re-benchmark | Pending |
 
 More in [ROADMAP.md](ROADMAP.md).
