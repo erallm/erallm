@@ -74,6 +74,7 @@ UNITS=(
     decode_gdn_ple_kernels
     decode_qsa_kernels
     decode_router_hc_kernels
+    decode_ple_affine8
     decode_multi_row_hc
     wave5_hc_splitk
     decode_multi_row_gdn_ple
@@ -84,6 +85,8 @@ UNITS=(
     wave6d_gdn_core
     wave6d_gdn_prep
     wave6d_moe_sum
+    prefill_gdn_norm_prep
+    trellis_moe_multi_nblock
     prefill_gdn_chunk_wy
     prefill_qsa_kernels
     prefill_qsa_mma

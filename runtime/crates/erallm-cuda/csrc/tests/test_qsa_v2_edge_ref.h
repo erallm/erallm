@@ -7,6 +7,7 @@
 // hardware MMA's denormal handling (sm_80 / sm_89 mma.sync flushes BF16 subnormal operands to zero).
 #pragma once
 
+#include "test_prefill_fusion_ref.h"
 #include "test_qsa_v2_ref.h"
 #include "test_wave6b_ref.h"
 #include "test_wave6c_ref.h"
@@ -442,7 +443,7 @@ inline bool run_qsa_v2_edge_tests() {
   return test_mma_capability_fail_fast() && test_split_bound_64bit() && test_osm_ieee_edges() &&
          test_two_plane_p_parity() && test_union_qk_finite_range() && test_union_e2e_parity() &&
          w6b_test::run_all_wave6b_tests() && w6c_test::run_all_wave6c_tests() &&
-         w6d_test::run_all_wave6d_tests();
+         w6d_test::run_all_wave6d_tests() && pfuse_test::run_all_prefill_fusion_tests();
 }
 
 }  // namespace qsa_v2_test

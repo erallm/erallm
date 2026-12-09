@@ -5,9 +5,13 @@
 #include "cuda_engine_state.h"
 #include "cuda_engine_spec.h"
 #include "qsa_v2_kernels.cuh"
+#include "prefill_fusion_kernels.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
+#include <stdexcept>
 // clang-format on
 
 using erallm::chk_cuda;
@@ -33,6 +37,29 @@ bool prefill_side_ok(bool fused_all_t_env, uint32_t T) {
 
 }  // namespace
 
+size_t ErallmCudaEngine::ple_a8_dequant_elems() const {
+  size_t n = 0u;
+  for (const LayerWeightsGpu& lw : layers) {
+    if (!lw.has_ple) continue;
+    for (const erallm::HcLinearGpu* w : {&lw.ple_key_proj, &lw.ple_value_proj}) {
+      if (w->is_a8) n = std::max<size_t>(n, static_cast<size_t>(w->R) * w->K);
+    }
+  }
+  return n;
+}
+
+const uint16_t* ErallmCudaEngine::dequant_ple_w_bf16(const erallm::HcLinearGpu& w,
+                                                     cudaStream_t stream) {
+  if (!w.is_a8) return w.weight_bf16.ptr();
+  if (static_cast<size_t>(w.R) * w.K > prefill_v_f16.count()) {
+    throw std::logic_error("dequant_ple_w_bf16: affine-8 PLE projection exceeds prefill_v_f16");
+  }
+  chk_cuda(
+      ple_a8::launch_affine8_dequant_bf16(affine8_view(w), prefill_v_f16.ptr(), w.R, w.K, stream),
+      "launch_affine8_dequant_bf16(ple)");
+  return prefill_v_f16.ptr();
+}
+
 void ErallmCudaEngine::run_prefill_ple(const LayerWeightsGpu& lw, uint32_t T,
                                        const uint16_t* ple_embs) {
   const auto& L = prefill_arena_layout;
@@ -43,9 +70,12 @@ void ErallmCudaEngine::run_prefill_ple(const LayerWeightsGpu& lw, uint32_t T,
   float* ple_gated = arena_ptr<float>(ab, L.ple_gated_off);
   float* ple_normed = arena_ptr<float>(ab, L.ple_normed_off);
 
-  cublas_linear_bf16(ple_embs, lw.ple_key_proj.ptr(), ple_keys_bf, T, h_dim, ple_dim,
-                     compute_stream);
-  cublas_linear_bf16(ple_embs, lw.ple_value_proj.ptr(), ple_vals_bf, T, d, ple_dim, compute_stream);
+  // Both affine-8 projections share the `prefill_v_f16` dequant scratch: stream order keeps key's GEMM before
+  // value's dequant.
+  cublas_linear_bf16(ple_embs, dequant_ple_w_bf16(lw.ple_key_proj, compute_stream), ple_keys_bf, T,
+                     h_dim, ple_dim, compute_stream);
+  cublas_linear_bf16(ple_embs, dequant_ple_w_bf16(lw.ple_value_proj, compute_stream), ple_vals_bf,
+                     T, d, ple_dim, compute_stream);
   chk_cuda(q4pre::launch_ple_gate_norm_prefill(h_bf16, ple_keys_bf, ple_vals_bf,
                                                lw.ple_norm_key.ptr(), lw.ple_norm_query.ptr(),
                                                lw.ple_norm_conv.ptr(), ple_gated, ple_normed, T, d,
@@ -130,11 +160,28 @@ void ErallmCudaEngine::run_prefill_gdn_attn(const LayerWeightsGpu& lw, uint32_t 
     chk_cuda(side.join_into(compute_stream), "w6c::SideStream::join_into(gdn z)");
     z_drain.disarm();
   }
-  chk_cuda(q4pre::launch_rms_gated_sigmoid_2d(yc_buf, z_buf, lw.gdn_norm.ptr(), out_in, T, gdn_nv,
-                                              gdn_dv, cfg.rms_norm_eps, compute_stream),
-           "launch_rms_gated_sigmoid_2d");
-  W6M("gdn_norm", compute_stream);
-  stq_prefill_gemm(out_in, lw.gdn_out_proj, ba_f, T, compute_stream);
+  // For T >= 2 (the x-prep GEMM route) and shapes inside `gdn_norm_prep_plan`, the gated norm is fused
+  // into gdn_out's STQ input prep (same x-prep / row-scale bits, no FP32 `out_in` round trip); otherwise the two
+  // former launches. Both routes feed `stq_prefill_gemm_prepped` / the T == 1 GEMV identical inputs.
+  uint16_t* x_prep = arena_ptr<uint16_t>(ab, L.stq_x_prep_off);
+  float* row_scales = arena_ptr<float>(ab, L.stq_row_scales_off);
+  const erallm::StqMatrixGpu& wo = lw.gdn_out_proj;
+  if (T >= 2u &&
+      pfuse::gdn_norm_prep_plan(yc_buf, z_buf, lw.gdn_norm.ptr(), wo.suh_f16.ptr(), x_prep,
+                                row_scales, T, gdn_nv, gdn_dv, wo.K) == pfuse::GnpVerdict::launch) {
+    chk_cuda(pfuse::launch_gdn_norm_prep(yc_buf, z_buf, lw.gdn_norm.ptr(), wo.suh_f16.ptr(), x_prep,
+                                         row_scales, T, gdn_nv, gdn_dv, wo.K, cfg.rms_norm_eps,
+                                         compute_stream),
+             "pfuse::launch_gdn_norm_prep");
+    W6M("gdn_norm", compute_stream);
+    stq_prefill_gemm_prepped(wo, ba_f, T, compute_stream);
+  } else {
+    chk_cuda(q4pre::launch_rms_gated_sigmoid_2d(yc_buf, z_buf, lw.gdn_norm.ptr(), out_in, T, gdn_nv,
+                                                gdn_dv, cfg.rms_norm_eps, compute_stream),
+             "launch_rms_gated_sigmoid_2d");
+    W6M("gdn_norm", compute_stream);
+    stq_prefill_gemm(out_in, wo, ba_f, T, compute_stream);
+  }
   W6M("gdn_out", compute_stream);
 }
 

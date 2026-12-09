@@ -138,15 +138,15 @@ bool ErallmCudaEngine::run_layer_verify_m(const LayerWeightsGpu& lw, uint32_t l_
 
   // Optional Layer-1 PLE injection with delayed-commit dilated conv (main model only)
   if (!is_mtp && lw.has_ple) {
-    chk_cuda(
-        q4spec::launch_ple_dc_verify_m(
-            sp.ctl_dev.ptr(), sp.ple_in_m.ptr(), sp.ple_eb_scaled_m.ptr(), lw.ple_key_proj.ptr(),
-            lw.ple_value_proj.ptr(), lw.ple_norm_key.ptr(), lw.ple_norm_query.ptr(),
-            lw.ple_norm_conv.ptr(), lw.ple_conv1d.ptr(), sp.h_m.ptr(), sp.ple_keys_raw_m.ptr(),
-            sp.ple_vals_m.ptr(), sp.ple_gated_m.ptr(), sp.ple_normed_m.ptr(), ple_conv_state.ptr(),
-            sp.ple_dc_normed[0].ptr(), sp.ple_dc_normed[1].ptr(), sp.ple_out_m.ptr(), M, d, hc,
-            ple_dim, ple_ck, ple_dil, ple_weight_scale, cfg.rms_norm_eps, stream),
-        "launch_ple_dc_verify_m");
+    chk_cuda(q4spec::launch_ple_dc_verify_m(
+                 sp.ctl_dev.ptr(), sp.ple_in_m.ptr(), sp.ple_eb_scaled_m.ptr(),
+                 affine8_view(lw.ple_key_proj), affine8_view(lw.ple_value_proj),
+                 lw.ple_norm_key.ptr(), lw.ple_norm_query.ptr(), lw.ple_norm_conv.ptr(),
+                 lw.ple_conv1d.ptr(), sp.h_m.ptr(), sp.ple_keys_raw_m.ptr(), sp.ple_vals_m.ptr(),
+                 sp.ple_gated_m.ptr(), sp.ple_normed_m.ptr(), ple_conv_state.ptr(),
+                 sp.ple_dc_normed[0].ptr(), sp.ple_dc_normed[1].ptr(), sp.ple_out_m.ptr(), M, d, hc,
+                 ple_dim, ple_ck, ple_dil, ple_weight_scale, cfg.rms_norm_eps, stream),
+             "launch_ple_dc_verify_m");
     W6M("ple", stream);
     pre_normed = false;
   }

@@ -151,8 +151,9 @@ __global__ __launch_bounds__(512, 1) void k_qsa_prefill_gqa_mma_hd256(
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
   extern __shared__ __align__(16) uint8_t smem[];
   const uint32_t n_qb = (T + 15u) / 16u;
-  const uint32_t qb =
-      kUnion ? (qb0 + blockIdx.x) : (n_qb - 1u - blockIdx.x);  // dense: longest blocks first
+  // Longest blocks first: dense work grows with qb; union batch slot `bx` = `union_lpt_slot` (later qb first).
+  const uint32_t bx = kUnion ? union_lpt_slot(gridDim.x, blockIdx.x) : 0u;
+  const uint32_t qb = kUnion ? (qb0 + bx) : (n_qb - 1u - blockIdx.x);
   const uint32_t q_start = qb * 16u;
   if (q_start >= T) return;
   const uint32_t q_len = (T - q_start < 16u) ? (T - q_start) : 16u;
@@ -175,9 +176,9 @@ __global__ __launch_bounds__(512, 1) void k_qsa_prefill_gqa_mma_hd256(
   UnionBlk u{nullptr, nullptr, 0u, 0u, qbase, q_len, kpool};
   uint32_t total = qbase + q_len;  // dense: keys [0, qbase + q_len)
   if (kUnion) {
-    u.pool = u_pool + static_cast<size_t>(blockIdx.x) * u_stride;
-    u.mask = u_mask + static_cast<size_t>(blockIdx.x) * u_stride;
-    u.npc = __ldg(u_n + blockIdx.x) * kpool;
+    u.pool = u_pool + union_slot_offset(bx, u_stride);
+    u.mask = u_mask + union_slot_offset(bx, u_stride);
+    u.npc = __ldg(u_n + bx) * kpool;
     u.tail_lo = union_tail_lo(qbase, kpool);
     total = union_stream_total(u);
   }
@@ -459,12 +460,15 @@ cudaError_t launch_qsa_prefill_union_gqa(const uint16_t* q_rot_bf16, const uint1
                                          size_t scratch_cap, uint32_t T, uint32_t pos0, uint32_t nq,
                                          uint32_t nkv, uint32_t kpool, uint32_t top_m,
                                          cudaStream_t stream) {
-  if (scratch == nullptr || kpool == 0u || T == 0u || !qsa_v2_prefill_pos_ok(T, pos0))
+  const bool ptrs_ok =
+      q_rot_bf16 != nullptr && k_cache_bf16 != nullptr && v_cache_bf16 != nullptr &&
+      qsa_aligned16(q_rot_bf16) && qsa_aligned16(k_cache_bf16) && qsa_aligned16(v_cache_bf16) &&
+      qp_gate != nullptr && sel_pools != nullptr && o_flat != nullptr && scratch != nullptr;
+  if (!union_gqa_args_ok(ptrs_ok, scratch_cap, T, pos0, nq, nkv, kpool, top_m))
     return cudaErrorInvalidValue;
   const uint64_t stride = (static_cast<uint64_t>(pos0) + T) / kpool;
   const uint32_t n_qb = (T + 15u) / 16u;
   const uint32_t nb = union_batch_blocks(scratch_cap, stride, n_qb);
-  if (nb == 0u || stride > 0xFFFFFFFFull) return cudaErrorInvalidValue;
   for (uint32_t qb0 = 0u; qb0 < n_qb; qb0 += nb) {
     const uint32_t n = (n_qb - qb0 < nb) ? (n_qb - qb0) : nb;
     uint32_t* u_n = scratch;

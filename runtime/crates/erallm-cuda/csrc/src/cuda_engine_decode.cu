@@ -250,10 +250,11 @@ bool ErallmCudaEngine::run_layer_decode(uint32_t l_idx, bool pre_normed,
                "launch_scale_bf16(ple_decode)");
       eb_ptr = ple_eb_scaled_buf.ptr();
     }
-    chk_cuda(q4dec::launch_bf16_gemv_pair(eb_ptr, lw.ple_key_proj.ptr(), lw.ple_value_proj.ptr(),
-                                          ple_keys_raw_buf.ptr(), ple_vals_buf.ptr(), h_dim, d,
-                                          ple_dim, true, true, stream),
-             "launch_bf16_gemv_pair(ple)");
+    chk_cuda(ple_a8::launch_affine8_gemv_pair_m(eb_ptr, affine8_view(lw.ple_key_proj),
+                                                affine8_view(lw.ple_value_proj),
+                                                ple_keys_raw_buf.ptr(), ple_vals_buf.ptr(), 1u,
+                                                h_dim, d, ple_dim, true, true, stream),
+             "launch_affine8_gemv_pair_m(ple)");
     chk_cuda(q4pre::launch_ple_gate_norm_decode(
                  h_buf.ptr(), ple_keys_raw_buf.ptr(), ple_vals_buf.ptr(), lw.ple_norm_key.ptr(),
                  lw.ple_norm_query.ptr(), lw.ple_norm_conv.ptr(), ple_gated_buf.ptr(),

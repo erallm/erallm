@@ -574,8 +574,8 @@ cudaError_t launch_gdn_dc_flush_layer(const float* qkv_dc, float* conv_state, co
 }
 
 cudaError_t launch_ple_dc_verify_m(const int32_t* ctl, const uint16_t* ple_in_m,
-                                   uint16_t* ple_scaled_m, const uint16_t* key_proj,
-                                   const uint16_t* val_proj, const float* norm_key_w,
+                                   uint16_t* ple_scaled_m, const ple_a8::Affine8View& key_proj,
+                                   const ple_a8::Affine8View& val_proj, const float* norm_key_w,
                                    const float* norm_query_w, const float* norm_conv_w,
                                    const float* conv_w, float* h_m, float* keys_raw_m,
                                    float* vals_m, float* gated_m, float* normed_m, float* ple_state,
@@ -592,8 +592,8 @@ cudaError_t launch_ple_dc_verify_m(const int32_t* ctl, const uint16_t* ple_in_m,
   if (err != cudaSuccess) return err;
 
   // Same 128-thread pair GEMV as M = 1 decode, one grid row per token (bit-identical per row).
-  err = q4dec::launch_bf16_gemv_pair_m(ple_scaled_m, key_proj, val_proj, keys_raw_m, vals_m, M, H,
-                                       D, ple_dim, true, true, stream);
+  err = ple_a8::launch_affine8_gemv_pair_m(ple_scaled_m, key_proj, val_proj, keys_raw_m, vals_m, M,
+                                           H, D, ple_dim, true, true, stream);
   if (err != cudaSuccess) return err;
 
   k_ple_gate_norm_m<<<dim3(M, hc, 1u), dim3(256u), 0, stream>>>(h_m, keys_raw_m, vals_m, norm_key_w,

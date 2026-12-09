@@ -178,8 +178,8 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
     }
 
     if (lw.has_ple) {
-      lw.ple_key_proj = load_affine_as_bf16(idx, lp + "ple.key_proj", h_dim, ple_dim);
-      lw.ple_value_proj = load_affine_as_bf16(idx, lp + "ple.value_proj", d, ple_dim);
+      lw.ple_key_proj = load_affine_hc(idx, lp + "ple.key_proj", h_dim, ple_dim);
+      lw.ple_value_proj = load_affine_hc(idx, lp + "ple.value_proj", d, ple_dim);
       lw.ple_norm_key = upload_bf16_1d_as_f32(idx, lp + "ple.norm_key.weight", h_dim);
       lw.ple_norm_query = upload_bf16_1d_as_f32(idx, lp + "ple.norm_query.weight", h_dim);
       lw.ple_norm_conv = upload_bf16_1d_as_f32(idx, lp + "ple.norm_conv.weight", h_dim);
@@ -423,10 +423,12 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   moe_bmm_bucket = dims.moe_bmm_bucket;
   // MoE prefill now uses fused STQ-MMA directly (zero FP16 weight unpack); `prefill_v_f16`
   // only needs the largest dense projection (~32 MiB instead of 128 MiB -> 96 MiB VRAM saved).
+  // Prefill PLE dequantizes an affine-8 key / value projection into it before its cuBLAS GEMM.
   const size_t dense_v_elems = std::max<size_t>(
       {static_cast<size_t>(d) * gdn_conv_dim, static_cast<size_t>(gdn_val_dim) * d,
        static_cast<size_t>(d) * qsa_nq * 2u * qsa_hd, static_cast<size_t>(qsa_nq * qsa_hd) * d,
-       static_cast<size_t>(d) * (idx_nh + idx_nkv) * idx_hd, static_cast<size_t>(d) * moe_i, 1u});
+       static_cast<size_t>(d) * (idx_nh + idx_nkv) * idx_hd, static_cast<size_t>(d) * moe_i,
+       ple_a8_dequant_elems(), 1u});
   prefill_v_f16.alloc(&vram, dense_v_elems);
 
   embed_bf16_pin.alloc(d);

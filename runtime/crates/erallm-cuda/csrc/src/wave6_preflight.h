@@ -88,7 +88,8 @@ inline InitEnv read_init_env(bool mtp_requested = true) {
       "ERALLM_CUDA_SMALLM_V2",
       "verify runs the M = 1-exact multi-row GEMV kernels (verify_exact_*), so the small-M "
       "v2 MMA path has no consumer");
-  e.mtp_enabled = mtp_requested && w6env::env_flag01_default("ERALLM_CUDA_MTP", true);
+  const bool mtp_env_on = w6env::env_flag01_default("ERALLM_CUDA_MTP", true);
+  e.mtp_enabled = mtp_requested && mtp_env_on;
   e.frt1_draft = w6env::parse_tri01(w6frt1::kEnvFrt1Draft, std::getenv(w6frt1::kEnvFrt1Draft));
   // Graph / profile / disabled-MTP / one-draft conflicts; the MTP-head presence check follows the tensor preflight.
   erallm::mtpc::check_mtp_graph_request(e.mtp.graph, e.cuda_graph, e.profile, e.mtp_enabled,

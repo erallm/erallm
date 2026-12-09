@@ -154,6 +154,16 @@ static void test_cabi_contract_and_0gpu_security() {
     if (!threw) throw std::runtime_error("mtp_enabled=2 must be rejected");
     // The dev knob can only disable MTP: a CLI-off request stays off even with ERALLM_CUDA_MTP unset.
     if (w6pre::read_init_env(false).mtp_enabled) throw std::runtime_error("CLI off must stay off");
+    // Even with mtp_requested=false, invalid ERALLM_CUDA_MTP must still throw (no short-circuit).
+    if (setenv("ERALLM_CUDA_MTP", "x", 1) != 0) throw std::runtime_error("setenv failed");
+    bool bad_mtp_threw = false;
+    try {
+      (void)w6pre::read_init_env(false);
+    } catch (const std::runtime_error&) {
+      bad_mtp_threw = true;
+    }
+    (void)unsetenv("ERALLM_CUDA_MTP");
+    if (!bad_mtp_threw) throw std::runtime_error("invalid ERALLM_CUDA_MTP must not short-circuit");
   }
   // Wave 4 / 5A / 5B: ctx32k accepted; invalid env toggles and bad launcher args rejected before CUDA calls.
   auto mk_view = [&](int32_t ms) {
@@ -615,6 +625,9 @@ int main() {
   std::printf(
       "[PASS] 28 "
       "wave6_r14_entry_preflight_slot_before_device_emb_h2d_replay_handler_exited_owner_reclaim\n");
+  CHECK(ple_a8_test::run_all_ple_affine8_tests());
+  ++g_tests_passed;
+  std::printf("[PASS] 29 ple_affine8_native_weight_equals_load_copy_gemv_pair_bitwise_args\n");
   std::printf("ALL %d CPU UNIT TESTS PASSED.\n", g_tests_passed);
   return 0;
 }
