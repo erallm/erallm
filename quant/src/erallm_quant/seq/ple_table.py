@@ -148,7 +148,7 @@ def unpack_bytes_to_states(
     win_idx = (ends[:, None] - int(L) + np.arange(int(L), dtype=np.int32)[None, :]) % code_bits
     shifts = (int(L) - 1 - np.arange(int(L), dtype=np.int32))[None, None, :]
     win_bits = bits[:, win_idx].astype(np.int32)
-    return np.sum(win_bits << shifts, axis=2, dtype=np.int32)
+    return np.asarray(np.sum(win_bits << shifts, axis=2, dtype=np.int32), dtype=np.int32)
 
 
 def decode_q4ples1_rows(

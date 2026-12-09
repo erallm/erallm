@@ -1,4 +1,4 @@
-import { BASE, EVALSCOPE, HEADLINE, MANIFESTS, METRICS_DATE, PAGE_DATE, PARAMS, REPO, SHOW_EVALSCOPE_PANEL, TOKENS, gib, points } from "../data/metrics";
+import { BASE, EVALSCOPE, HEADLINE, MANIFESTS, METRICS_DATE, PAGE_DATE, PARAMS, REPO, HF_COLLECTION, SHOW_EVALSCOPE_PANEL, TOKENS, gib, points } from "../data/metrics";
 import { Mark } from "./glyph";
 
 export function Header() {
@@ -34,7 +34,7 @@ export function Hero() {
     ["metrics", METRICS_DATE],
   ];
   return (
-    <section className="hero" aria-labelledby="title">
+    <section className="hero" id="hero" aria-labelledby="title">
       <div className="hero__head">
         <div>
           <h1 id="title" className="word"><Mark />EraLLM</h1>
@@ -58,7 +58,8 @@ export function Hero() {
         </div>
       </div>
       <p className="prerel">
-        Pre-release. Checkpoints, crates and wheels are not published yet. <a href="#roadmap">See the roadmap ↓</a>
+        v0.1.0 is live on <a href={REPO}>GitHub</a> and <a href={HF_COLLECTION}>HuggingFace</a>. crates.io and PyPI packages are
+        next; build from source today. <a href="#roadmap">See the roadmap ↓</a>
       </p>
     </section>
   );
@@ -72,6 +73,7 @@ export function Footer() {
           <span><b>EraLLM</b> · Apache-2.0 · page updated {PAGE_DATE}</span>
           <span className="foot__links">
             <a href={REPO}>GitHub</a>
+            <a href={HF_COLLECTION}>HuggingFace</a>
             <a href={`${REPO}/blob/main/CONTRIBUTING.md`}>Contributing</a>
             <a href={`${REPO}/blob/main/SECURITY.md`}>Security</a>
             <a href={`${REPO}/blob/main/THIRD_PARTY_NOTICES.md`}>Third-party notices</a>

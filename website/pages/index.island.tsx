@@ -1,7 +1,7 @@
 import "../src/styles/site.css";
 import { Footer, Header, Hero } from "../src/components/chrome";
 import { Faq, Layers, M4Max, NextSteps, Rtx4090 } from "../src/components/sections";
-import { REPO } from "../src/data/metrics";
+import { HF_COLLECTION, REPO, hfRepoUrl } from "../src/data/metrics";
 import ParetoChart from "../src/islands/ParetoChart" with { island: "visible" };
 import FitPicker from "../src/islands/FitPicker" with { island: "visible" };
 import CopyButton from "../src/islands/CopyButton" with { island: "visible" };
@@ -18,12 +18,26 @@ cargo build --locked --release --bin erallm
   --checkpoint format/vectors/minimal_checkpoint --json
 ./scripts/check.sh fast    # 0-GPU gate`;
 
-const CHANNELS = `# crates.io, at public launch
+const HF_DOWNLOAD = `hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw \\
+  --local-dir Qwen4-35B-A3B-EraLLM-4.2bpw`;
+
+const HF_RUN_METAL = `erallm run Qwen4-35B-A3B-EraLLM-4.2bpw \\
+  --backend metal --prompt "Hello"`;
+
+/** Copied by the Release channels button: download, then run on macOS Metal. */
+const HF_RUN = `${HF_DOWNLOAD}\n${HF_RUN_METAL}`;
+
+const CHANNELS = `# HuggingFace checkpoints, live now (download locally first)
+${HF_DOWNLOAD}
+# macOS (Apple Silicon Metal):
+${HF_RUN_METAL}
+# Linux (NVIDIA CUDA):
+# erallm run Qwen4-35B-A3B-EraLLM-4.2bpw \\
+#   --backend cuda --prompt "Hello"
+# crates.io, coming soon
 cargo install erallm
-# PyPI, at public launch
-uv pip install erallm-quant
-# HuggingFace, one repository per published rate
-erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw`;
+# PyPI, coming soon
+uv pip install erallm-quant`;
 
 const BIBTEX = `@software{erallm2026,
   title   = {EraLLM: Frontier Quantization and
@@ -78,8 +92,9 @@ export default function Home() {
           <div className="sec__head"><h2 id="h-install">Build from source today</h2><span className="kicker">install</span></div>
           <p className="sec__lead">
             The format reader, conformance vectors and the native runtime (<code>erallm run</code>, <code>serve</code>,{" "}
-            <code>bench</code>, <code>check</code> on CUDA and Metal) build from source today. Checkpoints are not published yet, so{" "}
-            <code>erallm check</code> runs against the bundled minimal checkpoint, with no GPU needed.
+            <code>bench</code>, <code>check</code> on CUDA and Metal) build from source today. The{" "}
+            <a href={hfRepoUrl("4.2bpw")}>4.2bpw</a> and <a href={hfRepoUrl("3.3bpw")}>3.3bpw</a> checkpoints are live on
+            HuggingFace. <code>erallm check</code> also verifies the bundled minimal checkpoint, with no GPU needed.
           </p>
           <div className="codes">
             <div className="panel">
@@ -91,10 +106,14 @@ export default function Home() {
             </div>
             <div className="panel">
               <div className="code__head">
-                <span><b>Release channels</b><span className="code__state">coming soon</span></span>
+                <span><b>Release channels</b><span className="code__state">checkpoints live, packages next</span></span>
+                <CopyButton text={HF_RUN} name="channels" />
               </div>
               <Code text={CHANNELS} />
-              <p className="fine hw__note">These commands describe the planned interface. None of these packages or checkpoint repositories exist yet.</p>
+              <p className="fine hw__note">
+                The 4.2bpw and 3.3bpw checkpoint repositories are live on <a href={HF_COLLECTION}>HuggingFace</a>. The crates.io and
+                PyPI packages follow next.
+              </p>
             </div>
           </div>
           <Layers />
@@ -102,7 +121,7 @@ export default function Home() {
 
         <section className="sec" id="roadmap" aria-labelledby="h-road">
           <div className="sec__head"><h2 id="h-road">Next steps</h2><span className="kicker">roadmap</span></div>
-          <p className="sec__lead">The format, both exports, the quantizer and the runtime cutover are done. EvalScope results and the public release come next.</p>
+          <p className="sec__lead">The format, both exports, the quantizer and the runtime cutover are done. v0.1.0 is live on GitHub and HuggingFace. crates.io and PyPI packages, EvalScope results and the M4 Max re-benchmark come next.</p>
           <NextSteps />
         </section>
 

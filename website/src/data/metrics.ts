@@ -35,6 +35,8 @@ export const HF_ORG = "erallm-dev";
 /** Published checkpoint name, one HuggingFace repository per published rate: <base>-EraLLM-<rate>. */
 export const ckptName = (rate: string, base: string = BASE) => `${base}-EraLLM-${rate}`;
 export const hfRepo = (rate: string, base: string = BASE) => `${HF_ORG}/${ckptName(rate, base)}`;
+export const hfRepoUrl = (rate: string) => `https://huggingface.co/${HF_ORG}/${ckptName(rate)}`;
+export const HF_COLLECTION = "https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589";
 export const REPO = "https://github.com/erallm/erallm";
 export const SITE = "https://erallm.dev";
 
@@ -74,9 +76,9 @@ export interface Comparison {
 
 /** Published deltas, as stated in the evidence (rounded there, not recomputed here). */
 export const comparisons: Record<string, Comparison> = {
-  e33: { id: "e33", status: "Exported checkpoint · manifest 6931dcaa · planned repo erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw", versus: "q4km", klDeltaPct: -12.01, diskSavedGib: 13.04, detail: "Measured rate 3.3030 bpw." },
+  e33: { id: "e33", status: "Exported checkpoint · manifest 6931dcaa · HuggingFace: erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw", versus: "q4km", klDeltaPct: -12.01, diskSavedGib: 13.04, detail: "Measured rate 3.3030 bpw." },
   e37: { id: "e37", status: "Sweep point · exported-equivalent, not an exported checkpoint", versus: "udq3", klDeltaPct: -20.54, diskSavedGib: 4.39, detail: "vs UD-Q2_K_XL: −50.19% KL." },
-  e42: { id: "e42", status: "Exported checkpoint · manifest ce52126f · planned repo erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw", versus: "udq4", klDeltaPct: -5.38, diskSavedGib: 7.77, detail: "Per domain: WikiText-2 −6.47%, FLORES 7-lang −4.03%, FLORES zh −0.36% (not significant)." },
+  e42: { id: "e42", status: "Exported checkpoint · manifest ce52126f · HuggingFace: erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw", versus: "udq4", klDeltaPct: -5.38, diskSavedGib: 7.77, detail: "Per domain: WikiText-2 −6.47%, FLORES 7-lang −4.03%, FLORES zh −0.36% (not significant)." },
   e455: { id: "e455", status: "Sweep point · exported-equivalent, not an exported checkpoint", versus: "udq4", klDeltaPct: -13.95, ci95: [-14.7, -13.17], diskSavedGib: 5.74 },
 };
 

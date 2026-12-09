@@ -100,7 +100,7 @@ const steps: { s: string; state: StepState; label: string; t: string; d: string 
   { s: "Phase 2", state: "done", label: "done", t: "Quantizer", d: "erallm-quant cutover, 0-diff against the frozen exports on both rates." },
   { s: "Phase 1", state: "done", label: "done", t: "Runtime", d: "erallm run, serve, bench and check on CUDA and Metal, reading native v1 checkpoints." },
   { s: "Measure", state: "planned", label: "pending", t: "EvalScope and M4 Max", d: "EvalScope 1.15.1 on both exports and three baselines, M4 Max re-benchmark on the final checkpoints." },
-  { s: "Launch", state: "planned", label: "planned", t: "Public release", d: "crates.io, PyPI and the Qwen4-35B-A3B-EraLLM checkpoints on HuggingFace." },
+  { s: "Launch", state: "active", label: "v0.1.0 live", t: "Public release", d: "GitHub (erallm/erallm) and HuggingFace checkpoints (4.2bpw, 3.3bpw) are live; crates.io and PyPI packages follow next." },
 ];
 
 // One block per benchmark: BF16 measured, EraLLM rows reserved until the run lands. Same visual language as the M4 Max

@@ -43,7 +43,8 @@ export type EventName =
   | "wish_submitted"
   | "pareto_point_pinned"
   | "pareto_axis_changed"
-  | "code_copied";
+  | "code_copied"
+  | "outbound_click";
 
 /** Fire-and-forget event. Resolves to false when analytics is disabled in this build. */
 export async function track(event: EventName, props: Record<string, string | number | boolean>, instant = false): Promise<boolean> {
