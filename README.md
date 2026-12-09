@@ -18,7 +18,7 @@
   <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/pill-license-dark.svg"><img alt="License: Apache-2.0" src="docs/assets/readme/pill-license-light.svg" height="36"></picture></a>
 </p>
 
-<p align="center"><sub>v0.1.0 · build from source today · task accuracy (EvalScope 1.15.1) pending · <a href="https://github.com/erallm/erallm/actions/workflows/ci.yml">CI</a></sub></p>
+<p align="center"><sub>v0.1.1 · <a href="https://crates.io/crates/erallm">crates.io</a> · <a href="https://pypi.org/project/erallm/">PyPI</a> · <a href="https://github.com/erallm/erallm/releases/tag/v0.1.1">prebuilt binaries</a> · task accuracy (EvalScope 1.15.1) pending · <a href="https://github.com/erallm/erallm/actions/workflows/ci.yml">CI</a></sub></p>
 
 <table>
   <tr>
@@ -52,20 +52,18 @@
 ## Quickstart
 
 ```bash
-git clone https://github.com/erallm/erallm.git && cd erallm
-cargo build --locked --release --bin erallm                  # macOS, Metal on by default
-# cargo build --locked --release -p erallm --features cuda   # Linux, NVIDIA CUDA
+cargo install --locked erallm                              # macOS, Metal on by default (or download v0.1.1 binaries)
+# cargo install --locked erallm --features cuda            # Linux, NVIDIA CUDA (default sm_89; set CUDA_ARCH=sm_XX)
+# uv pip install erallm                                    # Python quantizer + format contract (erallm-format + erallm-quant)
 
 hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw --local-dir Qwen4-35B-A3B-EraLLM-4.2bpw
-./target/release/erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --prompt "Hello"
-./target/release/erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
+erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --prompt "Hello"
+erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 ```
 
-Use `--backend cuda` on Linux (default CUDA build targets RTX 4090 / `sm_89`; set `CUDA_ARCH=sm_XX` for other NVIDIA GPUs). `serve` exposes `/v1/chat/completions`, `/v1/completions` and `/v1/models`. Requires Rust `1.98.1` (pinned). No GPU needed to build and run the conformance check: [docs/quickstart.md](docs/quickstart.md).
+Use `--backend cuda` on Linux (prebuilt `v0.1.1` tarballs on [Releases](https://github.com/erallm/erallm/releases/tag/v0.1.1) ship macOS Metal and 0-GPU Linux `-nocuda` binaries). `serve` exposes `/v1/chat/completions`, `/v1/completions` and `/v1/models`. Requires Rust `1.98.1` to build from source; no GPU is needed to verify the conformance vector: [docs/quickstart.md](docs/quickstart.md).
 
 ```bash planned
-cargo install --locked erallm                       # macOS Metal (Linux CUDA: add --features cuda); crates.io v0.1.1 next
-uv pip install erallm                               # Python meta-package (erallm-format + erallm-quant); PyPI v0.1.1 next
 erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw   # direct Hub shorthand, planned
 ```
 

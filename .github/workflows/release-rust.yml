@@ -1,6 +1,5 @@
-# DRAFT: move to `.github/workflows/release-rust.yml` after completing
-# `docs/release_workflows/README.md` (manual first publish + crates.io Trusted Publisher setup).
-# Triggered only by protected `v*` tags; zero long-lived registry tokens; zero restored caches.
+# Publish all 8 EraLLM Rust crates in strict L0 -> L3 order via crates.io OIDC Trusted Publishing.
+# Triggered only by protected stable `vX.Y.Z` tags; zero long-lived registry tokens; zero restored caches.
 name: Release Rust (crates.io)
 
 on:
@@ -13,7 +12,7 @@ permissions:
 
 concurrency:
   group: release-rust-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -26,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -59,7 +58,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
