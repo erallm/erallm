@@ -1,4 +1,4 @@
-import { BASE, EVALSCOPE, HEADLINE, MANIFESTS, METRICS_DATE, PAGE_DATE, PARAMS, REPO, HF_COLLECTION, SHOW_EVALSCOPE_PANEL, TOKENS, gib, points } from "../data/metrics";
+import { BASE, CRATES_URL, EVALSCOPE, HEADLINE, MANIFESTS, METRICS_DATE, PAGE_DATE, PARAMS, PYPI_URL, RELEASE_URL, REPO, HF_COLLECTION, VERSION, SHOW_EVALSCOPE_PANEL, TOKENS, gib, points } from "../data/metrics";
 import { Mark } from "./glyph";
 
 export function Header() {
@@ -53,13 +53,14 @@ export function Hero() {
           <strong>{BASE}</strong> in {gib(HEADLINE.disk)}&nbsp;GiB. One checkpoint for RTX&nbsp;4090 and Apple&nbsp;Silicon.
         </p>
         <div className="ctas">
-          <a className="btn btn--ink" href="#install">Build from source →</a>
+          <a className="btn btn--ink" href="#install">Install {VERSION} →</a>
           <a className="btn" href={REPO}>View on GitHub</a>
         </div>
       </div>
       <p className="prerel">
-        v0.1.0 is live on <a href={REPO}>GitHub</a> and <a href={HF_COLLECTION}>HuggingFace</a>. crates.io and PyPI packages are
-        next; build from source today. <a href="#roadmap">See the roadmap ↓</a>
+        {VERSION} is live on <a href={RELEASE_URL}>GitHub Releases</a>, <a href={CRATES_URL}>crates.io</a>,{" "}
+        <a href={PYPI_URL}>PyPI</a> and <a href={HF_COLLECTION}>HuggingFace</a> (verified erallm-dev).{" "}
+        <a href="#roadmap">See the roadmap ↓</a>
       </p>
     </section>
   );

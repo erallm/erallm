@@ -1,6 +1,6 @@
 # EraLLM
 
-> Open-source (Apache-2.0) low-bit LLM quantization, a language-neutral checkpoint format contract, and a native Rust inference runtime for NVIDIA CUDA and Apple Metal. v0.1.0 is live on GitHub and HuggingFace (4.2bpw and 3.3bpw checkpoints); crates.io and PyPI packages follow next (build from source today).
+> Open-source (Apache-2.0) low-bit LLM quantization, a language-neutral checkpoint format contract, and a native Rust inference runtime for NVIDIA CUDA and Apple Metal. v0.1.1 is live on GitHub Releases (prebuilt macOS Metal and Linux nocuda binaries), crates.io (`erallm`), PyPI (`erallm`, installing `erallm-format` and `erallm-quant`, plus `erallm-eval`) and the verified HuggingFace org `erallm-dev` (4.2bpw and 3.3bpw checkpoints).
 
 ## Measured results (Qwen4-35B-A3B, 56.38B parameters)
 
@@ -13,6 +13,14 @@
 - Task accuracy (EvalScope 1.15.1) for EraLLM checkpoints and baselines is pending.
 
 ## Quick commands
+
+Install v0.1.1 (prebuilt binaries and SHA256SUMS.txt: https://github.com/erallm/erallm/releases/tag/v0.1.1):
+
+```bash
+cargo install --locked erallm
+# Linux NVIDIA CUDA: cargo install --locked erallm --features cuda
+uv pip install erallm
+```
 
 Build from source (macOS Metal, or the 0-GPU check on any host):
 
@@ -40,7 +48,7 @@ hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw --local-dir Qwen4-35B-A3B-Era
 ./target/release/erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --prompt "Hello"
 ```
 
-On Linux CUDA, use `--backend cuda` instead of `--backend metal`.
+On Linux CUDA, use `--backend cuda` instead of `--backend metal`. With `cargo install`, drop the `./target/release/` prefix. Running a Hub repository ID directly with `erallm run` is planned; download first.
 
 OpenAI-compatible HTTP server: `erallm serve <dir> --backend <metal|cuda|mock> --port 8080`. Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`. Minimal example with `./target/release/erallm serve format/vectors/minimal_checkpoint --backend mock --port 8080` running:
 
@@ -55,6 +63,9 @@ curl -sS http://127.0.0.1:8080/v1/chat/completions \
 
 - [Site](https://erallm.dev/): results, hardware matrix, method, install, roadmap, methodology
 - [Source](https://github.com/erallm/erallm): format/, quant/, runtime/, eval/
+- [Releases (v0.1.1)](https://github.com/erallm/erallm/releases/tag/v0.1.1): prebuilt macOS arm64 Metal and Linux x86_64/arm64 nocuda binaries with SHA256SUMS.txt
+- [crates.io](https://crates.io/crates/erallm): `cargo install --locked erallm`
+- [PyPI](https://pypi.org/project/erallm/): `uv pip install erallm` (erallm-format and erallm-quant; erallm-eval published separately)
 - [Quickstart](https://github.com/erallm/erallm/blob/main/docs/quickstart.md): 5-minute build, 0-GPU check, mock server and checkpoint run
 - [Format contract](https://github.com/erallm/erallm/blob/main/format/FORMAT.md): native erallm-checkpoint v1 manifest, trellis-w15 and Q4PLES1
 - [Release policy](https://github.com/erallm/erallm/blob/main/RELEASES.md): 0.x SemVer, compatibility boundaries and channels
