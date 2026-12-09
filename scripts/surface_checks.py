@@ -85,6 +85,7 @@ def public_surface_files(root: Path) -> list[Path]:
         root / "CHANGELOG.md",
         root / "website/public/llms.txt",
         root / "website/src/data/metrics.ts",
+        root / "eval/published/metrics.json",
         root / "quant/src/erallm_quant/presets/public_presets.json",
     ]
     candidates.extend(sorted((root / "docs/hf_model_cards").glob("*.md")))
