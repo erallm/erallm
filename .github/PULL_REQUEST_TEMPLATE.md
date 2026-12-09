@@ -22,6 +22,7 @@
 ## Checklist
 
 - [ ] `./scripts/check.sh full` passes locally (paste the last line below).
+- [ ] Added a `.changesets/<slug>.md` fragment for code changes in `format/`, `runtime/`, `quant/`, `eval/`, `Cargo.toml`, or `pyproject.toml` (exempt for `website/`/`docs/`/CI-only PRs or with `skip-changelog` label).
 - [ ] Glossary terms used; bare `model` limited to mainstream interop surfaces (`AGENTS.md` Rules 1 and 6), no bare `spec`.
 - [ ] Dependency direction respected (`format/` leaf; `quant/` and `runtime/` never import each other).
 - [ ] Generated tables regenerated with `scripts/gen_format.py`, not hand-edited.

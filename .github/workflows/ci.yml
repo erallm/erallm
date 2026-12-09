@@ -82,6 +82,9 @@ jobs:
           for sub in config dag forbid-unsafe no-python py-imports filesize privacy self-test; do
             python3 scripts/hygiene_checks.py "$sub" "$PWD"
           done
+          python3 scripts/release.py check "$PWD"
+          python3 scripts/commit_check.py --self-test
+          python3 scripts/release.py self-test
 
   secret-scan:
     name: secret-scan (gitleaks)

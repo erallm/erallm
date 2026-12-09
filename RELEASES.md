@@ -79,7 +79,7 @@ None (`v0.1.0` is the initial public release).
 
 ## Who can cut a release
 
-Today, GitHub releases are cut manually by organization maintainer `@Fanzzzd` via Git tags. Protected tag rulesets, the GitHub `release` environment, and CI OIDC Trusted Publishing (`docs/release_workflows/README.md`) are drafted and pending repository setup before registry publishing goes live. Before `1.0.0`, EraLLM targets at least two release maintainers with phishing-resistant 2FA on GitHub, crates.io, and PyPI.
+Today, GitHub releases are cut manually by organization maintainer `@Fanzzzd` via Git tags. Version bumps and `CHANGELOG.md` entries are managed through `.changesets/*.md` fragments and `scripts/release.py` (`check`, `status`, `prepare`), which atomically synchronize `Cargo.toml` (workspace and internal crate pins), all four `pyproject.toml` files, `CITATION.cff`, `CHANGELOG.md`, `Cargo.lock`, and `uv.lock`. Tagging `vX.Y.Z` triggers `.github/workflows/release-binaries.yml` to build and verify 0-GPU release tarballs (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) with `SHA256SUMS.txt`. Protected tag rulesets, the GitHub `release` environment, and CI OIDC Trusted Publishing (`docs/release_workflows/README.md`) are drafted and pending repository setup before registry publishing goes live. Before `1.0.0`, EraLLM targets at least two release maintainers with phishing-resistant 2FA on GitHub, crates.io, and PyPI.
 
 ## Changes to this policy
 

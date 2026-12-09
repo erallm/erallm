@@ -1,0 +1,7 @@
+#!/bin/sh
+# EraLLM Conventional Commits + privacy commit-msg hook.
+# Enable locally once with: git config core.hooksPath .githooks
+set -eu
+
+ROOT="$(git rev-parse --show-toplevel)"
+exec python3 "$ROOT/scripts/commit_check.py" --msg-file "$1"
