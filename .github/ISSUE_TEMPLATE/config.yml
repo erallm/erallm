@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Questions and general help (Discussions Q&A)
+    url: https://github.com/erallm/erallm/discussions/categories/q-a
+    about: Ask usage, build, or checkpoint selection questions in GitHub Discussions Q&A.
   - name: Security vulnerability
     url: https://github.com/erallm/erallm/security/advisories/new
     about: Report vulnerabilities privately. Do not open a public issue.

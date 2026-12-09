@@ -11,6 +11,8 @@ edition = "2021"
 rust-version = "1.98.1"
 license = "Apache-2.0"
 repository = "https://github.com/erallm/erallm"
+homepage = "https://erallm.dev"
+keywords = ["llm", "quantization", "trellis", "cuda", "metal"]
 
 [workspace.dependencies]
 # Internal workspace crates (strict 4-layer DAG: L0 -> L1 -> L2 -> L3)

@@ -1,0 +1,146 @@
+# DRAFT: move to `.github/workflows/release-python.yml` after completing
+# `docs/release_workflows/README.md` (TestPyPI rehearsal + PyPI Pending Trusted Publishers).
+# Triggered only by protected `v*` tags; zero API tokens; automatic PEP 740 attestations.
+name: Release Python (PyPI)
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-python-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build and verify sdists/wheels (unprivileged, no cache)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Verify Git tag matches all Python package versions and CHANGELOG.md
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          uv run --no-project python -c "
+          import re, sys, tomllib
+          tag = '${tag}'
+          pep440 = re.sub(r'-rc\.([0-9]+)$', r'rc\1', tag)
+          for path in ('format/python/pyproject.toml', 'quant/pyproject.toml', 'eval/pyproject.toml'):
+              ver = tomllib.load(open(path, 'rb'))['project']['version']
+              if ver != pep440:
+                  sys.exit(f'{path}: version {ver!r} != normalized tag {pep440!r} (from {tag!r})')
+          print('All Python manifests match normalized tag:', pep440)
+          "
+          case "$tag" in
+            *-rc.*) echo "Pre-release tag ${tag}; skipping stable CHANGELOG heading check" ;;
+            *)
+              grep -qE "^## \[${tag}\]" CHANGELOG.md || {
+                echo "::error::CHANGELOG.md missing section header ## [${tag}]"
+                exit 1
+              }
+              ;;
+          esac
+      - name: Build sdists and wheels in dependency order
+        run: |
+          mkdir -p dist/format dist/quant dist/eval
+          uv build format/python --out-dir dist/format
+          uv build quant --out-dir dist/quant
+          uv build eval --out-dir dist/eval
+      - name: Inspect sdist contents and run twine strict metadata check
+        run: |
+          for archive in dist/*/*.tar.gz; do
+            echo "=== ${archive} ==="
+            tar tzf "${archive}"
+          done
+          uv tool run twine check --strict dist/format/* dist/quant/* dist/eval/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: python-dists
+          path: dist/
+          retention-days: 7
+
+  publish-testpypi:
+    name: rehearse pre-release on TestPyPI (OIDC)
+    needs: [build]
+    if: contains(github.ref_name, '-rc.')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/erallm-quant/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: python-dists
+          path: dist/
+      - name: Publish erallm-format to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/format/
+          skip-existing: true
+          attestations: true
+      - name: Publish erallm-quant to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/quant/
+          skip-existing: true
+          attestations: true
+      - name: Publish erallm-eval to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/eval/
+          skip-existing: true
+          attestations: true
+
+  publish:
+    name: publish to PyPI (OIDC Trusted Publishing + PEP 740 attestations)
+    needs: [build]
+    if: "!contains(github.ref_name, '-rc.')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://pypi.org/project/erallm-quant/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: python-dists
+          path: dist/
+      - name: Publish erallm-format (L0 leaf)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/format/
+          skip-existing: true
+          attestations: true
+      - name: Publish erallm-quant (depends on erallm-format)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/quant/
+          skip-existing: true
+          attestations: true
+      - name: Publish erallm-eval (depends on erallm-format)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          packages-dir: dist/eval/
+          skip-existing: true
+          attestations: true

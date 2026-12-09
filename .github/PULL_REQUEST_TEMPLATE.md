@@ -1,6 +1,14 @@
 ## Summary
 
-<!-- What changes and why, in 1-3 sentences. Link the issue. -->
+<!-- What changes and why, in 1-3 sentences. Link the issue (e.g. Fixes #123). -->
+
+## Type of change
+
+- [ ] Bug fix (`bug`)
+- [ ] New feature or enhancement (`enhancement`)
+- [ ] Documentation (`documentation`)
+- [ ] Measurement or evaluation (`measurement`)
+- [ ] Breaking public interface or format change (`breaking-change`, requires `CHANGELOG.md` entry)
 
 ## Bounded context
 

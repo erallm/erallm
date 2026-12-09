@@ -2,11 +2,11 @@
 
 ## Supported versions
 
-EraLLM is pre-release. Only the latest commit on `main` receives security fixes. This section will list supported release lines once versions are published to crates.io and PyPI.
+Supported release lines are tracked in a single table at [RELEASES.md#supported-versions](RELEASES.md#supported-versions). During `0.x`, only the latest `0.x` line (currently `0.1.x` and `main`) receives security fixes.
 
 ## Reporting a vulnerability
 
-Report privately through GitHub's private vulnerability reporting on this repository (**Security → Report a vulnerability**). Do not open a public issue, pull request or discussion for a suspected vulnerability.
+Report privately through GitHub's private vulnerability reporting on this repository (**Security -> Report a vulnerability** at <https://github.com/erallm/erallm/security/advisories/new>). Do not open a public issue, pull request or discussion for a suspected vulnerability.
 
 Include:
 
