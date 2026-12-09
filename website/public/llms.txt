@@ -12,9 +12,51 @@
 - Bits per weight = 8 x (shard bytes + PLE bytes) / 56,376,690,595 parameters. Disk GiB counts the whole checkpoint directory.
 - Task accuracy (EvalScope 1.15.1) for EraLLM checkpoints and baselines is pending.
 
+## Quick commands
+
+Build from source (macOS Metal, or the 0-GPU check on any host):
+
+```bash
+git clone https://github.com/erallm/erallm.git && cd erallm
+cargo build --locked --release --bin erallm
+```
+
+Linux NVIDIA CUDA build:
+
+```bash
+cargo build --locked --release -p erallm --features cuda
+```
+
+0-GPU check against the bundled format vector:
+
+```bash
+./target/release/erallm check --checkpoint format/vectors/minimal_checkpoint --json
+```
+
+Run a published checkpoint in two steps (`erallm` never auto-downloads):
+
+```bash
+hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw --local-dir Qwen4-35B-A3B-EraLLM-4.2bpw
+./target/release/erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --prompt "Hello"
+```
+
+On Linux CUDA, use `--backend cuda` instead of `--backend metal`.
+
+OpenAI-compatible HTTP server: `erallm serve <dir> --backend <metal|cuda|mock> --port 8080`. Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`. Minimal example with `./target/release/erallm serve format/vectors/minimal_checkpoint --backend mock --port 8080` running:
+
+```bash
+curl -sS http://127.0.0.1:8080/health
+curl -sS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"minimal_checkpoint","messages":[{"role":"user","content":"Hello"}],"max_completion_tokens":8,"temperature":0}'
+```
+
 ## Links
 
 - [Site](https://erallm.dev/): results, hardware matrix, method, install, roadmap, methodology
 - [Source](https://github.com/erallm/erallm): format/, quant/, runtime/, eval/
+- [Quickstart](https://github.com/erallm/erallm/blob/main/docs/quickstart.md): 5-minute build, 0-GPU check, mock server and checkpoint run
+- [Format contract](https://github.com/erallm/erallm/blob/main/format/FORMAT.md): native erallm-checkpoint v1 manifest, trellis-w15 and Q4PLES1
+- [Release policy](https://github.com/erallm/erallm/blob/main/RELEASES.md): 0.x SemVer, compatibility boundaries and channels
 - [Checkpoints](https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589): Qwen4-35B-A3B-EraLLM-4.2bpw and Qwen4-35B-A3B-EraLLM-3.3bpw on HuggingFace
 - [Citation](https://github.com/erallm/erallm/blob/main/CITATION.cff)

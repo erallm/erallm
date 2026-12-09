@@ -35,7 +35,7 @@ ${HF_RUN_METAL}
 # erallm run Qwen4-35B-A3B-EraLLM-4.2bpw \\
 #   --backend cuda --prompt "Hello"
 # crates.io, coming soon
-cargo install erallm
+cargo install --locked erallm
 # PyPI, coming soon
 uv pip install erallm-quant`;
 
