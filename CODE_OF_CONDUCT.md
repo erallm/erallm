@@ -36,7 +36,7 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately to the project maintainers by contacting `@Fanzzzd` via their GitHub profile contact or through the repository's private reporting channel once configured. Do not post conduct reports in public issues or pull requests.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately to the project maintainers by emailing `conduct@erallm.dev`. Do not post conduct reports in public issues or pull requests.
 
 All complaints will be reviewed and investigated promptly and fairly. Maintainers aim to acknowledge reports within 5 business days and are obligated to respect the privacy and security of the reporter of any incident.
 
