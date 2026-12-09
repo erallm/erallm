@@ -150,6 +150,36 @@ QSA2_HD uint32_t union_stream_cell(const UnionBlk& u, uint32_t off, uint32_t* ma
   return c;
 }
 
+// longest-first issue order of one union batch of n >= 1 blocks: CTA blockIdx.x `bid` < n runs batch slot
+// n - 1 - bid, so later query blocks (longer causal prefix, larger pool union) start in the grid's first wave.
+// A bijection on [0, n): each slot still reads only its own u_n / u_pool / u_mask row (element offset
+// slot * stride, formed in 64 bits), so every block's output is unchanged bit for bit.
+QSA2_HD uint32_t union_lpt_slot(uint32_t n, uint32_t bid) {
+  return n - 1u - bid;
+}
+QSA2_HD size_t union_slot_offset(uint32_t slot, uint32_t stride) {
+  return static_cast<size_t>(slot) * stride;
+}
+
+// Self-validation of the direct launcher `launch_qsa_prefill_union_gqa` (before any CUDA call): every pointer
+// non-null and Q / K / V 16-byte aligned for the 16-byte cp.async (`ptrs_ok`), top_m > 0 with the selection byte
+// extent T * top_m * 4 within PTRDIFF_MAX, T, kpool, nq, nkv > 0, nq % nkv == 0 (gqa = nq / nkv), nq <= 65535, positions inside
+// `qsa_v2_prefill_pos_ok`, the union stride (pos0 + T) / kpool within u32, the scratch byte extent
+// (scratch_cap * 4) within PTRDIFF_MAX and room for at least one block's union.
+inline bool union_gqa_args_ok(bool ptrs_ok, size_t scratch_cap, uint32_t T, uint32_t pos0,
+                              uint32_t nq, uint32_t nkv, uint32_t kpool, uint32_t top_m) {
+  if (!ptrs_ok || T == 0u || kpool == 0u || nq == 0u || nkv == 0u || nq % nkv != 0u || nq > 65535u)
+    return false;
+  if (top_m == 0u ||
+      union_sel_entries(T, top_m) > static_cast<uint64_t>(PTRDIFF_MAX) / sizeof(int32_t))
+    return false;
+  if (!qsa_v2_prefill_pos_ok(T, pos0)) return false;
+  if (static_cast<uint64_t>(scratch_cap) > static_cast<uint64_t>(PTRDIFF_MAX) / sizeof(uint32_t))
+    return false;
+  const uint64_t stride = (static_cast<uint64_t>(pos0) + T) / kpool;
+  return stride <= 0xFFFFFFFFull && union_batch_blocks(scratch_cap, stride, (T + 15u) / 16u) != 0u;
+}
+
 }  // namespace q4qsa2
 
 #if defined(ERALLM_HAS_CUDA)

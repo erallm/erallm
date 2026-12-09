@@ -76,6 +76,19 @@ struct HcLinearGpu {
   DeviceBuf<uint16_t> weight_bf16;
 };
 
+// Kernel view of an affine-8 (or BF16 fallback) matrix.
+inline ple_a8::Affine8View affine8_view(const HcLinearGpu& w) {
+  ple_a8::Affine8View v;
+  if (w.is_a8) {
+    v.w_u32 = w.weight_u32.ptr();
+    v.scales = w.scales_bf16.ptr();
+    v.biases = w.biases_bf16.ptr();
+  } else {
+    v.w_bf16 = w.weight_bf16.ptr();
+  }
+  return v;
+}
+
 struct LayerWeightsGpu {
   bool is_linear = true;
   bool has_ple = false;
@@ -113,8 +126,8 @@ struct LayerWeightsGpu {
   DeviceBuf<float> qsa_idx_q_norm;
   DeviceBuf<float> qsa_idx_k_norm;
 
-  DeviceBuf<uint16_t> ple_key_proj;
-  DeviceBuf<uint16_t> ple_value_proj;
+  HcLinearGpu ple_key_proj;  // [h_dim, ple_dim], affine-8 g64 kept native (BF16 fallback otherwise)
+  HcLinearGpu ple_value_proj;  // [d, ple_dim], same
   DeviceBuf<float> ple_norm_key;
   DeviceBuf<float> ple_norm_query;
   DeviceBuf<float> ple_norm_conv;
@@ -342,6 +355,11 @@ struct ErallmCudaEngine {
   // Decode & CUDA Graphs (`cuda_engine_decode.cu`)
   void destroy_graphs() noexcept;
   const uint16_t* dequant_hc_w_bf16(const erallm::HcLinearGpu& w, cudaStream_t stream);
+  // Largest affine-8 PLE projection (elements; 0 without one): `prefill_v_f16` holds its prefill BF16 dequant.
+  size_t ple_a8_dequant_elems() const;
+  // Prefill PLE weight as BF16: an affine-8 matrix is dequantized into `prefill_v_f16` (the exact former load-time
+  // BF16 values), a BF16 fallback is returned as is.
+  const uint16_t* dequant_ple_w_bf16(const erallm::HcLinearGpu& w, cudaStream_t stream);
   void run_hc_forward_decode(const float* h_in, const float* w_norm,
                              const erallm::HcLinearGpu& w_dn, const erallm::HcLinearGpu& w_up,
                              const uint16_t* w_inj, uint16_t* inj_out, float* xa_f32_out,
@@ -364,6 +382,9 @@ struct ErallmCudaEngine {
                          uint32_t M, uint32_t N, uint32_t K, cudaStream_t stream);
   void stq_prefill_gemm(const float* x_f32, const erallm::StqMatrixGpu& smat, float* y_out,
                         uint32_t T, cudaStream_t stream);
+  // T >= 2 GEMM half of `stq_prefill_gemm`, on the arena STQ x-prep / row scales already written for `smat`.
+  void stq_prefill_gemm_prepped(const erallm::StqMatrixGpu& smat, float* y_out, uint32_t T,
+                                cudaStream_t stream);
   void hc_forward_bf16_prefill(const uint16_t* h_bf16, const float* w_norm,
                                const erallm::HcLinearGpu& w_dn, const erallm::HcLinearGpu& w_up,
                                const uint16_t* w_inj, uint16_t* normed_bf16, uint16_t* mix_bf16,

@@ -199,6 +199,22 @@ void ErallmCudaEngine::stq_prefill_gemm(const float* x_f32, const StqMatrixGpu& 
   chk_cuda(trellis::launch_trellis_h128_in_f16_rowscale(x_f32, smat.suh_f16.ptr(), x_prep_f16,
                                                         row_scales, T, K, stream),
            "launch_trellis_h128_in_f16_rowscale");
+  stq_prefill_gemm_prepped(smat, y_out, T, stream);
+}
+
+void ErallmCudaEngine::stq_prefill_gemm_prepped(const StqMatrixGpu& smat, float* y_out, uint32_t T,
+                                                cudaStream_t stream) {
+  // The x-prep producer already wrote into the live arena: never (re)size it here.
+  if (T < 2u || T > prefill_arena_layout.cap_t || prefill_arena_buf.empty()) {
+    throw std::logic_error(
+        "stq_prefill_gemm_prepped: needs 2 <= T <= arena cap_t (T == 1 is the x_f32 GEMV)");
+  }
+  const uint32_t K = smat.K;
+  const uint32_t N = smat.N;
+  uint8_t* ab = prefill_arena_buf.ptr();
+  const PrefillArenaLayout& L = prefill_arena_layout;
+  uint16_t* x_prep_f16 = arena_ptr<uint16_t>(ab, L.stq_x_prep_off);
+  float* row_scales = arena_ptr<float>(ab, L.stq_row_scales_off);
 
   // Hybrid dispatch: fused STQ-MMA direct (zero FP16 weight unpack) for T < 256 or wide matrices;
   // arena-backed cuBLAS FP16 TN GEMM for large T >= 256 when matrix fits in `prefill_v_f16`.

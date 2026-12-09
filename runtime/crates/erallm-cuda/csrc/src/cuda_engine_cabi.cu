@@ -400,7 +400,10 @@ void dequant_affine_rows_f32_checked(const uint32_t* w_u32, const uint16_t* sc_b
         const size_t col = col0 + j;
         const size_t g = col / gs;
         const uint32_t q = (packed >> (j * static_cast<size_t>(bits))) & mask;
-        dst[col] = static_cast<float>(q) * bf16_u16_to_f32(sr[g]) + bf16_u16_to_f32(br[g]);
+        // Unfused RN product then RN sum on every host compiler (volatile: no FMA contraction), the
+        // contract the device affine-8 PLE kernels reproduce bit for bit (overflow included).
+        volatile float prod = static_cast<float>(q) * bf16_u16_to_f32(sr[g]);
+        dst[col] = prod + bf16_u16_to_f32(br[g]);
       }
     }
   }

@@ -7,6 +7,7 @@
 #include "erallm_internal.h"
 #include "trellis_gemv_core.cuh"
 #include "trellis_mma_prefill_v2.cuh"
+#include "prefill_fusion_kernels.h"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -438,6 +439,16 @@ cudaError_t launch_trellis_moe_mma_prefill_v2(
         down_rates, down_trellis_p, down_suh_p, down_svh_p, a_gate_f16, a_up_f16, sc_gate, sc_up,
         y_gate_f32, y_up_f32, a_dn_f16, sc_dn, y_moe_slots, max_tiles, D, I, topk, stream);
   }
+  // Mode 1 (FP32 accumulate): the multi-N-block kernels (the same y bits as pv2) when their plans accept every
+  // projection, decided before the prep launch; otherwise (e.g. D or I > 65536) the former pv2 FP32 kernels.
+  const pfuse::MoeNbTiles nb_tl{d_num_tiles, tile_e, tile_start, tile_len};
+  const bool use_nb =
+      mode != MODE_V2_F16ACC &&
+      pfuse::moe_nb_route_ok(
+          nb_tl, {a_gate_f16, sc_gate, gate_rates, gate_trellis_p, gate_svh_p, y_gate_f32},
+          {a_up_f16, sc_up, up_rates, up_trellis_p, up_svh_p, y_up_f32},
+          {a_dn_f16, sc_dn, down_rates, down_trellis_p, down_svh_p, y_moe_slots},
+          {perm_tok, perm_slot, perm_wt}, max_tiles, D, I, topk);
   cudaError_t err = launch_trellis_moe_prep_h128_in(xm_f, d_num_tiles, tile_e, tile_start, tile_len,
                                                     perm_tok, gate_suh_p, up_suh_p, a_gate_f16,
                                                     a_up_f16, sc_gate, sc_up, max_tiles, D, stream);
@@ -449,12 +460,18 @@ cudaError_t launch_trellis_moe_mma_prefill_v2(
     k_trellis_moe_mma_gate_up_v2<true><<<g_gu, dim3(THREADS), 0, stream>>>(
         a_gate_f16, a_up_f16, sc_gate, sc_up, d_num_tiles, tile_e, tile_start, tile_len, gate_rates,
         gate_trellis_p, gate_svh_p, up_rates, up_trellis_p, up_svh_p, y_gate_f32, y_up_f32, D, I);
-  } else {
+    err = cudaGetLastError();
+  } else if (!use_nb) {
     k_trellis_moe_mma_gate_up_v2<false><<<g_gu, dim3(THREADS), 0, stream>>>(
         a_gate_f16, a_up_f16, sc_gate, sc_up, d_num_tiles, tile_e, tile_start, tile_len, gate_rates,
         gate_trellis_p, gate_svh_p, up_rates, up_trellis_p, up_svh_p, y_gate_f32, y_up_f32, D, I);
+    err = cudaGetLastError();
+  } else {
+    err = pfuse::launch_moe_gu_nb(a_gate_f16, a_up_f16, sc_gate, sc_up, d_num_tiles, tile_e,
+                                  tile_start, tile_len, gate_rates, gate_trellis_p, gate_svh_p,
+                                  up_rates, up_trellis_p, up_svh_p, y_gate_f32, y_up_f32, max_tiles,
+                                  D, I, stream);
   }
-  err = cudaGetLastError();
   if (err != cudaSuccess) return err;
   W6M("moe_gu", stream);
 
@@ -469,12 +486,17 @@ cudaError_t launch_trellis_moe_mma_prefill_v2(
     k_trellis_moe_mma_down_scatter_v2<true><<<g_dn, dim3(THREADS), 0, stream>>>(
         a_dn_f16, sc_dn, d_num_tiles, tile_e, tile_start, tile_len, perm_tok, perm_slot, perm_wt,
         down_rates, down_trellis_p, down_svh_p, y_moe_slots, I, D, topk);
-  } else {
+    return cudaGetLastError();
+  }
+  if (!use_nb) {
     k_trellis_moe_mma_down_scatter_v2<false><<<g_dn, dim3(THREADS), 0, stream>>>(
         a_dn_f16, sc_dn, d_num_tiles, tile_e, tile_start, tile_len, perm_tok, perm_slot, perm_wt,
         down_rates, down_trellis_p, down_svh_p, y_moe_slots, I, D, topk);
+    return cudaGetLastError();
   }
-  return cudaGetLastError();
+  return pfuse::launch_moe_dn_nb(a_dn_f16, sc_dn, d_num_tiles, tile_e, tile_start, tile_len,
+                                 perm_tok, perm_slot, perm_wt, down_rates, down_trellis_p,
+                                 down_svh_p, y_moe_slots, max_tiles, I, D, topk, stream);
 }
 
 namespace {

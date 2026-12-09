@@ -2,6 +2,7 @@
 
 // clang-format off
 #include "erallm_cuda.h"
+#include "ple_affine8_plan.h"
 
 #include <cmath>
 #include <cstddef>
@@ -426,6 +427,21 @@ cudaError_t launch_hc_write_bf16_2d(uint16_t* h_bf16, const float* branch_f32,
 
 }  // namespace q4dec
 
+namespace ple_a8 {
+// PLE key / value projection pair (x [M, K] BF16 -> y1 [M, N1], y2 [M, N2] FP32) on affine-8 or BF16 views: the
+// same bits per row as `q4dec::launch_bf16_gemv_pair_m` on the load-time BF16 copy of each affine-8 matrix.
+// Self-validating (`gemv_pair_args_ok`): cudaErrorInvalidValue before any CUDA call.
+cudaError_t launch_affine8_gemv_pair_m(const uint16_t* x_bf16_m, const Affine8View& w1,
+                                       const Affine8View& w2, float* y1_m, float* y2_m, uint32_t M,
+                                       uint32_t N1, uint32_t N2, uint32_t K, bool round_y1_bf16,
+                                       bool round_y2_bf16, cudaStream_t stream);
+// Prefill: affine-8 view [R, K] -> BF16 out [R, K] (8-byte aligned), the same weight bits as the GEMV; any
+// R * K / 4 whose output bytes fit PTRDIFF_MAX (64-bit grid-stride). cudaErrorInvalidValue before any CUDA call
+// for a BF16 / invalid view or a larger output.
+cudaError_t launch_affine8_dequant_bf16(const Affine8View& w, uint16_t* out_bf16, uint32_t R,
+                                        uint32_t K, cudaStream_t stream);
+}  // namespace ple_a8
+
 namespace q4pre {
 
 cudaError_t launch_argmax_f32(const float* logits, float* tmp_vals_256, uint32_t* tmp_idxs_256,
@@ -607,8 +623,8 @@ cudaError_t launch_gdn_dc_flush_layer(const float* qkv_dc, float* conv_state, co
                                       cudaStream_t stream);
 
 cudaError_t launch_ple_dc_verify_m(const int32_t* ctl, const uint16_t* ple_in_m,
-                                   uint16_t* ple_scaled_m, const uint16_t* key_proj,
-                                   const uint16_t* val_proj, const float* norm_key_w,
+                                   uint16_t* ple_scaled_m, const ple_a8::Affine8View& key_proj,
+                                   const ple_a8::Affine8View& val_proj, const float* norm_key_w,
                                    const float* norm_query_w, const float* norm_conv_w,
                                    const float* conv_w, float* h_m, float* keys_raw_m,
                                    float* vals_m, float* gated_m, float* normed_m, float* ple_state,
