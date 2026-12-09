@@ -152,8 +152,8 @@ def check_workflow(rep: Report, rel: str, doc: object) -> None:
         rep.fail(f"{rel}: explicit least-privilege `permissions` required")
     check_permissions(rep, rel, perms, allow_release)
     conc = doc.get("concurrency")
-    if not isinstance(conc, dict) or conc.get("cancel-in-progress") in (None, False):
-        rep.fail(f"{rel}: `concurrency` with `cancel-in-progress` is required")
+    if not isinstance(conc, dict) or conc.get("cancel-in-progress") is not (not allow_release):
+        rep.fail(f"{rel}: `concurrency` `cancel-in-progress` must be {not allow_release}")
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         rep.fail(f"{rel}: no jobs")

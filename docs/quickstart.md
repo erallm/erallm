@@ -1,6 +1,8 @@
 # Build, verify, and run EraLLM in 5 minutes
 
-Build the native `erallm` Rust binary from source, verify a native `erallm-checkpoint` v1 directory, run local token generation, and query the OpenAI-compatible HTTP server with zero GPU and no account. The 5-minute budget reflects a measured macOS arm64 cold release build (`33.4s` build plus under `5s` for verification commands); first-time builds on slower hosts or cold toolchain downloads can take longer.
+Build the native `erallm` Rust binary (or install `v0.1.1` directly from crates.io / [GitHub Releases](https://github.com/erallm/erallm/releases/tag/v0.1.1)), verify a native `erallm-checkpoint` v1 directory, run local token generation, and query the OpenAI-compatible HTTP server with zero GPU and no account. The 5-minute budget reflects a measured macOS arm64 cold release build (`33.4s` build plus under `5s` for verification commands); first-time builds on slower hosts or cold toolchain downloads can take longer.
+
+> **Fastest install (`v0.1.1`):** Run `cargo install --locked erallm` (macOS Metal) or `cargo install --locked erallm --features cuda` (Linux NVIDIA CUDA; set `CUDA_ARCH=sm_XX` for non-`sm_89` GPUs), or `uv pip install erallm` for the Python quantizer + format packages. Prebuilt macOS Metal and 0-GPU Linux `-nocuda` tarballs are attached to [Releases](https://github.com/erallm/erallm/releases/tag/v0.1.1). Continue below if you want to build from a local source checkout and run the checked-in conformance vector.
 
 ## Before you start
 
@@ -32,7 +34,7 @@ cargo build --locked --release -p erallm --features cuda
 You should see (exact git SHA and compiled backends depend on your host):
 
 ```text
-erallm 0.1.0
+erallm 0.1.1
 git: <commit-sha>
 format: erallm-checkpoint v1
 codebook: trellis-w15 37f724318112c5fe1a586c3de2cc7f59fc3a9d7fc00ec0f703baecb7cb9b54cf
