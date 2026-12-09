@@ -28,11 +28,11 @@ from .env_lock import (
     acquire_site_lock,
 )
 from .experts_stage import (
+    POOL_FORMAT,
     _normalize_layers_arg,
     _pack_verify_save_wave3_layer,
 )
 
-POOL_FORMAT = "wave3_env_pool_v1"
 _UNSET: Any = object()
 
 

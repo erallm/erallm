@@ -488,3 +488,132 @@ def test_end_to_end_2layer_inline_qe01_qe02b_and_guards(tmp_path: Path) -> None:
             calib_override=cal_override,
             validate_35b_geometry=False,
         )
+
+
+def test_run_experts_save_pool_feeds_run_repack(tmp_path: Path) -> None:
+    """run_experts(save_pool=True) writes verifiable pools, validates them on resume, and feeds run_repack."""
+    world = build_experts_2layer_world(tmp_path, seed=20261599)
+    cal_override = (world["seqs"], world["offs"], world["cal_audit"])
+    g_b = "grid_9pair_gu2to4_dn2to4"
+    cfg_exp = make_experts_recipe(
+        world,
+        tmp_path,
+        name="synth_pool_src",
+        pair_grid=g_b,
+        units_per_layer=72,
+        sequential_quant_path=False,
+        device="cpu",
+    )
+    out_exp = tmp_path / "cand_root" / "pool_src_run"
+    with (
+        mock.patch.object(trellis, "build_quants_w15_wave1", side_effect=build_fast_w15_quants),
+        mock.patch.object(
+            capture, "validate_text_config", side_effect=lambda raw: raw["text_config"]
+        ),
+    ):
+        rep1 = driver.run_experts(
+            cfg_exp,
+            out_dir=out_exp,
+            layers=(0, 1),
+            force=True,
+            calib_override=cal_override,
+            validate_35b_geometry=False,
+            viterbi_backend="oracle",
+            run_cuda_gate0=False,
+            save_pool=True,
+        )
+    arm_src = out_exp / "arms" / "synth_pool_src"
+    pool_dir = arm_src / "pool"
+    assert rep1["pool_dir"] == str(pool_dir)
+    for l_idx in (0, 1):
+        assert (pool_dir / f"pool_L{l_idx:02d}.json").is_file()
+        assert (pool_dir / f"pool_L{l_idx:02d}.npz").is_file()
+
+    # Resume with intact pool skips re-quantizing; removing pool_L01.npz forces re-quantize of L01.
+    with (
+        mock.patch.object(trellis, "build_quants_w15_wave1", side_effect=build_fast_w15_quants),
+        mock.patch.object(
+            capture, "validate_text_config", side_effect=lambda raw: raw["text_config"]
+        ),
+    ):
+        rep_resumed = driver.run_experts(
+            cfg_exp,
+            out_dir=out_exp,
+            layers=(0, 1),
+            force=False,
+            calib_override=cal_override,
+            validate_35b_geometry=False,
+            viterbi_backend="oracle",
+            run_cuda_gate0=False,
+            save_pool=True,
+        )
+    assert rep_resumed["layers"]["L00"]["resumed"] is True
+    assert rep_resumed["layers"]["L01"]["resumed"] is True
+
+    (pool_dir / "pool_L01.npz").unlink()
+    with (
+        mock.patch.object(trellis, "build_quants_w15_wave1", side_effect=build_fast_w15_quants),
+        mock.patch.object(
+            capture, "validate_text_config", side_effect=lambda raw: raw["text_config"]
+        ),
+    ):
+        rep_heal = driver.run_experts(
+            cfg_exp,
+            out_dir=out_exp,
+            layers=(0, 1),
+            force=False,
+            calib_override=cal_override,
+            validate_35b_geometry=False,
+            viterbi_backend="oracle",
+            run_cuda_gate0=False,
+            save_pool=True,
+        )
+    assert rep_heal["layers"]["L00"]["resumed"] is True
+    assert rep_heal["layers"]["L01"]["resumed"] is False
+    assert (pool_dir / "pool_L01.npz").is_file()
+
+    # Repack directly from the saved pool (source under read-only root, output in separate candidate root).
+    repack_cand = tmp_path / "repack_cand"
+    repack_cand.mkdir(parents=True, exist_ok=True)
+    repack_raw = cfg_exp.to_dict()
+    repack_raw["name"] = "synth_pool_repacked"
+    repack_raw["launch"]["candidate_root"] = str(repack_cand)
+    repack_raw["allocation"] = {
+        "mode": "repack",
+        "source": str(arm_src),
+        "pool_mask": True,
+        "cost": {
+            "cost_mode": "robust",
+            "gamma": 0.35,
+            "lam_rob": 1.0,
+            "pen2": 2.0,
+            "n_floor": 16.0,
+        },
+    }
+    site_repack = config.SiteProfile(
+        name="pool_repack_site",
+        vars=(),
+        allowed_read_roots=(str(tmp_path),),
+        allowed_write_roots=(str(repack_cand),),
+        allowed_cache_roots=cfg_exp.site_allowed_cache_roots,
+        allowed_lock_paths=cfg_exp.site_allowed_lock_paths,
+        forbidden_write_roots=(str(arm_src),),
+    )
+    cfg_repack = config.parse_config(repack_raw, site=site_repack)
+    rep_repack = driver.run_repack(
+        cfg_repack,
+        out_dir=repack_cand / "repack_out",
+        layers=(0, 1),
+        dry_run=False,
+        run_cuda_gate0=False,
+    )
+    assert rep_repack["pool_dir"] == str(pool_dir)
+    for l_idx in (0, 1):
+        assert (
+            repack_cand
+            / "repack_out"
+            / "arms"
+            / "synth_pool_repacked"
+            / "codes"
+            / f"codes_L{l_idx:02d}.npz"
+        ).is_file()

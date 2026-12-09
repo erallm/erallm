@@ -119,9 +119,10 @@ def test_vram_admission_inside_lock_pynvml_ctypes_and_cli_exit75(tmp_path: Path)
     with (
         mock.patch.dict(sys.modules, {"pynvml": fake_ok}),
         mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "2"}, clear=False),
-        driver.acquire_site_lock(cfg) as lp,
     ):
-        assert lp == lock_file.resolve()
+        os.environ.pop(driver_env_lock.VRAM_ADMISSION_ENV, None)
+        with driver.acquire_site_lock(cfg) as lp:
+            assert lp == lock_file.resolve()
     assert fake_ok.seen_indices == [2]  # type: ignore[attr-defined]
     assert fake_ok.shutdown_called  # type: ignore[attr-defined]
 
@@ -132,6 +133,7 @@ def test_vram_admission_inside_lock_pynvml_ctypes_and_cli_exit75(tmp_path: Path)
         mock.patch.dict(os.environ, {}, clear=False),
     ):
         os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+        os.environ.pop(driver_env_lock.VRAM_ADMISSION_ENV, None)
         with pytest.raises(driver.VramBusyError), driver.acquire_site_lock(cfg):
             pass
         probe_fd = os.open(str(lock_file), os.O_RDWR)
@@ -611,3 +613,53 @@ def test_site_cache_and_lock_write_scopes_enforced() -> None:
     raw_bf16_cache["launch"]["env"]["TRITON_CACHE_DIR"] = "${research_root}/reference_model"
     with pytest.raises(ValueError, match=r"forbidden|overlaps"):
         parse_config(raw_bf16_cache, site=bad_struct_site)
+
+
+def test_vram_admission_env_and_kwarg_overrides(tmp_path: Path) -> None:
+    """ERALLM_VRAM_ADMISSION_MAX_USED_MIB and explicit max_vram_used_mib override default 1500 MiB cap."""
+    site, _ = _make_local_site(tmp_path)
+    cfg = load_config(PRESETS_DIR / "3.3bpw.json", site=site)
+
+    # Env override allows resident desktop/sidecar VRAM (e.g., 2654 MiB) under 3200 MiB cap.
+    with (
+        mock.patch.object(driver_env_lock, "query_gpu_vram_used_mib", return_value=2654.0),
+        mock.patch.dict(os.environ, {driver_env_lock.VRAM_ADMISSION_ENV: "3200"}, clear=False),
+        driver.acquire_site_lock(cfg) as lp,
+    ):
+        assert lp == Path(cfg.launch.lock_path).resolve()
+
+    # Above env cap still fails closed with VramBusyError.
+    with (
+        mock.patch.object(driver_env_lock, "query_gpu_vram_used_mib", return_value=3201.0),
+        mock.patch.dict(os.environ, {driver_env_lock.VRAM_ADMISSION_ENV: "3200"}, clear=False),
+        pytest.raises(driver.VramBusyError, match="3200"),
+        driver.acquire_site_lock(cfg),
+    ):
+        pass
+
+    # Explicit kwarg takes precedence over env override.
+    with (
+        mock.patch.object(driver_env_lock, "query_gpu_vram_used_mib", return_value=2654.0),
+        mock.patch.dict(os.environ, {driver_env_lock.VRAM_ADMISSION_ENV: "1000"}, clear=False),
+        driver.acquire_site_lock(cfg, max_vram_used_mib=3000.0),
+    ):
+        pass
+
+    # Invalid env values abort with VramQueryError (never silently fallback or exit 75).
+    for bad_val in ("abc", "-1", "nan", "inf"):
+        with (
+            mock.patch.object(driver_env_lock, "query_gpu_vram_used_mib", return_value=0.0),
+            mock.patch.dict(os.environ, {driver_env_lock.VRAM_ADMISSION_ENV: bad_val}, clear=False),
+            pytest.raises(driver.VramQueryError, match=driver_env_lock.VRAM_ADMISSION_ENV),
+            driver.acquire_site_lock(cfg),
+        ):
+            pass
+
+    # Invalid explicit kwarg raises ValueError.
+    for bad_kw in (True, -5.0, float("nan"), float("inf")):
+        with (
+            mock.patch.object(driver_env_lock, "query_gpu_vram_used_mib", return_value=0.0),
+            pytest.raises(ValueError, match="max_used_mib"),
+            driver.acquire_site_lock(cfg, max_vram_used_mib=bad_kw),
+        ):
+            pass

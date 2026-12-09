@@ -76,16 +76,13 @@ def run_experts(
     ood_per_dom: int = mckp_adapters.OOD_PER_DOMAIN,
     run_cuda_gate0: bool = True,
     stop_after: str | None = None,
+    save_pool: bool = False,
 ) -> dict[str, Any]:
-    """Run expert quantization fully in process (in-process).
+    """Run expert quantization fully in process.
 
-    Pass 1 quantizes on `cfg.experts.pair_grid` with in-run orig allocation at `cfg.experts` units
-    (driving sequential propagation when `sequential_quant_path=True`) and writes `mckp_costs_L*.npz`.
-    When `stop_after="pass1"`, pass-1 `codes_L*`, `mckp_costs_L*`, and marks are written and left in
-    place without running pass 2. Otherwise pass 2 honors `cfg.allocation` (including distinct
-    `allocation.pair_grid`, QE-01 envelope, and QE-02b cross-layer DP) and packs codes from pass-1
-    quantization. Returns the run summary dict augmented with live accelerated backend invocation
-    counts under `"backends"`.
+    Pass 1 quantizes on `cfg.experts.pair_grid` and writes `mckp_costs_L*.npz` (and `pool/pool_L*.npz`
+    when `save_pool=True`). When `stop_after="pass1"`, pass 2 is skipped; otherwise pass 2 applies
+    `cfg.allocation` and packs codes. Returns the run summary augmented with `"backends"`.
     """
     if cfg.allocation.mode != "inline":
         raise ValueError(
@@ -93,6 +90,8 @@ def run_experts(
         )
     if stop_after not in (None, "pass1"):
         raise ValueError(f"unknown stop_after={stop_after!r}; expected None or 'pass1'")
+    if not isinstance(save_pool, bool):
+        raise ValueError(f"save_pool must be a bool, got {save_pool!r}")
     ood_per_dom = mckp._require_strict_int(ood_per_dom, "ood_per_dom", min_val=1)
 
     eff_arm = validate_safe_component(arm_name if arm_name is not None else cfg.name, "name")
@@ -114,8 +113,11 @@ def run_experts(
         forbidden_roots=forbidden,
         field_name="arm_dir",
     )
-    # Fail closed before opening/creating any subdir if codes/, marks/, or mckp_costs/ is a symlink or escapes roots.
-    for sub_nm in ("codes", "marks", "mckp_costs"):
+    # Fail closed before opening/creating any subdir if codes/, marks/, mckp_costs/, or pool/ escapes roots.
+    sub_names = (
+        ("codes", "marks", "mckp_costs", "pool") if save_pool else ("codes", "marks", "mckp_costs")
+    )
+    for sub_nm in sub_names:
         check_write_path_strict(
             arm_dir / sub_nm,
             candidate_root=cand_root,
@@ -123,6 +125,7 @@ def run_experts(
             forbidden_roots=forbidden,
             field_name=f"arm_dir/{sub_nm}",
         )
+    pool_dir: Path | None = (arm_dir / "pool") if save_pool else None
 
     with contextlib.ExitStack() as _run_stack:
         if acquire_lock:
@@ -418,6 +421,8 @@ def run_experts(
 
                 if stage_dir is not None:
                     stage_dir.mkdir(parents=True, exist_ok=True)
+                if pool_dir is not None:
+                    pool_dir.mkdir(parents=True, exist_ok=True)
 
                 for l_idx in range(n_layers):
                     quant_this = l_idx in sel_set
@@ -493,6 +498,7 @@ def run_experts(
                         bf16_content_sig=bf16_content_sig,
                         ood_per_dom=int(ood_per_dom),
                         max_groups=int(e_cfg.max_groups),
+                        pool_dir=pool_dir,
                     )
 
                     if (not quant_this) and use_seq_q and resumed_rec is None:
@@ -671,6 +677,7 @@ def run_experts(
                             dev=dev,
                             staged_meta=staged_meta,
                             layer_summaries=layer_summaries,
+                            pool_dir=pool_dir,
                         )
                         mm_bf_t = None
                         mm_q_t = None
@@ -785,4 +792,5 @@ def run_experts(
             cand_root=cand_root,
             allowed_w=allowed_w,
             forbidden=forbidden,
+            pool_dir=pool_dir,
         )
