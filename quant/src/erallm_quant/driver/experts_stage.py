@@ -26,6 +26,8 @@ from erallm_quant.config import (
 
 from .env_lock import _atomic_savez, _atomic_write_json, _sha256_file
 
+POOL_FORMAT = "wave3_env_pool_v1"
+
 
 def _normalize_layers_arg(layers: Sequence[int] | str | None, n_layers: int) -> list[int] | None:
     n_l = mckp._require_strict_int(n_layers, "n_layers", min_val=1)
@@ -459,6 +461,7 @@ def _try_resume_expert_layer(
     bf16_content_sig: str,
     ood_per_dom: int,
     max_groups: int,
+    pool_dir: Path | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Validate digest-bound resume mark + binding + codes/costs hashes for one expert layer."""
     resumed_rec: dict[str, Any] | None = None
@@ -499,8 +502,23 @@ def _try_resume_expert_layer(
                     or actual_codes_sha == cand_rec["codes_sha256"]
                 ) and actual_codes_sha == bind_rec.get("codes_sha256")
                 if codes_ok and actual_costs_sha == bind_rec["costs_sha256"]:
-                    resumed_rec = cand_rec
-                    resumed_costs_sha = actual_costs_sha
+                    pool_ok = True
+                    if pool_dir is not None:
+                        p_json = pool_dir / f"pool_L{l_idx:02d}.json"
+                        p_npz = pool_dir / f"pool_L{l_idx:02d}.npz"
+                        if not (p_json.is_file() and p_npz.is_file()):
+                            pool_ok = False
+                        else:
+                            prec = json.loads(p_json.read_text(encoding="utf-8"))
+                            pool_ok = (
+                                prec.get("format") == POOL_FORMAT
+                                and prec.get("pool_file") == p_npz.name
+                                and prec.get("costs_sha256") == actual_costs_sha
+                                and prec.get("pool_sha256") == _sha256_file(p_npz)
+                            )
+                    if pool_ok:
+                        resumed_rec = cand_rec
+                        resumed_costs_sha = actual_costs_sha
         except Exception:
             resumed_rec = None
             resumed_costs_sha = None
@@ -646,6 +664,7 @@ def _write_experts_summary(
     cand_root: str,
     allowed_w: Iterable[str | Path],
     forbidden: Iterable[str | Path],
+    pool_dir: Path | None = None,
 ) -> dict[str, Any]:
     seq_stage_b_sig = (
         hashlib.sha256(":".join(sb_l_shas).encode()).hexdigest()[:20]
@@ -673,7 +692,7 @@ def _write_experts_summary(
         "comp_alpha_max": float(e_cfg.comp_alpha_max),
         "impl": impl,
         "selected_layers": sel_layers,
-        "pool_dir": None,
+        "pool_dir": str(pool_dir) if pool_dir is not None else None,
         "total_units": int(sum(units_by_layer)),
         "layers": layer_summaries,
         "elapsed_s": round(time.perf_counter() - t0, 2),

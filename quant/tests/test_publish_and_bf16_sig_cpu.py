@@ -385,3 +385,67 @@ def test_publish_fallback_preserves_backup_when_rollback_fails(
     assert backup_p.is_dir(), f"backup_dir was deleted on rollback failure: {backup_p}"
     assert (backup_p / "marker.txt").read_text(encoding="utf-8") == "OLD_CHECKPOINT_V1"
     assert (stage_p / "marker.txt").read_text(encoding="utf-8") == "NEW_CHECKPOINT_V2"
+
+
+def test_save_wave3_pool_layer_roundtrip_and_save_pool_guard(tmp_path: Path) -> None:
+    """Saved wave3_env_pool_v1 pool files pass repack preflight and load exact words/scales/checksums."""
+    from erallm_quant.driver import experts_layer, repack
+
+    cand = tmp_path / "cand_root"
+    pool_dir = cand / "arm" / "pool"
+    pool_dir.mkdir(parents=True, exist_ok=True)
+    n_exp = 4
+    rates_gu = (3, 4)
+    rates_dn = (2, 3)
+    words_l: dict[tuple[str, int], np.ndarray] = {}
+    suh_store: dict[tuple[str, int], np.ndarray] = {}
+    svh_store: dict[tuple[str, int], np.ndarray] = {}
+    for k in rates_gu:
+        for nm in ("g", "u"):
+            words_l[(nm, k)] = np.full(
+                (n_exp, 2, 2, k), k + (1 if nm == "g" else 2), dtype=np.uint16
+            )
+            suh_store[(nm, k)] = np.ones((n_exp, 4), dtype=np.uint16) * k
+            svh_store[(nm, k)] = np.ones((n_exp, 4), dtype=np.uint16) * (k + 1)
+    for k in rates_dn:
+        words_l[("d", k)] = np.full((n_exp, 2, 2, k), k + 10, dtype=np.uint16)
+        suh_store[("d", k)] = np.ones((n_exp, 4), dtype=np.uint16) * (k + 2)
+        svh_store[("d", k)] = np.ones((n_exp, 4), dtype=np.uint16) * (k + 3)
+    ck_gu = {k: np.arange(n_exp * 2, dtype=np.int64).reshape(n_exp, 2) + k for k in rates_gu}
+    ck_dn = {k: np.arange(n_exp * 2, dtype=np.int64).reshape(n_exp, 2) + k * 10 for k in rates_dn}
+
+    rec = experts_layer._save_wave3_pool_layer(
+        pool_dir,
+        0,
+        n_exp=n_exp,
+        rates_gu=rates_gu,
+        rates_dn=rates_dn,
+        words_l=words_l,
+        suh_store=suh_store,
+        svh_store=svh_store,
+        ck_gu_by_k=ck_gu,
+        ck_dn_by_k=ck_dn,
+        costs_sha="deadbeef" * 8,
+        resume_fingerprint="fp_synth_l00",
+        candidate_root=cand,
+        allowed_write_roots=(cand,),
+    )
+    choices = [(3, 2), (4, 3), (3, 3), (4, 2)]
+    assert repack.pool_missing_for_choices(rec, 0, choices) == []
+    assert repack.pool_npz_preflight(pool_dir, 0, rec, choices, allowed_read_roots=(cand,)) == []
+    w_out, su_out, sv_out, ck_g_out, ck_d_out = repack.load_pool_layer_for_choices(
+        pool_dir, 0, choices, allowed_read_roots=(cand,)
+    )
+    for e, (kg, kd) in enumerate(choices):
+        assert np.array_equal(ck_g_out[e], ck_gu[kg][e])
+        assert np.array_equal(ck_d_out[e], ck_dn[kd][e])
+        assert np.array_equal(w_out[("g", kg)][e], words_l[("g", kg)][e])
+        assert np.array_equal(w_out[("u", kg)][e], words_l[("u", kg)][e])
+        assert np.array_equal(w_out[("d", kd)][e], words_l[("d", kd)][e])
+        assert np.array_equal(su_out[("g", kg)][e], suh_store[("g", kg)][e])
+        assert np.array_equal(sv_out[("d", kd)][e], svh_store[("d", kd)][e])
+
+    # Non-bool save_pool fails closed immediately before torch import.
+    fake_cfg = types.SimpleNamespace(allocation=types.SimpleNamespace(mode="inline"))
+    with pytest.raises(ValueError, match="save_pool"):
+        driver.run_experts(fake_cfg, out_dir=cand / "bad", save_pool="yes")  # type: ignore[arg-type]

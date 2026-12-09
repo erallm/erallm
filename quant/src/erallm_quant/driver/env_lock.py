@@ -35,6 +35,7 @@ from erallm_quant.config.guards import MACOS_ROOT_SYSTEM_LINK_NAMES
 
 EXIT_LOCK_BUSY = 75
 VRAM_ADMISSION_MAX_USED_MIB = 1500.0
+VRAM_ADMISSION_ENV = "ERALLM_VRAM_ADMISSION_MAX_USED_MIB"
 _STATE_MMAP_THRESHOLD_BYTES = 256 * 1024 * 1024
 
 
@@ -252,20 +253,50 @@ def query_gpu_vram_used_mib(device: str = "cuda") -> float:
                     shut_fn()
 
 
+def _resolve_vram_admission_cap(max_used_mib: float | None) -> float:
+    """Resolve VRAM admission cap (MiB): explicit argument > `ERALLM_VRAM_ADMISSION_MAX_USED_MIB` > default."""
+    if max_used_mib is not None:
+        if isinstance(max_used_mib, bool):
+            raise ValueError(
+                f"max_used_mib must be a non-negative finite float, got {max_used_mib!r}"
+            )
+        cap = float(max_used_mib)
+        if not math.isfinite(cap) or cap < 0.0:
+            raise ValueError(
+                f"max_used_mib must be a non-negative finite float, got {max_used_mib!r}"
+            )
+        return cap
+    raw = os.environ.get(VRAM_ADMISSION_ENV)
+    if raw is None or not raw.strip():
+        return VRAM_ADMISSION_MAX_USED_MIB
+    try:
+        cap = float(raw.strip())
+    except ValueError as exc:
+        raise VramQueryError(
+            f"{VRAM_ADMISSION_ENV} must be a non-negative finite number (MiB), got {raw!r}"
+        ) from exc
+    if not math.isfinite(cap) or cap < 0.0:
+        raise VramQueryError(
+            f"{VRAM_ADMISSION_ENV} must be a non-negative finite number (MiB), got {raw!r}"
+        )
+    return cap
+
+
 def check_vram_admission(
     device: str,
     *,
-    max_used_mib: float = VRAM_ADMISSION_MAX_USED_MIB,
+    max_used_mib: float | None = None,
 ) -> float | None:
-    """Enforce GPU VRAM admission (`used <= max_used_mib`) for CUDA devices without CUDA init."""
+    """Enforce GPU VRAM admission (`used <= cap`) for CUDA devices without CUDA init."""
     if not str(device).strip().startswith("cuda"):
         return None
+    cap = _resolve_vram_admission_cap(max_used_mib)
     used_mib = float(query_gpu_vram_used_mib(device))
     if not math.isfinite(used_mib) or used_mib < 0.0:
         raise VramQueryError(f"NVML returned invalid used VRAM {used_mib!r} MiB for {device!r}")
-    if used_mib > float(max_used_mib):
+    if used_mib > cap:
         raise VramBusyError(
-            f"GPU VRAM busy on {device}: {used_mib:.1f} MiB used > {float(max_used_mib):.0f} MiB admission cap"
+            f"GPU VRAM busy on {device}: {used_mib:.1f} MiB used > {cap:.0f} MiB admission cap"
         )
     return used_mib
 
@@ -475,7 +506,9 @@ def _open_lock_fd_nofollow(lock_p: Path) -> int:
 
 
 @contextlib.contextmanager
-def acquire_site_lock(cfg: RecipeConfig) -> Iterator[Path]:
+def acquire_site_lock(
+    cfg: RecipeConfig, *, max_vram_used_mib: float | None = None
+) -> Iterator[Path]:
     """Acquire non-blocking exclusive `fcntl.flock` on `cfg.launch.lock_path`, then verify NVML VRAM admission."""
     raw_lock = Path(cfg.launch.lock_path).expanduser()
     lock_p = check_lock_write_path(
@@ -494,7 +527,11 @@ def acquire_site_lock(cfg: RecipeConfig) -> Iterator[Path]:
                 raise LockBusyError(f"GPU lock busy: {lock_p}") from exc
             raise
         try:
-            vram_used_mib = check_vram_admission(cfg.device)
+            vram_used_mib = (
+                check_vram_admission(cfg.device)
+                if max_vram_used_mib is None
+                else check_vram_admission(cfg.device, max_used_mib=max_vram_used_mib)
+            )
             vram_note = f" vram_used_mib={vram_used_mib:.1f}" if vram_used_mib is not None else ""
             os.ftruncate(fd, 0)
             os.write(

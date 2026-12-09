@@ -14,7 +14,89 @@ from erallm_quant import capture, experts, mckp, mckp_adapters, seq, yaqa
 from erallm_quant.config import check_write_path_strict
 
 from .env_lock import _atomic_savez, _atomic_write_json, _sha256_file
-from .experts_stage import _pack_verify_save_wave3_layer, _save_cross_layer_stage
+from .experts_stage import POOL_FORMAT, _pack_verify_save_wave3_layer, _save_cross_layer_stage
+
+
+def _save_wave3_pool_layer(
+    pool_dir: Path,
+    l_idx: int,
+    *,
+    n_exp: int,
+    rates_gu: tuple[int, ...],
+    rates_dn: tuple[int, ...],
+    words_l: dict[tuple[str, int], np.ndarray],
+    suh_store: dict[tuple[str, int], np.ndarray],
+    svh_store: dict[tuple[str, int], np.ndarray],
+    ck_gu_by_k: dict[int, np.ndarray],
+    ck_dn_by_k: dict[int, np.ndarray],
+    costs_sha: str,
+    resume_fingerprint: str,
+    candidate_root: str | Path | None = None,
+    allowed_write_roots: Iterable[str | Path] = (),
+    forbidden_roots: Iterable[str | Path] = (),
+) -> dict[str, Any]:
+    """Persist a full per-layer quantized expert pool (`wave3_env_pool_v1`) compatible with `run_repack`."""
+    npz_name = f"pool_L{l_idx:02d}.npz"
+    npz_path = check_write_path_strict(
+        pool_dir / npz_name,
+        candidate_root=candidate_root,
+        allowed_write_roots=allowed_write_roots,
+        forbidden_roots=forbidden_roots,
+        field_name=npz_name,
+    )
+    json_path = check_write_path_strict(
+        pool_dir / f"pool_L{l_idx:02d}.json",
+        candidate_root=candidate_root,
+        allowed_write_roots=allowed_write_roots,
+        forbidden_roots=forbidden_roots,
+        field_name=f"pool_L{l_idx:02d}.json",
+    )
+    exs = np.arange(n_exp, dtype=np.int64)
+    ex_list = exs.tolist()
+    arrs: dict[str, Any] = {"format": np.asarray(POOL_FORMAT)}
+    components: dict[str, list[int]] = {}
+    for k in rates_gu:
+        cname = f"gu{int(k)}"
+        components[cname] = ex_list
+        arrs[f"{cname}__experts"] = exs
+        arrs[f"{cname}__ck"] = np.asarray(ck_gu_by_k[int(k)], dtype=np.int64)
+        for nm in ("g", "u"):
+            arrs[f"{nm}{int(k)}__words"] = words_l[(nm, int(k))]
+            arrs[f"{nm}{int(k)}__suh"] = suh_store[(nm, int(k))]
+            arrs[f"{nm}{int(k)}__svh"] = svh_store[(nm, int(k))]
+    for k in rates_dn:
+        cname = f"d{int(k)}"
+        components[cname] = ex_list
+        arrs[f"{cname}__experts"] = exs
+        arrs[f"{cname}__ck"] = np.asarray(ck_dn_by_k[int(k)], dtype=np.int64)
+        arrs[f"d{int(k)}__words"] = words_l[("d", int(k))]
+        arrs[f"d{int(k)}__suh"] = suh_store[("d", int(k))]
+        arrs[f"d{int(k)}__svh"] = svh_store[("d", int(k))]
+    _atomic_savez(
+        npz_path,
+        candidate_root=candidate_root,
+        allowed_write_roots=allowed_write_roots,
+        forbidden_roots=forbidden_roots,
+        **arrs,
+    )
+    rec: dict[str, Any] = {
+        "format": POOL_FORMAT,
+        "layer": int(l_idx),
+        "pool_file": npz_name,
+        "pool_sha256": _sha256_file(npz_path),
+        "costs_sha256": str(costs_sha),
+        "resume_fingerprint": str(resume_fingerprint),
+        "n_experts": int(n_exp),
+        "components": components,
+    }
+    _atomic_write_json(
+        json_path,
+        rec,
+        candidate_root=candidate_root,
+        allowed_write_roots=allowed_write_roots,
+        forbidden_roots=forbidden_roots,
+    )
+    return rec
 
 
 def _quantize_and_record_expert_layer(
@@ -67,6 +149,7 @@ def _quantize_and_record_expert_layer(
     dev: Any,
     staged_meta: dict[int, dict[str, Any]],
     layer_summaries: dict[str, Any],
+    pool_dir: Path | None = None,
 ) -> tuple[Any, Any, str | None]:
     """Quantize one layer's experts, write `mckp_costs_L*.npz`, and stage or pack+verify codes."""
     fisher_l = None
@@ -143,10 +226,32 @@ def _quantize_and_record_expert_layer(
     p1_w_gu_dev: Any = None
     p1_w_dn_dev: Any = None
     p1_sig: str | None = None
-    if run_pass2_cross_layer:
-        assert stage_dir is not None
+    ck_gu_by_k: dict[int, np.ndarray] | None = None
+    ck_dn_by_k: dict[int, np.ndarray] | None = None
+    if run_pass2_cross_layer or pool_dir is not None:
         ck_gu_by_k = {k: experts.expert_checksums(qres["gu_mm"][k], device=dev) for k in rates_gu}
         ck_dn_by_k = {k: experts.expert_checksums(qres["dn_mm"][k], device=dev) for k in rates_dn}
+    if pool_dir is not None:
+        assert ck_gu_by_k is not None and ck_dn_by_k is not None
+        _save_wave3_pool_layer(
+            pool_dir,
+            l_idx,
+            n_exp=n_exp,
+            rates_gu=rates_gu,
+            rates_dn=rates_dn,
+            words_l=qres["words_l"],
+            suh_store=qres["suh_store"],
+            svh_store=qres["svh_store"],
+            ck_gu_by_k=ck_gu_by_k,
+            ck_dn_by_k=ck_dn_by_k,
+            costs_sha=costs_sha,
+            resume_fingerprint=layer_resume_fp,
+            candidate_root=cand_root,
+            allowed_write_roots=allowed_w,
+            forbidden_roots=forbidden,
+        )
+    if run_pass2_cross_layer:
+        assert stage_dir is not None and ck_gu_by_k is not None and ck_dn_by_k is not None
         _save_cross_layer_stage(
             stage_dir / f"stage_L{l_idx:02d}.npz",
             words_l=qres["words_l"],
