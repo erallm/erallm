@@ -1,0 +1,150 @@
+# Build, verify, and run EraLLM in 5 minutes
+
+Build the native `erallm` Rust binary from source, verify a native `erallm-checkpoint` v1 directory, run local token generation, and query the OpenAI-compatible HTTP server with zero GPU and no account. The 5-minute budget reflects a measured macOS arm64 cold release build (`33.4s` build plus under `5s` for verification commands); first-time builds on slower hosts or cold toolchain downloads can take longer.
+
+## Before you start
+
+- Git: check with `git --version`
+- Native C compiler and linker (`cc --version`; install Xcode Command Line Tools on macOS or `build-essential` on Debian/Ubuntu Linux)
+- Rust `1.98.1` via [rustup](https://rustup.rs/) (pinned in `rust-toolchain.toml` and installed on first `cargo` run): check with `rustc --version`
+- `curl` (for Step 4): check with `curl --version`
+- Optional, for Step 5 only (running a published `Qwen4-35B-A3B` checkpoint):
+  - HuggingFace CLI (`uv tool install huggingface_hub` or `pip install huggingface_hub`): check with `hf version`
+  - Hardware: one NVIDIA RTX 4090 (24 GB VRAM, Linux with CUDA Toolkit `nvcc --version`), or Apple Silicon with 32 GB unified memory (`3.3bpw`, 23.1 GiB peak RSS on prior checkpoints of the same size class) or more than 32 GB (`4.2bpw`, 29.0 GiB peak RSS on prior checkpoints of the same size class; final-export Apple Silicon measurements are pending). Macs with 24 GB unified memory are too tight for either checkpoint.
+
+## 1. Clone the repository and build `erallm`
+
+On macOS (Apple Silicon Metal is enabled by default) or any CPU-only Linux host:
+
+```bash
+git clone https://github.com/erallm/erallm.git
+cd erallm
+cargo build --locked --release --bin erallm
+./target/release/erallm --version
+```
+
+On Linux with an NVIDIA CUDA GPU, replace the `cargo build` line with:
+
+```bash
+cargo build --locked --release -p erallm --features cuda
+```
+
+You should see (exact git SHA and compiled backends depend on your host):
+
+```text
+erallm 0.1.0
+git: <commit-sha>
+format: erallm-checkpoint v1
+codebook: trellis-w15 37f724318112c5fe1a586c3de2cc7f59fc3a9d7fc00ec0f703baecb7cb9b54cf
+backends: metal
+```
+
+Not what you got?
+- If `rustup` fails to auto-install the pinned toolchain, run `rustup toolchain install 1.98.1`.
+- If the Linux `--features cuda` build cannot locate `libcudart` or `libcublas`, export `CUDA_HOME=/path/to/cuda` (the CUDA Toolkit root containing `lib64/`) and rebuild. (`ERALLM_CUDA_LIB_DIR` is only for linking a prebuilt `liberallm_cuda.a` while skipping `csrc/build_static.sh`.)
+
+## 2. Validate the bundled v1 conformance checkpoint
+
+Run `erallm check` against the checked-in synthetic **Conformance Vector** (0 GPU):
+
+```bash
+./target/release/erallm check --checkpoint format/vectors/minimal_checkpoint --json
+```
+
+You should see:
+
+```json
+{"status":"ok","format":"erallm-checkpoint","format_version":1,"architecture":"synthetic_moe_v1","tensor_count":1,"trellis_w15_digest":"37f724318112c5fe1a586c3de2cc7f59fc3a9d7fc00ec0f703baecb7cb9b54cf","backends":["metal","mock"]}
+```
+
+On a Linux build without `--features cuda`, `"backends"` lists `["mock"]`; with `--features cuda`, it lists `["cuda","mock"]`.
+
+Not what you got?
+- Confirm your working directory is the repository root (`ls format/vectors/minimal_checkpoint/manifest.json`).
+
+## 3. Run single-shot generation on the mock backend
+
+Verify the full `erallm run` command, tokenizer, and sampler pipeline without downloading model weights:
+
+```bash
+./target/release/erallm run format/vectors/minimal_checkpoint --backend mock --prompt "Hello" --max-tokens 8
+```
+
+You should see:
+
+```text
+Hello fr
+
+erallm run: backend=mock prompt=67 completion=8 prefill=0.0000s (...) decode=0.0000s (..., 7 tok) finish=Length
+```
+
+Not what you got?
+- If you pass a HuggingFace repo ID such as `erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw` directly, `erallm` exits non-zero and prints the exact `hf download` command to fetch it locally first.
+
+## 4. Query the OpenAI-compatible HTTP server
+
+Start the server in one terminal:
+
+```bash
+./target/release/erallm serve format/vectors/minimal_checkpoint --backend mock --port 8080
+```
+
+You should see:
+
+```text
+erallm serve listening on http://127.0.0.1:8080 | backend=mock | model=minimal_checkpoint
+```
+
+In a second terminal, check `/health` and send a `/v1/chat/completions` request:
+
+```bash
+curl -sS http://127.0.0.1:8080/health
+curl -sS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"minimal_checkpoint","messages":[{"role":"user","content":"Hello"}],"max_completion_tokens":8,"temperature":0}'
+```
+
+You should see:
+
+```json
+{"status":"ok"}
+{"id":"chatcmpl-...","object":"chat.completion","created":...,"model":"minimal_checkpoint","choices":[{"index":0,"message":{"role":"assistant","content":"","reasoning_content":"Hello fr"},"finish_reason":"length"}],"usage":{"prompt_tokens":67,"completion_tokens":8,"total_tokens":75}}
+```
+
+Not what you got?
+- If port `8080` is in use, pass `--port 18080` to `erallm serve` and update the `curl` URL.
+
+## 5. Run a published `Qwen4-35B-A3B` checkpoint (optional, requires RTX 4090 or Apple Silicon)
+
+Download the `4.2bpw` checkpoint (`27.85 GiB` disk; fits RTX 4090 and Apple Silicon >32 GB). On a 32 GB Mac, substitute `3.3bpw` (`21.70 GiB` disk, `23.1 GiB` peak RSS).
+
+```bash
+hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw --local-dir Qwen4-35B-A3B-EraLLM-4.2bpw
+./target/release/erallm check --checkpoint Qwen4-35B-A3B-EraLLM-4.2bpw --json
+```
+
+Run on Apple Silicon Metal:
+
+```bash
+./target/release/erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --prompt "Explain trellis-coded quantization."
+```
+
+Run on Linux NVIDIA CUDA (requires the `--features cuda` build from Step 1):
+
+```bash
+./target/release/erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend cuda --prompt "Explain trellis-coded quantization."
+```
+
+Not what you got?
+- If `erallm` reports that backend `cuda` is unavailable, rebuild with `cargo build --locked --release -p erallm --features cuda`.
+- If a 32 GB Mac runs low on memory with `4.2bpw`, download and run `erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw` instead.
+
+## What just happened
+
+Steps 1 to 4 verified that your local `erallm` binary enforces the `erallm-checkpoint` v1 contract (`trellis-w15` codebook digest `37f72431`), executes the shared Rust generation loop, and serves OpenAI-compatible HTTP endpoints. Step 5 runs the same binary and checkpoint directory format against real hardware kernels.
+
+## Next steps
+
+- Read the checkpoint format contract: [format/FORMAT.md](../format/FORMAT.md)
+- Run the full 0-GPU contributor verification suite (`./scripts/check.sh full`): [CONTRIBUTING.md](../CONTRIBUTING.md)
+- Review hardware measurements and reproduction boundaries: [README.md](../README.md#measured-results)

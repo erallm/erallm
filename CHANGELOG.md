@@ -1,8 +1,21 @@
 # Changelog
 
+This project uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`). See [RELEASES.md](RELEASES.md) for what each number promises, checkpoint format `v1` compatibility guarantees, and which versions receive fixes.
+
 All notable changes to EraLLM public interfaces, defaults, and format contracts are documented in this file.
 
 ## [Unreleased]
+
+### Fixed
+- Resolve `cargo-deny` workspace path-dependency wildcard bans by adding explicit workspace crate versions (`0.1.0`) and updating yanked `serde` (`1.0.229` -> `1.0.230`).
+- Fix Python 3.11 (`numpy 2.4.6`) `pyright` return type in `erallm_quant.seq.ple_table.unpack_bytes_to_states`.
+- Include synthetic `LICENSE` fixture in `quant/tests/_synth_helpers.py` so native v1 CPU torch export verification passes.
+- Exclude `.pytest_tmp` in `scripts/hygiene_checks.py` privacy scan so repeated local test runs stay green.
+
+### Added
+- 5-minute cold-verified quickstart guide ([docs/quickstart.md](docs/quickstart.md)), release policy ([RELEASES.md](RELEASES.md)), community health files ([CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SUPPORT.md](SUPPORT.md), `.github/CODEOWNERS`, `.github/release.yml`), and OIDC Trusted Publishing workflow drafts under `docs/release_workflows/`.
+
+## [0.1.0] - 2026-12-09
 
 ### Added
 - Native `erallm-checkpoint` v1 format contract (`manifest.json`, Safetensors shards, `Q4PLES1` auxiliary PLE container) with cross-language Python and Rust `erallm-format` conformance checks.
@@ -10,3 +23,4 @@ All notable changes to EraLLM public interfaces, defaults, and format contracts 
 - `erallm-eval` protocol definitions and paired-bootstrap statistics skeleton.
 - `website/` static source for `erallm.dev`.
 - Phase 1 `runtime/` cutover (`erallm` CLI, `erallm-server` OpenAI-compatible HTTP API with SSE `stream_options.include_usage`, Apple Metal and NVIDIA CUDA backends, `--speculative <auto|off|mtp|pld|mtp+pld>`).
+- Published `Qwen4-35B-A3B` HuggingFace checkpoints (`erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw` and `erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw`).

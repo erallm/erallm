@@ -1,0 +1,17 @@
+# Default owners for EraLLM bounded contexts and release infrastructure.
+# Replace @Fanzzzd with @erallm/<team> once organization maintainer teams are added.
+
+*                   @Fanzzzd
+
+# Bounded contexts
+/format/            @Fanzzzd
+/quant/             @Fanzzzd
+/runtime/           @Fanzzzd
+/eval/              @Fanzzzd
+/website/           @Fanzzzd
+
+# CI, governance, and format generation
+/.github/           @Fanzzzd
+/scripts/           @Fanzzzd
+/docs/adr/          @Fanzzzd
+/deny.toml          @Fanzzzd
