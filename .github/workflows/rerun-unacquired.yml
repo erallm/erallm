@@ -71,8 +71,9 @@ jobs:
           workflow_id="$(field .workflow_id)"
           event="$(field .event)"
           head_branch="$(field .head_branch)"
+          head_repo="$(field .head_repository.full_name)"
           path="$(field .path)"
-          echo "run=${RUN_ID} workflow=${path} event=${event} status=${status} conclusion=${conclusion} attempt=${attempt}"
+          echo "run=${RUN_ID} workflow=${path} event=${event} repo=${head_repo:-<none>} status=${status} conclusion=${conclusion} attempt=${attempt}"
 
           case "$path" in
             .github/workflows/ci.yml | .github/workflows/release-binaries.yml) ;;
@@ -88,10 +89,13 @@ jobs:
           fi
 
           # A re-run joins the run's concurrency group and would cancel a newer run of the same ref.
+          # Scope by head_repository so fork PRs that share a branch name (e.g. `main`) do not collide.
           latest="$(gh api -X GET "${api}/workflows/${workflow_id}/runs" \
-            -f branch="$head_branch" -f event="$event" -F per_page=1 --jq '.workflow_runs[0].id // empty')"
+            -f branch="$head_branch" -f event="$event" -F per_page=20 \
+            | jq -r --arg repo "$head_repo" \
+              '[.workflow_runs[] | select(($repo == "") or (.head_repository.full_name == $repo))][0].id // empty')"
           if [ "$latest" != "$RUN_ID" ]; then
-            echo "skip: superseded by newer run ${latest:-<none>} for ${event}@${head_branch}"
+            echo "skip: superseded by newer run ${latest:-<none>} for ${event}@${head_repo}:${head_branch}"
             exit 0
           fi
 

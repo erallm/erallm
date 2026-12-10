@@ -151,7 +151,11 @@ def check_workflow(rep: Report, rel: str, doc: object) -> None:
         rep.fail(f"{rel}: explicit least-privilege `permissions` required")
     check_permissions(rep, rel, perms, allow_release)
     conc = doc.get("concurrency")
-    if not isinstance(conc, dict) or conc.get("cancel-in-progress") is not (not allow_release):
+    cip = conc.get("cancel-in-progress") if isinstance(conc, dict) else None
+    site_pr_only = (
+        rel.endswith("workflows/site.yml") and cip == "${{ github.event_name == 'pull_request' }}"
+    )
+    if not (cip is (not allow_release) or site_pr_only):
         rep.fail(f"{rel}: `concurrency` `cancel-in-progress` must be {not allow_release}")
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
@@ -192,21 +196,15 @@ def cmd_config(root: Path) -> int:
     for rel in REQUIRED_ROOT_FILES:
         if not (root / rel).is_file():
             rep.fail(f"required file missing: {rel}")
-    tomls = [
+    tomls = [root / p for p in REQUIRED_ROOT_FILES if p.endswith((".toml", ".lock"))]
+    tomls += [
         root / p
         for p in (
-            "Cargo.toml",
-            "Cargo.lock",
-            "rust-toolchain.toml",
-            "rustfmt.toml",
-            "clippy.toml",
-            "deny.toml",
-            "pyproject.toml",
-            "uv.lock",
             "format/rust/Cargo.toml",
             "format/python/pyproject.toml",
             "quant/pyproject.toml",
             "eval/pyproject.toml",
+            "python/erallm/pyproject.toml",
         )
     ]
     tomls += sorted((root / "runtime/crates").glob("*/Cargo.toml"))
@@ -505,7 +503,7 @@ def check_filesize(root: Path, budget_tsv: Path) -> Report:
     rep = Report("filesize")
     for row in read_tsv(budget_tsv):
         rep.fail(f"{budget_tsv.name}: allowlist entry `{' '.join(row)}` forbidden (0 exceptions)")
-    scan_roots = [root / d for d in ("format", "quant", "runtime", "eval", "scripts")]
+    scan_roots = [root / d for d in ("format", "quant", "runtime", "eval", "python", "scripts")]
     n_files = 0
     max_lines = 0
     max_rel = ""
@@ -683,7 +681,7 @@ def cmd_self_test(root: Path) -> int:
 
     # 2. Synthetic filesize violation (801 lines).
     fs_ws = base / "fs_801"
-    for d in ("format", "quant", "runtime", "eval", "scripts"):
+    for d in ("format", "quant", "runtime", "eval", "python", "scripts"):
         w(fs_ws / d / "ok.py", "x = 1\n" * 10)
     w(fs_ws / "quant/big.py", "x = 1\n" * (HARD_MAX_LINES + 1))
     w(fs_ws / "budget.tsv", "# 0 exceptions\n")

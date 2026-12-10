@@ -1,10 +1,10 @@
 # EraLLM Changesets
 
-EraLLM uses lightweight per-PR changeset files in `.changesets/` together with `scripts/release.py` to keep Rust workspace crates (`Cargo.toml`), all Python packages (`pyproject.toml`, `format/python/pyproject.toml`, `quant/pyproject.toml`, `eval/pyproject.toml`), `CITATION.cff`, and `CHANGELOG.md` in strict lockstep without merge conflicts.
+EraLLM uses lightweight per-PR changeset files in `.changesets/` together with `scripts/release.py` to keep Rust workspace crates (`Cargo.toml`), all Python packages (`pyproject.toml`, `format/python/pyproject.toml`, `quant/pyproject.toml`, `eval/pyproject.toml`, `python/erallm/pyproject.toml`), `CITATION.cff`, and `CHANGELOG.md` in strict lockstep without merge conflicts.
 
 ## When a changeset is required
 
-- **Required:** Pull requests that modify `format/**`, `quant/**`, `runtime/**`, `eval/**`, `Cargo.toml`, `Cargo.lock`, `pyproject.toml`, `uv.lock`, `rust-toolchain.toml`, or `deny.toml`.
+- **Required:** Pull requests that modify `format/**`, `quant/**`, `runtime/**`, `eval/**`, `python/**`, `Cargo.toml`, `Cargo.lock`, `pyproject.toml`, `uv.lock`, `rust-toolchain.toml`, or `deny.toml`.
 - **Automatically exempt:** Pull requests touching only `website/**`, `docs/**`, `.github/**`, `scripts/**`, root `*.md` files, or opened by `dependabot[bot]`.
 - **Manual exemption:** Maintainers may add the `skip-changelog` label to internal refactor or test-only code PRs that have no user-visible effect.
 

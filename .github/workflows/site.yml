@@ -26,7 +26,7 @@ permissions:
 
 concurrency:
   group: site-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   WRANGLER_VERSION: "4.171.1"
@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
-      name: ${{ github.event_name == 'pull_request' && 'site-preview' || 'site-production' }}
+      name: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && 'site-production' || 'site-preview' }}
       url: ${{ steps.deploy.outputs.url }}
     defaults:
       run:
@@ -76,7 +76,9 @@ jobs:
           if grep -rIlE '/Users/|/home/|file:/{2}' dist/client; then echo "::error::host path in build output"; exit 1; fi
       - name: Deploy to Cloudflare Pages
         id: deploy
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: >-
+          ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -89,7 +91,7 @@ jobs:
           if [ -n "$PR_NUMBER" ]; then branch="pr-$PR_NUMBER"; else branch=main; fi
           npx --yes "wrangler@$WRANGLER_VERSION" pages deploy dist/client \
             --project-name "$PAGES_PROJECT" --branch "$branch" --commit-dirty=true | tee deploy.log
-          url=$(grep -oE 'https://[a-z0-9.-]+\.pages\.dev' deploy.log | tail -1)
+          url=$(grep -oE 'https://[a-z0-9.-]+\.pages\.dev' deploy.log | tail -1 || true)
           if [ "$branch" = main ]; then url=https://erallm.dev; fi
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Deployed \`$branch\`: $url" >> "$GITHUB_STEP_SUMMARY"

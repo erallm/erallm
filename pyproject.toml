@@ -68,6 +68,7 @@ include = [
     "quant/tests",
     "eval/src",
     "eval/tests",
+    "python/erallm/src",
     "scripts",
 ]
 exclude = [
