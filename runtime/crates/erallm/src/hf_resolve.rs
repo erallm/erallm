@@ -27,12 +27,13 @@ pub struct HfRef<'a> {
 fn hf_segment_ok(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('.')
+        && !s.starts_with('-')
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 fn hf_rev_ok(rev: &str) -> bool {
-    if rev.is_empty() || rev.starts_with('/') || rev.ends_with('/') {
+    if rev.is_empty() || rev.starts_with('-') || rev.starts_with('/') || rev.ends_with('/') {
         return false;
     }
     if !rev
@@ -363,10 +364,13 @@ fn format_download_hint(hf: &HfRef<'_>) -> String {
 /// Download `hf` via `bin` (`hf` or `huggingface-cli`), inheriting stderr progress and capturing
 /// the returned snapshot path from stdout.
 pub fn download_via_hf_cli(bin: &Path, hf: &HfRef<'_>) -> Result<PathBuf> {
+    if hf.repo.starts_with('-') || hf.rev.is_some_and(|r| r.starts_with('-')) {
+        bail!("invalid Hugging Face reference '{}'", hf.repo);
+    }
     let mut cmd = Command::new(bin);
     cmd.arg("download").arg(hf.repo);
     if let Some(rev) = hf.rev {
-        cmd.arg("--revision").arg(rev);
+        cmd.arg(format!("--revision={rev}"));
     }
     let output = cmd
         .stdin(Stdio::null())

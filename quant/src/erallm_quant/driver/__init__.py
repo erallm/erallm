@@ -25,7 +25,6 @@ from .env_lock import (
 from .experts_run import run_experts
 from .experts_stage import (
     _build_allocation_specs,
-    _codes_match_mark_checksums,
     _load_cross_layer_stage,
     _normalize_layers_arg,
     _pack_verify_save_wave3_layer,
@@ -53,7 +52,6 @@ __all__ = [
     "_atomic_savez",
     "_atomic_write_json",
     "_build_allocation_specs",
-    "_codes_match_mark_checksums",
     "_compute_bf16_content_sig",
     "_compute_bf16_source_sig",
     "_file_stat_sig",

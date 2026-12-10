@@ -148,23 +148,6 @@ def ldlq2_16(
         return {"Q": Q, "states": states, "eproj": eproj}
 
 
-def quantize_ldlq(
-    wt_reg: Any,
-    lk: Any,
-    quant: Any,
-    *,
-    ln: Any | None = None,
-    dk: Any | None = None,
-    dn: Any | None = None,
-    order: str = "antidiag",
-) -> dict[str, Any]:
-    return (
-        ldlq2_16(wt_reg, lk, ln, quant, Dk=dk, Dn=dn, order=order)
-        if ln is not None
-        else ldlq16(wt_reg, lk, quant, D=dk)
-    )
-
-
 # =============================================================================
 # 6. Post-Viterbi Scale Polish (Reference FP64 + Batched Fast FP32/FP64)
 # =============================================================================

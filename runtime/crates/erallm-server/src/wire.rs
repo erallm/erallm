@@ -74,6 +74,7 @@ fn tokens_per_second(n: usize, secs: f64) -> f64 {
 
 /// Format llama.cpp-compatible top-level `timings` object with finite non-NaN metrics.
 pub(crate) fn timings_json(stats: UsageTimings) -> Value {
+    let decode_tokens = stats.completion_tokens.saturating_sub(1);
     json!({
         "cache_n": stats.cached_tokens,
         "prompt_n": stats.prompt_tokens,
@@ -81,7 +82,7 @@ pub(crate) fn timings_json(stats: UsageTimings) -> Value {
         "prompt_per_second": tokens_per_second(stats.prompt_tokens, stats.prefill_secs),
         "predicted_n": stats.completion_tokens,
         "predicted_ms": secs_to_ms(stats.decode_secs),
-        "predicted_per_second": tokens_per_second(stats.completion_tokens, stats.decode_secs)
+        "predicted_per_second": tokens_per_second(decode_tokens, stats.decode_secs)
     })
 }
 

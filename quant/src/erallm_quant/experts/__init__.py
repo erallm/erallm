@@ -12,8 +12,6 @@ from .comp_pack import (
     expert_checksums,
     pack_layer_codes_dict_q4,
     pack_stage_a_experts,
-    quantize_layer_experts,
-    run_quant_experts,
     run_quant_experts_inprocess,
 )
 from .wave3 import quantize_layer_experts_wave3
@@ -46,8 +44,6 @@ __all__ = [
     "expert_checksums",
     "pack_layer_codes_dict_q4",
     "pack_stage_a_experts",
-    "quantize_layer_experts",
     "quantize_layer_experts_wave3",
-    "run_quant_experts",
     "run_quant_experts_inprocess",
 ]

@@ -53,6 +53,51 @@ impl Drop for RawEngineHandle {
     }
 }
 
+/// Heap-allocated [`HostCallbackState`] owned via `NonNull` rather than `Box` so moving
+/// [`CudaHardwareAdapter`] into [`SpecSessionEngine`] never retags or invalidates the raw
+/// `host_ctx` pointer stored in C++ `ErallmCudaEngine`.
+struct OwnedHostState(NonNull<HostCallbackState>);
+
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<HostCallbackState>();
+};
+
+// SAFETY: `HostCallbackState: Send` (asserted above) and `OwnedHostState` owns the allocation
+// exclusively; C++ callbacks only read `&HostCallbackState` while `engine` is live, and
+// `CudaHardwareAdapter` drops `engine` strictly before `host_state`.
+unsafe impl Send for OwnedHostState {}
+
+impl OwnedHostState {
+    fn new(state: HostCallbackState) -> Self {
+        let ptr = Box::into_raw(Box::new(state));
+        Self(NonNull::new(ptr).expect("Box::into_raw returns non-null"))
+    }
+
+    fn as_ctx_ptr(&self) -> *mut c_void {
+        self.0.as_ptr().cast::<c_void>()
+    }
+}
+
+impl std::ops::Deref for OwnedHostState {
+    type Target = HostCallbackState;
+
+    fn deref(&self) -> &Self::Target {
+        // SAFETY: Allocation stays live and shared-readable until `Drop` (after `engine` drops).
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Drop for OwnedHostState {
+    fn drop(&mut self) {
+        // SAFETY: Pointer came from `Box::into_raw` in `Self::new` and is reclaimed once here,
+        // strictly after `RawEngineHandle::drop` destroys `ErallmCudaEngine`.
+        unsafe {
+            drop(Box::from_raw(self.0.as_ptr()));
+        }
+    }
+}
+
 struct CudaHardwareAdapter {
     served_name: String,
     config: ModelConfig,
@@ -72,7 +117,7 @@ struct CudaHardwareAdapter {
     // DROP-ORDER INVARIANT: `engine` MUST be declared before `host_state` so Rust drops
     // `RawEngineHandle` (`erallm_cuda_engine_destroy`) while `HostCallbackState` is still live.
     engine: RawEngineHandle,
-    host_state: Box<HostCallbackState>,
+    host_state: OwnedHostState,
 }
 
 impl CudaHardwareAdapter {
@@ -594,7 +639,7 @@ impl CudaStepDevice {
         )?;
         let rope = bundle.build_rope_table(spec.max_seq as usize)?;
 
-        let host_state = Box::new(HostCallbackState::new(
+        let host_state = OwnedHostState::new(HostCallbackState::new(
             embed,
             ple_engine,
             ple_hasher,
@@ -602,7 +647,7 @@ impl CudaStepDevice {
             config.hidden_size,
             config.ple_dim,
         )?);
-        let host_ctx = (&*host_state as *const HostCallbackState) as *mut c_void;
+        let host_ctx = host_state.as_ctx_ptr();
 
         let frt1_cache_path = spec.checkpoint_dir.join("stq_lmh_frt1_v2.bin");
         let view_bufs = OwnedBundleViewBuffers::build(&bundle, cuda_cfg, Some(&frt1_cache_path))?;

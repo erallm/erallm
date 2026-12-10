@@ -218,7 +218,9 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
                     )
 
     m_fit = re.search(r"export const fitGroups\b.*?=\s*\[(.*?)\n\];", text, re.DOTALL)
-    if m_fit:
+    if not m_fit:
+        errors.append(f"{WEBSITE_TS_REL}: could not locate `fitGroups` array")
+    else:
         fit_by_rate: dict[str, str] = {}
         for m in TS_OBJ_RE.finditer(m_fit.group(1)):
             rate = _ts_str(m.group(1), "rate")
@@ -240,8 +242,10 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
                         f"{WEBSITE_TS_REL}: fitGroups `{ckpt['variant']}`.{ts_k}={actual} != {exp}"
                     )
 
-    m_rtx = re.search(r"export const rtx4090Rows\s*=\s*\[(.*?)\n\];", text, re.DOTALL)
-    if m_rtx:
+    m_rtx = re.search(r"export const rtx4090Rows\b.*?=\s*\[(.*?)\n\];", text, re.DOTALL)
+    if not m_rtx:
+        errors.append(f"{WEBSITE_TS_REL}: could not locate `rtx4090Rows` array")
+    else:
         rtx_by_name: dict[str, str] = {}
         for m in TS_OBJ_RE.finditer(m_rtx.group(1)):
             name = _ts_str(m.group(1), "name")
@@ -268,8 +272,10 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
                         f"{WEBSITE_TS_REL}: rtx4090Rows `{name}`.{ts_k}={actual} != {exp}"
                     )
 
-    m_m4 = re.search(r"export const m4MaxRatios\s*=\s*\[(.*?)\n\];", text, re.DOTALL)
-    if m_m4:
+    m_m4 = re.search(r"export const m4MaxRatios\b.*?=\s*\[(.*?)\n\];", text, re.DOTALL)
+    if not m_m4:
+        errors.append(f"{WEBSITE_TS_REL}: could not locate `m4MaxRatios` array")
+    else:
         got_x = [_ts_float(m.group(1), "x") for m in TS_OBJ_RE.finditer(m_m4.group(1))]
         want_x = [float(r["x"]) for r in metrics["m4_max_prior_ratios"]]
         if len(got_x) != len(want_x) or any(
@@ -661,6 +667,9 @@ def cmd_self_test(_: argparse.Namespace) -> int:
             (f"{HF_CARDS_DIR}/Qwen4-35B-A3B-EraLLM-4.2bpw.md", "0.056433", "0.059999"),
             (LLMS_TXT_REL, "214.0 tok/s", "299.0 tok/s"),
             (README_REL, "EvalScope 1.15.1", "EvalScope 1.15.1 (3,639 items)"),
+            (WEBSITE_TS_REL, "export const fitGroups", "export const fitGroupsRenamed"),
+            (WEBSITE_TS_REL, "export const rtx4090Rows", "export const rtx4090RowsRenamed"),
+            (WEBSITE_TS_REL, "export const m4MaxRatios", "export const m4MaxRatiosRenamed"),
         ]
         for rel, old, new in mutations:
             target = root / rel
@@ -671,7 +680,9 @@ def cmd_self_test(_: argparse.Namespace) -> int:
             target.write_text(orig, encoding="utf-8")
             assert errs, f"expected drift failure for {rel} ({old} -> {new})"
 
-    print("[metrics-self-test] ok: clean sync + 7 synthetic drift mutations verified")
+    print(
+        f"[metrics-self-test] ok: clean sync + {len(mutations)} synthetic drift mutations verified"
+    )
     return 0
 
 

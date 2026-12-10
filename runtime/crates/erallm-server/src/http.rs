@@ -19,6 +19,7 @@ pub const MAX_HEADER_COUNT: usize = 128;
 pub const MAX_TOTAL_HEADER_BYTES: usize = 65536;
 
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const INITIAL_BODY_CAP_BYTES: usize = 64 * 1024;
 const MAX_CHUNK_LINE_BYTES: usize = 1024;
 const CORS_ALLOW_HEADERS: &str = "Content-Type, Authorization, x-api-key";
 
@@ -213,7 +214,11 @@ fn read_headers<R: BufRead>(reader: &mut R) -> Result<ParsedHeaders, HttpParseEr
 
     loop {
         let line = match read_bounded_line(reader, MAX_HEADER_LINE_BYTES)? {
-            LineRead::Eof => break,
+            LineRead::Eof => {
+                return Err(HttpParseError::bad_request(
+                    "unexpected EOF before end of HTTP headers",
+                ));
+            }
             LineRead::TooLong => {
                 return Err(HttpParseError::headers_too_large(format!(
                     "HTTP header line exceeds {MAX_HEADER_LINE_BYTES} byte limit"
@@ -246,6 +251,11 @@ fn read_headers<R: BufRead>(reader: &mut R) -> Result<ParsedHeaders, HttpParseEr
         let kl = raw_k.to_ascii_lowercase();
         let vt = raw_v.trim();
         if kl == "content-length" {
+            if vt.is_empty() || !vt.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(HttpParseError::bad_request(format!(
+                    "invalid Content-Length {vt:?}"
+                )));
+            }
             let parsed = vt.parse::<usize>().map_err(|_| {
                 HttpParseError::bad_request(format!("invalid Content-Length {vt:?}"))
             })?;
@@ -257,7 +267,17 @@ fn read_headers<R: BufRead>(reader: &mut R) -> Result<ParsedHeaders, HttpParseEr
                 }
             }
             content_length = Some(parsed);
-        } else if kl == "transfer-encoding" && vt.to_ascii_lowercase().contains("chunked") {
+        } else if kl == "transfer-encoding" {
+            if !vt.eq_ignore_ascii_case("chunked") {
+                return Err(HttpParseError::bad_request(format!(
+                    "unsupported Transfer-Encoding {vt:?}"
+                )));
+            }
+            if chunked {
+                return Err(HttpParseError::bad_request(
+                    "duplicate Transfer-Encoding header",
+                ));
+            }
             chunked = true;
         } else if kl == "expect" && vt.to_ascii_lowercase().contains("100-continue") {
             expect_continue = true;
@@ -270,12 +290,45 @@ fn read_headers<R: BufRead>(reader: &mut R) -> Result<ParsedHeaders, HttpParseEr
         headers.push((kl, vt.to_string()));
     }
 
+    if chunked && content_length.is_some() {
+        return Err(HttpParseError::bad_request(
+            "request must not include both Transfer-Encoding and Content-Length",
+        ));
+    }
+
     Ok(ParsedHeaders {
         headers,
         content_length,
         chunked,
         expect_continue,
     })
+}
+
+pub(crate) fn read_exact_incremental<R: Read>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    mut remaining: usize,
+    context: &str,
+) -> Result<(), HttpParseError> {
+    out.reserve(remaining.min(INITIAL_BODY_CAP_BYTES));
+    let mut scratch = [0u8; 8192];
+    while remaining > 0 {
+        let to_read = remaining.min(scratch.len());
+        match reader.read(&mut scratch[..to_read]) {
+            Ok(0) => {
+                return Err(HttpParseError::bad_request(format!(
+                    "{context}: unexpected EOF"
+                )));
+            }
+            Ok(n) => {
+                out.extend_from_slice(&scratch[..n]);
+                remaining -= n;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(map_read_io_err(context, e)),
+        }
+    }
+    Ok(())
 }
 
 fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, HttpParseError> {
@@ -298,7 +351,11 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, HttpParseErr
         if sz == 0 {
             for trailer_idx in 0..=MAX_HEADER_COUNT {
                 match read_bounded_line(reader, MAX_HEADER_LINE_BYTES)? {
-                    LineRead::Eof => break,
+                    LineRead::Eof => {
+                        return Err(HttpParseError::bad_request(
+                            "unexpected EOF in chunked trailers",
+                        ));
+                    }
                     LineRead::TooLong => {
                         return Err(HttpParseError::headers_too_large(
                             "chunked trailer line too large",
@@ -320,15 +377,16 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, HttpParseErr
                 "chunked request body exceeds 64 MiB limit",
             ));
         }
-        let start = body.len();
-        body.resize(start + sz, 0);
-        reader
-            .read_exact(&mut body[start..])
-            .map_err(|e| map_read_io_err("read chunk body", e))?;
+        read_exact_incremental(reader, &mut body, sz, "read chunk body")?;
         let mut crlf = [0u8; 2];
         reader
             .read_exact(&mut crlf)
             .map_err(|e| map_read_io_err("read chunk delimiter", e))?;
+        if crlf != *b"\r\n" {
+            return Err(HttpParseError::bad_request(
+                "malformed chunk delimiter (expected CRLF)",
+            ));
+        }
     }
     Ok(body)
 }
@@ -411,11 +469,8 @@ pub(crate) fn read_http_body_checked(
         read_chunked_body(&mut pending.reader)
     } else if let Some(len) = pending.content_length {
         if len > 0 {
-            let mut buf = vec![0u8; len];
-            pending
-                .reader
-                .read_exact(&mut buf)
-                .map_err(|e| map_read_io_err("read body", e))?;
+            let mut buf = Vec::new();
+            read_exact_incremental(&mut pending.reader, &mut buf, len, "read body")?;
             Ok(buf)
         } else {
             Ok(Vec::new())

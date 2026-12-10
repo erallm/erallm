@@ -310,6 +310,18 @@ pub fn emb_bits() -> usize {
     }
 }
 const EMB: &str = "language_model.model.embed_tokens.";
+fn checked_embed_bits(w_shape: &[usize], s_shape: &[usize]) -> Result<usize, String> {
+    if w_shape.len() < 2 || s_shape.len() < 2 || s_shape[1] == 0 {
+        return Err("malformed embed_tokens shape".to_string());
+    }
+    match infer_affine_gs_bits(w_shape[1], s_shape[1], Some(64)) {
+        Some((64, b @ (4 | 8))) => Ok(b),
+        _ => Err(format!(
+            "unsupported embed_tokens shape weight={w_shape:?} scales={s_shape:?} (only 4 | 8-bit g64 supported)"
+        )),
+    }
+}
+
 /// Fail-closed resolver: a tensor name present in more than one shard is a hard error (never a
 /// silent pick). Records the `embed_tokens` bit width for kernel codegen; `Q38_EMB_Q8` (0 = 4-bit,
 /// 1 = 8-bit) must agree with the single declared embedding when set.
@@ -339,16 +351,7 @@ fn try_resolve(
         t.get(&format!("{EMB}weight")),
         t.get(&format!("{EMB}scales")),
     ) {
-        if w.shape.len() < 2 || s.shape.len() < 2 || s.shape[1] == 0 {
-            return Err(format!("{}: malformed embed_tokens shape", fname(w)));
-        }
-        let b = w.shape[1] * 32 / (s.shape[1] * 64);
-        if b != 4 && b != 8 {
-            return Err(format!(
-                "{}: {b}-bit embed_tokens (only 4 | 8 supported)",
-                fname(w)
-            ));
-        }
+        let b = checked_embed_bits(&w.shape, &s.shape).map_err(|e| format!("{}: {e}", fname(w)))?;
         let want = match std::env::var("Q38_EMB_Q8").as_deref() {
             Ok("0") => Some(4),
             Ok("1") => Some(8),
@@ -428,7 +431,9 @@ impl<'a> QMat<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::checked_tensor_range;
+    use super::{checked_embed_bits, checked_tensor_range, try_resolve, TInfo, EMB};
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn checked_tensor_range_rejects_wrapping_and_oob_offsets() {
@@ -439,5 +444,47 @@ mod tests {
         assert!(checked_tensor_range(1024, 16, 0, u64::MAX - 8).is_err());
         assert!(checked_tensor_range(1024, 16, 64, 32).is_err());
         assert!(checked_tensor_range(1024, 16, 0, 1001).is_err());
+    }
+
+    #[test]
+    fn checked_embed_bits_rejects_overflow_div_zero_and_non_exact_ratios() {
+        assert_eq!(checked_embed_bits(&[16, 32], &[16, 4]).unwrap(), 4);
+        assert_eq!(checked_embed_bits(&[16, 64], &[16, 4]).unwrap(), 8);
+        // Overflow in s.shape[1] * 64 (would wrap to 0 and panic on div-by-zero in release).
+        assert!(checked_embed_bits(&[1, 8], &[1, 1usize << 58]).is_err());
+        // Overflow in w.shape[1] * 32.
+        assert!(checked_embed_bits(&[1, usize::MAX], &[1, 1]).is_err());
+        // Non-exact ratio (9 * 32 / 64 = 4.5, must not truncate to 4).
+        assert!(checked_embed_bits(&[1, 9], &[1, 1]).is_err());
+        // Valid for gs=128 (32*32 / 128 = 8) but not gs=64.
+        assert!(checked_embed_bits(&[1, 32], &[1, 1]).is_err());
+        assert!(checked_embed_bits(&[1], &[1, 1]).is_err());
+        assert!(checked_embed_bits(&[1, 8], &[1, 0]).is_err());
+
+        // End-to-end try_resolve fails cleanly without panicking on wrapping scales shape.
+        let mut all = HashMap::new();
+        all.insert(
+            format!("{EMB}weight"),
+            vec![TInfo {
+                dtype: "U32".into(),
+                shape: vec![1, 8],
+                file: 0,
+                start: 0,
+                end: 32,
+            }],
+        );
+        all.insert(
+            format!("{EMB}scales"),
+            vec![TInfo {
+                dtype: "BF16".into(),
+                shape: vec![1, 1usize << 58],
+                file: 0,
+                start: 32,
+                end: 34,
+            }],
+        );
+        let err = try_resolve(Path::new("."), &[PathBuf::from("shard.safetensors")], all)
+            .expect_err("wrapping scales shape must return Err, not panic");
+        assert!(err.contains("embed_tokens"), "{err}");
     }
 }

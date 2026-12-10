@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import struct
 import zlib
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -22,6 +21,8 @@ from erallm_format import (
     RATE_N_HI,
     RATE_N_LO,
     WINDOW_BITS,
+    Q4Ples1Header,
+    parse_q4ples1_header,
 )
 from erallm_quant import capture, trellis
 from erallm_quant.config import check_read_path
@@ -174,55 +175,54 @@ def decode_q4ples1_rows(
     return capture.f32_to_bf16_u16(rec.astype(np.float32))
 
 
+def _validate_q4ples1_header64(raw_hdr: bytes) -> Q4Ples1Header:
+    """Validate the 64-byte Q4PLES1 header before reading variable-sized metadata."""
+    hdr = parse_q4ples1_header(raw_hdr)
+    if (
+        hdr.version != PLE_BIN_VERSION
+        or hdr.n_heads <= 0
+        or hdr.head_dim <= 0
+        or hdr.window_l != WINDOW_BITS
+        or hdr.scale_bits != 8
+    ):
+        raise ValueError(
+            f"unsupported header params: v={hdr.version} H={hdr.n_heads} "
+            f"D={hdr.head_dim} L={hdr.window_l} sb={hdr.scale_bits}"
+        )
+    if hdr.code_bits <= 0 or hdr.code_bits % 8 != 0 or hdr.code_bytes != hdr.code_bits // 8:
+        raise ValueError(
+            f"invalid code_bits/code_bytes: code_bits={hdr.code_bits} code_bytes={hdr.code_bytes}"
+        )
+    if hdr.digest_u32 != CODEBOOK_DIGEST_U32:
+        raise ValueError(
+            f"trellis-w15 digest mismatch: {hdr.digest_u32:08x} != {CODEBOOK_DIGEST_PREFIX}"
+        )
+    meta_bytes = hdr.n_heads * (8 + hdr.head_dim + 4 + 8)
+    expect_codes_off = PLE_BIN_HEADER_BYTES + meta_bytes
+    expect_scales_off = expect_codes_off + hdr.total_rows * hdr.code_bytes
+    if hdr.codes_offset != expect_codes_off or hdr.scales_offset != expect_scales_off:
+        raise ValueError(
+            f"offset mismatch: codes={hdr.codes_offset} (expect {expect_codes_off}) "
+            f"scales={hdr.scales_offset} (expect {expect_scales_off}) "
+            f"rows={hdr.total_rows} cb={hdr.code_bytes}"
+        )
+    return hdr
+
+
 def unpack_ple_bin_header(raw_prefix: bytes, torch_mod: Any | None = None) -> dict[str, Any]:
     """Parse and verify the header + shared metadata prefix of `ple_table.bin` (`Q4PLES1`)."""
-    if len(raw_prefix) < PLE_BIN_HEADER_BYTES:
-        raise ValueError(
-            f"truncated ple_table.bin header: {len(raw_prefix)} < {PLE_BIN_HEADER_BYTES}"
-        )
-    (
-        magic,
-        version,
-        n_heads,
-        head_dim,
-        L,
-        code_bits,
-        code_bytes,
-        scale_bits,
-        flags,
-        total_rows,
-        codes_offset,
-        scales_offset,
-        digest_u32,
-        _res1,
-        crc_expected,
-        _res2,
-    ) = struct.unpack(PLE_BIN_HEADER_FMT, raw_prefix[:PLE_BIN_HEADER_BYTES])
-    if magic != PLE_BIN_MAGIC:
-        raise AssertionError(f"bad magic {magic!r} != {PLE_BIN_MAGIC!r}")
-    if version != PLE_BIN_VERSION or L != WINDOW_BITS or scale_bits != 8:
-        raise AssertionError(
-            f"unsupported header params: v={version} H={n_heads} D={head_dim} L={L} sb={scale_bits}"
-        )
-    if digest_u32 != CODEBOOK_DIGEST_U32:
-        raise AssertionError(
-            f"trellis-w15 digest mismatch: {digest_u32:08x} != {CODEBOOK_DIGEST_PREFIX}"
-        )
-    meta_bytes = int(n_heads) * (8 + int(head_dim) + 4 + 8)
-    expect_codes_off = PLE_BIN_HEADER_BYTES + meta_bytes
-    if codes_offset != expect_codes_off or scales_offset != codes_offset + total_rows * code_bytes:
-        raise AssertionError(
-            f"offset mismatch: codes={codes_offset} (expect {expect_codes_off}) "
-            f"scales={scales_offset} rows={total_rows} cb={code_bytes}"
-        )
+    hdr = _validate_q4ples1_header64(raw_prefix)
+    n_heads = hdr.n_heads
+    head_dim = hdr.head_dim
+    codes_offset = hdr.codes_offset
     if len(raw_prefix) < codes_offset:
         raise ValueError(f"truncated ple_table.bin metadata: {len(raw_prefix)} < {codes_offset}")
 
     meta = raw_prefix[PLE_BIN_HEADER_BYTES:codes_offset]
     crc_got = zlib.crc32(meta) & 0xFFFFFFFF
-    if crc_got != crc_expected:
-        raise AssertionError(
-            f"metadata CRC32 mismatch: got={crc_got:08x} expected={crc_expected:08x}"
+    if crc_got != hdr.meta_crc32:
+        raise ValueError(
+            f"metadata CRC32 mismatch: got={crc_got:08x} expected={hdr.meta_crc32:08x}"
         )
 
     off = 0
@@ -247,25 +247,25 @@ def unpack_ple_bin_header(raw_prefix: bytes, torch_mod: Any | None = None) -> di
         axis=0,
     )
     return {
-        "version": int(version),
-        "n_heads": int(n_heads),
-        "head_dim": int(head_dim),
-        "L": int(L),
-        "code_bits": int(code_bits),
-        "code_bytes": int(code_bytes),
-        "scale_bits": int(scale_bits),
-        "flags": int(flags),
-        "total_rows": int(total_rows),
-        "codes_offset": int(codes_offset),
-        "scales_offset": int(scales_offset),
-        "trellis_digest": f"{digest_u32:08x}",
+        "version": hdr.version,
+        "n_heads": n_heads,
+        "head_dim": head_dim,
+        "L": hdr.window_l,
+        "code_bits": hdr.code_bits,
+        "code_bytes": hdr.code_bytes,
+        "scale_bits": hdr.scale_bits,
+        "flags": hdr.flags,
+        "total_rows": hdr.total_rows,
+        "codes_offset": codes_offset,
+        "scales_offset": hdr.scales_offset,
+        "trellis_digest": f"{hdr.digest_u32:08x}",
         "trellis_pairs": trellis_pairs,
         "mu_fp8_u8": mu_fp8_u8,
         "mu_scale_f32": mu_scale_f32,
         "mu_f64": mu_f64,
         "scale_lo_f32": scale_lo_f32,
         "scale_step_f32": scale_step_f32,
-        "expected_file_bytes": int(scales_offset + total_rows),
+        "expected_file_bytes": int(hdr.scales_offset + hdr.total_rows),
     }
 
 
@@ -284,18 +284,15 @@ class Q4Ples1Table:
     ) -> None:
         roots = tuple(allowed_read_roots)
         self.bin_path = check_read_path(bin_path, roots, "ple_table.bin")
+        fsize = int(self.bin_path.stat().st_size)
         with open(self.bin_path, "rb") as fh:
             hdr64 = fh.read(PLE_BIN_HEADER_BYTES)
-            if len(hdr64) < PLE_BIN_HEADER_BYTES:
-                raise ValueError(f"truncated ple_table.bin header in {self.bin_path}")
-            codes_off = int(struct.unpack(PLE_BIN_HEADER_FMT, hdr64)[10])
-            rest = fh.read(max(0, codes_off - PLE_BIN_HEADER_BYTES))
+            hdr_parsed = _validate_q4ples1_header64(hdr64)
+            expected_bytes = int(hdr_parsed.scales_offset + hdr_parsed.total_rows)
+            if fsize != expected_bytes:
+                raise ValueError(f"file size mismatch: {fsize} != {expected_bytes}")
+            rest = fh.read(hdr_parsed.codes_offset - PLE_BIN_HEADER_BYTES)
         self.hdr = unpack_ple_bin_header(hdr64 + rest, torch_mod=torch_mod)
-        fsize = int(self.bin_path.stat().st_size)
-        if fsize != self.hdr["expected_file_bytes"]:
-            raise AssertionError(
-                f"file size mismatch: {fsize} != {self.hdr['expected_file_bytes']}"
-            )
         self.total_rows = int(self.hdr["total_rows"])
         self.head_dim = int(self.hdr["head_dim"])
         self.code_bits = int(self.hdr["code_bits"])

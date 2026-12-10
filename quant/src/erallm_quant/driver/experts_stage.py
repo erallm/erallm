@@ -41,32 +41,6 @@ def _normalize_layers_arg(layers: Sequence[int] | str | None, n_layers: int) -> 
     return out
 
 
-def _codes_match_mark_checksums(
-    codes_p: Path,
-    rec: dict[str, Any],
-    dev: Any,
-    *,
-    n_exp: int,
-    g_dims: tuple[int, int],
-    d_dims: tuple[int, int],
-) -> bool:
-    ck = rec.get("checksums") or {}
-    if "gu" not in ck or "dn" not in ck:
-        return False
-    try:
-        with np.load(codes_p, allow_pickle=False) as cz:
-            gu_dec, dn_dec = experts.decode_wave1_codes_to_u16(
-                cz, dev, e_chunk=32, n_exp=n_exp, g_dims=g_dims, d_dims=d_dims
-            )
-        ok = np.array_equal(
-            experts.expert_checksums(gu_dec), np.asarray(ck["gu"], dtype=np.int64)
-        ) and np.array_equal(experts.expert_checksums(dn_dec), np.asarray(ck["dn"], dtype=np.int64))
-        del gu_dec, dn_dec
-        return bool(ok)
-    except Exception:
-        return False
-
-
 def _pack_verify_save_wave3_layer(
     out_dir: Path,
     arm: str,

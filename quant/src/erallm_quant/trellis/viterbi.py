@@ -500,23 +500,6 @@ def build_quants_w15_wave1(
     return quants
 
 
-def build_quantizers(
-    dev: Any,
-    *,
-    backend: str = "cuda",
-    rates: tuple[int, ...] = RATES_ALL,
-    cache_dir: str | Path | None = None,
-    allowed_cache_roots: Iterable[str | Path] = (),
-) -> dict[int, TileQuantizer]:
-    return build_quants_w15_wave1(
-        dev,
-        backend=backend,
-        rates=rates,
-        cache_dir=cache_dir,
-        allowed_cache_roots=allowed_cache_roots,
-    )
-
-
 def gate_tiles(n_tiles: int, q: TileQuantizer, seed: int) -> Any:
     """Deterministic Gate-0 test tile batch for FastViterbi verification."""
     torch = require_torch()

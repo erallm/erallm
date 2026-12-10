@@ -336,27 +336,6 @@ def decode_wave1_codes_to_u16(
 # =============================================================================
 # 4. High-Level Public Entry Points (in-process)
 # =============================================================================
-def quantize_layer_experts(
-    layer_idx: int,
-    wgu: Any,
-    wdn: Any,
-    mm_q: Any,
-    r_idx: list[np.ndarray],
-    r_w: list[np.ndarray],
-    rates_gu: tuple[int, ...],
-    rates_dn: tuple[int, ...],
-    quants_w15: dict[int, Any],
-    dev: Any,
-    **kwargs: Any,
-) -> dict[str, Any]:
-    """In-process per-layer expert quantizer (replaces former prod adapter)."""
-    from .wave3 import quantize_layer_experts_wave3
-
-    return quantize_layer_experts_wave3(
-        layer_idx, wgu, wdn, mm_q, r_idx, r_w, rates_gu, rates_dn, quants_w15, dev, **kwargs
-    )
-
-
 def run_quant_experts_inprocess(
     cfg: RecipeConfig,
     *,
@@ -371,28 +350,6 @@ def run_quant_experts_inprocess(
     from erallm_quant import driver
 
     return driver.run_experts(
-        cfg,
-        out_dir=out_dir,
-        layers=layers,
-        arm_name=arm_name,
-        force=force,
-        acquire_lock=acquire_lock,
-        **kwargs,
-    )
-
-
-def run_quant_experts(
-    cfg: RecipeConfig,
-    *,
-    out_dir: str | Path,
-    layers: tuple[int, ...] | str | None = None,
-    arm_name: str | None = None,
-    force: bool = False,
-    acquire_lock: bool = False,
-    **kwargs: Any,
-) -> dict[str, Any]:
-    """In-process expert quantization driver entry point (delegates to `erallm_quant.driver.run_experts`)."""
-    return run_quant_experts_inprocess(
         cfg,
         out_dir=out_dir,
         layers=layers,

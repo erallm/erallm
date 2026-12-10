@@ -14,6 +14,7 @@ from erallm_quant import config, experts, export, mckp
 from erallm_quant.config import (
     PRESETS_DIR,
     BudgetConfig,
+    DenseConfig,
     SiteProfile,
     load_config,
     parse_config,
@@ -526,3 +527,28 @@ def test_allocation_schema_rejections_and_fingerprint(tmp_path: Path) -> None:
         bad["allocation"] = {"mode": "inline", **extra}
         with pytest.raises(ValueError):
             parse_config(bad, site=site)
+
+
+def test_dense_config_mtp_expert_bpw_bounds(tmp_path: Path) -> None:
+    for ok_bpw in (2.0, 3.0, 4.0, 5.0, 6.0):
+        cfg_d = DenseConfig(
+            stage_a_dir="stage_a",
+            expert_arm="exp_arm",
+            ple_arm="ple_arm",
+            mtp_expert_bpw=ok_bpw,
+        )
+        assert cfg_d.mtp_expert_bpw == ok_bpw
+    for bad_bpw in (0.5, 1.0, 1.4, 6.6, 7.0):
+        with pytest.raises(ValueError, match="mtp_expert_bpw"):
+            DenseConfig(
+                stage_a_dir="stage_a",
+                expert_arm="exp_arm",
+                ple_arm="ple_arm",
+                mtp_expert_bpw=bad_bpw,
+            )
+
+    site, _ = _make_site(tmp_path)
+    raw = json.loads((PRESETS_DIR / "3.3bpw.json").read_text(encoding="utf-8"))
+    raw["dense"]["mtp_expert_bpw"] = 1.0
+    with pytest.raises(ValueError, match="mtp_expert_bpw"):
+        parse_config(raw, site=site)

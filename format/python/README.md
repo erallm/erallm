@@ -2,7 +2,7 @@
 
 Reference Python reader, writer, and conformance validator for the native `erallm-checkpoint` v1 format contract (`manifest.json`, `trellis-w15` codebook digest `37f72431`, and `Q4PLES1` auxiliary PLE containers).
 
-Zero PyTorch or GPU dependencies (`numpy` only). Includes the `erallm-format` CLI (`erallm-format verify <dir> [--json]` and `erallm-format inspect <dir> [--json]`). Cross-language conformance against the Rust `erallm-format` crate is verified in 0-GPU CI.
+Zero third-party runtime dependencies (Python standard library only; no NumPy, PyTorch, or GPU required). Includes the `erallm-format` CLI (`erallm-format verify <dir> [--json]` and `erallm-format inspect <dir> [--json]`). Cross-language conformance against the Rust `erallm-format` crate is verified in 0-GPU CI.
 
 ## Links
 

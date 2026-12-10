@@ -197,19 +197,6 @@ def select_gdn_backend(
     return "triton" if triton_ok else "torch"
 
 
-def select_backend(kind: str, **kwargs: Any) -> str:
-    """Unified explicit backend selector for all kernel paths."""
-    if kind == "viterbi":
-        return select_viterbi_backend(**kwargs)
-    if kind == "fwht128":
-        return select_fwht_backend(**kwargs)
-    if kind == "simplex_qp":
-        return select_qp_backend(**kwargs)
-    if kind == "gdn":
-        return select_gdn_backend(**kwargs)
-    raise KeyError(f"unknown backend kind {kind!r}")
-
-
 _STATE_LOCK = threading.Lock()
 _BACKEND_USAGE: dict[str, int] = {k: 0 for k in BACKEND_COUNTER_NAMES}
 _SCOPED_CACHE_ROOTS = threading.local()

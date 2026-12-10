@@ -378,8 +378,6 @@ struct ErallmCudaEngine {
                           uint32_t N, uint32_t K, cudaStream_t stream);
   void cublas_linear_f32(const float* A, const float* W, float* C, uint32_t M, uint32_t N,
                          uint32_t K, cudaStream_t stream);
-  void cublas_bmm_f16_tn(const uint16_t* A, const uint16_t* V_tn, uint16_t* C, uint32_t B,
-                         uint32_t M, uint32_t N, uint32_t K, cudaStream_t stream);
   void stq_prefill_gemm(const float* x_f32, const erallm::StqMatrixGpu& smat, float* y_out,
                         uint32_t T, cudaStream_t stream);
   // T >= 2 GEMM half of `stq_prefill_gemm`, on the arena STQ x-prep / row scales already written for `smat`.

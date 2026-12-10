@@ -23,6 +23,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+from commit_check import PUBLIC_CODENAME_RE, STRUCTURAL_PRIVACY_PATTERNS
+
 HARD_MAX_LINES = 800
 SOURCE_EXTS = (".rs", ".py", ".cu", ".cuh", ".cpp", ".h")
 DEP_SECTIONS = ("dependencies", "build-dependencies", "dev-dependencies")
@@ -537,37 +539,8 @@ def cmd_filesize(root: Path) -> int:
 
 def check_privacy_and_policy(root: Path) -> Report:
     rep = Report("privacy")
-    # Structural patterns only (no literal personal usernames/hostnames checked into repo).
+    # Structural patterns shared with commit_check.py (no literal personal usernames/hostnames).
     t_tok = "/" + "tmp"
-    oct_p = r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
-    rfc1918_re = re.compile(
-        r"(?<![0-9.])(?:"
-        + r"10\."
-        + oct_p
-        + r"\."
-        + oct_p
-        + r"\."
-        + oct_p
-        + r"|172\.(?:1[6-9]|2[0-9]|3[01])\."
-        + oct_p
-        + r"\."
-        + oct_p
-        + r"|192\.168\."
-        + oct_p
-        + r"\."
-        + oct_p
-        + r")(?!(?:\.[0-9]|[0-9]))",
-        re.ASCII,
-    )
-    structural = (
-        ("host-user-path", re.compile(r"/" + r"Users/[A-Za-z0-9._-]+/")),
-        ("host-home-path", re.compile(r"/" + r"home/[A-Za-z0-9._-]+/")),
-        ("host-mnt-path", re.compile(r"/" + r"mnt/[A-Za-z0-9._-]+/")),
-        ("file-uri", re.compile(r"fi" + r"le://")),
-        ("t3-scratch", re.compile(r"\.t" + r"3/")),
-        ("lan-host", re.compile(r"\b[a-z0-9-]+\.la" + r"n\b")),
-        ("rfc1918-ip", rfc1918_re),
-    )
     tmp_re = re.compile(rf"{t_tok}/|[\"']{t_tok}[\"']|temp_" + r"dir\(|mk" + r"temp|TMP" + r"DIR")
     gpu_ci_re = re.compile(
         r"--" + r"ignored|--include-" + r"ignored|self-" + r"hosted|nvidia-" + r"smi|--gp" + r"us\b"
@@ -577,27 +550,6 @@ def check_privacy_and_policy(root: Path) -> Report:
         "ROADMAP.md",
         "quant/src/erallm_quant/presets/public_presets.json",
     }
-    pub_blacklist_re = re.compile(
-        r"(?<![A-Za-z0-9])(?:"
-        + r"Q3"
-        + r"8_[A-Za-z0-9_]+"
-        + r"|wa"
-        + r"ve[0-9]+"
-        + r"|st"
-        + r"age-b"
-        + r"|v2_"
-        + r"high|v2_"
-        + r"compact"
-        + r"|Ti"
-        + r"er [AB]"
-        + r"|ev"
-        + r"orun|ev"
-        + r"ostack|sp"
-        + r"ec1|q"
-        + r"4c"
-        + r")(?![A-Za-z0-9])",
-        re.IGNORECASE,
-    )
     skip_dirs = {
         ".git",
         "target",
@@ -624,7 +576,7 @@ def check_privacy_and_policy(root: Path) -> Report:
         # Skip policy documentation mentioning pattern classes in prose.
         is_doc = rel.endswith(".md")
         if not is_doc:
-            for label, pat in structural:
+            for label, pat in STRUCTURAL_PRIVACY_PATTERNS:
                 m = pat.search(txt)
                 if m:
                     rep.fail(f"{rel}: structural privacy violation ({label}): `{m.group(0)}`")
@@ -641,7 +593,7 @@ def check_privacy_and_policy(root: Path) -> Report:
             or (rel.startswith("docs/hf_model_cards/") and rel.endswith(".md"))
             or (rel.startswith("runtime/crates/erallm/tests/") and rel.endswith(".txt"))
         ):
-            m_pub = pub_blacklist_re.search(txt)
+            m_pub = PUBLIC_CODENAME_RE.search(txt)
             if m_pub:
                 rep.fail(f"{rel}: internal codename leaked on public surface `{m_pub.group(0)}`")
     if scanned < 20:

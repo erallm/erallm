@@ -4,7 +4,7 @@
 - **Active:** `.github/workflows/release-rust.yml` (publishes all 8 Rust crates in L0 -> L3 order to crates.io on stable `vX.Y.Z` tags via OIDC Trusted Publishing; active for `v0.1.2+` after the `v0.1.1` manual bootstrap completed and all 8 Trusted Publishers were bound).
 - **Active:** `.github/workflows/release-binaries.yml` (builds and attaches verified macOS Metal and Linux `-nocuda` tarballs + `SHA256SUMS.txt` on `vX.Y.Z`; live since `v0.1.1`).
 
-Both files are validated against `scripts/hygiene_checks.py config` (40-char SHA-pinned actions, least-privilege permissions, GitHub-hosted runners, explicit `timeout-minutes`, and `concurrency`) and match `RELEASE_WORKFLOWS_WRITE_ALLOWLIST`.
+All three active workflows under `.github/workflows/` are validated against `scripts/hygiene_checks.py config` (40-char SHA-pinned actions, least-privilege permissions, GitHub-hosted runners, explicit `timeout-minutes`, and `concurrency`) and match `RELEASE_WORKFLOWS_WRITE_ALLOWLIST`.
 
 ## One-time setup checklist before activating
 
@@ -30,8 +30,8 @@ Both files are validated against `scripts/hygiene_checks.py config` (40-char SHA
      8. `cargo publish --locked -p erallm`
    - Wait for each layer to appear in the sparse index before publishing the next layer.
    - After first publish, register the GitHub Actions Trusted Publisher (`erallm/erallm`, `release-rust.yml`, environment `release`) on every crate, add a GitHub team owner (`cargo owner --add github:erallm:<team>`) once a team exists, and revoke the bootstrap API token immediately. Enable **Trusted Publishing only** on each crate after `v0.1.2` completes the first end-to-end OIDC publish via `.github/workflows/release-rust.yml`.
-4. **Activate workflows:**
-   - Move both files into `.github/workflows/` and run `./scripts/check.sh fast` to confirm workflow policy checks pass.
+4. **Verify active workflows:**
+   - All three release workflows are active under `.github/workflows/` (`release-python.yml`, `release-rust.yml`, `release-binaries.yml`). Run `./scripts/check.sh fast` after any workflow edit to confirm policy checks pass.
 
 ## Rollback runbook (maintainer-executed only)
 

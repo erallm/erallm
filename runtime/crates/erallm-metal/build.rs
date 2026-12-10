@@ -1,4 +1,4 @@
-//! Build script for `erallm-metal`: tracks shader sources so embedded MSL rebuilds on change.
+//! Build script for `erallm-metal`: links `MetalPerformanceShaders` on macOS.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {

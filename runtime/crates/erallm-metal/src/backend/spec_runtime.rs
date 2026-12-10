@@ -21,7 +21,7 @@ pub(crate) const METAL_DYN_C_35B: [f64; 6] = [10.10, 12.10, 14.20, 17.20, 19.10,
 /// `ERALLM_METAL_WAVE6_DECODE=1` and `Q38_DYN_C` is unset). Wave 6K-2 M4 Max costs `[8.90, 11.60, 14.30, 16.70,
 /// 18.80, 20.80]` scaled by the Wave 6L-2 step ratios `[0.963, 0.944, 0.932, 0.920, 0.915, 0.900]` (ABBA kprof at
 /// ctx 4096 vs 77569bf, QSA + PLE kernels, normalized by the unchanged-kernel time; host load1 30-50, ~630 MHz).
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) const METAL_DYN_C_35B_W6H: [f64; 6] = [8.57, 10.95, 13.32, 15.37, 17.21, 18.71];
 pub(crate) const METAL_DYN_C_35B_W6H_CSV: &str = "8.57,10.95,13.32,15.37,17.21,18.71";
 /// Default per-token PLD continuation probability for Metal Dinkelbach selection.

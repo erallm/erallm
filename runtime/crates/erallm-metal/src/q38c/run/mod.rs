@@ -298,6 +298,9 @@ pub fn load_model_with_lm_argmax(
             "off"
         }
     );
+    // Declare `ng` before `k` so panic unwind drops `k` (releasing no-copy Q4PLES1 MTLBuffers)
+    // before `ng` unmaps `ng.trellis.mmap`, matching `Model`'s field drop order.
+    let ng = eng::ngram(store, &cfg);
     let mut k = Kern::new(&dev);
     k.bind_wave3(&dev, &w3);
     k.bind_wave4(&dev, &w4);
@@ -314,7 +317,6 @@ pub fn load_model_with_lm_argmax(
     if std::env::var("Q38_MEMREP").is_ok() {
         eng::memrep(&layers, &s);
     }
-    let ng = eng::ngram(store, &cfg);
     k.bind_q4ples1(&dev, &ng.trellis);
     let lmh = lmh_pruned_with(&dev, &hd, &k, &store.dir, lm_argmax_on);
     let residency = crate::backend::residency::ResidencySet::attach(

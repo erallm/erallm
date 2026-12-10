@@ -18,9 +18,6 @@ from .loost import (
     stratified_subsample_indices,
 )
 from .w64_fast import (
-    _QP_CPP as _QP_CPP,
-)
-from .w64_fast import (
     _load_qp_ext as _load_qp_ext,
 )
 from .w64_fast import (

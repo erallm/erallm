@@ -54,6 +54,7 @@ struct MetalHardwareAdapter {
     #[cfg(test)]
     v2_fused_floor: bool,
     owned: Option<MetalGpuResources>,
+    engine_id: u64,
     fingerprint: MetalSnapshotFingerprint,
     native_dirty: bool,
     quarantined: bool,
@@ -302,7 +303,7 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
             .flatten();
         restore_snapshot(
             snap,
-            snap.origin_engine_id,
+            self.engine_id,
             &self.fingerprint,
             &owned.model,
             active_mtp,
@@ -667,6 +668,7 @@ impl MetalStepDevice {
             has_phat,
             loaded.v2_fused_floor,
         );
+        let engine_id = prefix_cache.engine_id();
         let fingerprint = build_fingerprint(&loaded.model, mtp_enabled);
         let spec_bufs = MetalSpecBuffers::new(&loaded.model.dev, max_drafts);
 
@@ -688,6 +690,7 @@ impl MetalStepDevice {
                 spec_bufs,
                 _device_lease: loaded.device_lease,
             }),
+            engine_id,
             fingerprint,
             native_dirty: false,
             quarantined: false,
@@ -747,6 +750,7 @@ impl MetalStepDevice {
             has_phat,
             self.0.adapter().v2_fused_floor,
         );
+        self.0.adapter_mut().engine_id = prefix_cache.engine_id();
         self.0.reconfigure(ctrl, prefix_cache)
     }
 }

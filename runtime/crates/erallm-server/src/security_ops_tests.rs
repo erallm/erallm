@@ -532,3 +532,115 @@ fn auth_and_host_reject_before_100_continue_and_absolute_read_deadline_fires() {
     );
     h3.join().unwrap();
 }
+
+#[test]
+fn incremental_body_read_bounds_preallocation_and_rejects_truncated_bodies() {
+    // 1. Direct incremental reader check: declaring 64 MiB on a 3-byte EOF stream fails with 400
+    // without reserving more than the 64 KiB initial cap.
+    let mut cur = std::io::Cursor::new(b"abc".as_slice());
+    let mut out = Vec::new();
+    let err = crate::http::read_exact_incremental(&mut cur, &mut out, 64 * 1024 * 1024, "test")
+        .expect_err("truncated 64 MiB body must fail");
+    assert_eq!(err.status, 400);
+    assert!(
+        out.capacity() <= 64 * 1024,
+        "must not pre-allocate full declared length, cap={}",
+        out.capacity()
+    );
+
+    // 2. Live socket with huge Content-Length or chunk size + immediate FIN -> HTTP 400 quickly.
+    let state = make_state("dos-mock", "ok<|im_end|>");
+    for raw in [
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 67108864\r\n\r\n",
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n3ffffff\r\n",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let st = state.clone();
+        let h = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let t = Duration::from_secs(2);
+            handle_connection_with_timeouts(stream, &st, t, t);
+        });
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        c.write_all(raw.as_bytes()).unwrap();
+        c.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut resp = String::new();
+        let _ = c.read_to_string(&mut resp);
+        assert!(
+            resp.starts_with("HTTP/1.1 400 "),
+            "expected 400 on truncated 64 MiB claim, got: {resp}"
+        );
+        h.join().unwrap();
+    }
+}
+
+#[test]
+fn http_framing_rejects_malformed_headers_te_cl_and_chunk_delimiters() {
+    let state = make_state("framing-mock", "ok<|im_end|>");
+    let send_with_fin = |raw: &str| -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let st = state.clone();
+        let h = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let t = Duration::from_secs(2);
+            handle_connection_with_timeouts(stream, &st, t, t);
+        });
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        c.write_all(raw.as_bytes()).unwrap();
+        c.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut resp = String::new();
+        let _ = c.read_to_string(&mut resp);
+        h.join().unwrap();
+        resp.lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| panic!("invalid HTTP response: {resp:?}"))
+    };
+
+    for bad in [
+        // Premature EOF before terminating blank line.
+        "GET /health HTTP/1.1\r\nHost: localhost\r\n",
+        // Simultaneous Transfer-Encoding + Content-Length.
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+        // Non-chunked / substring / duplicate Transfer-Encoding.
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: not-chunked\r\n\r\n0\r\n\r\n",
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        // Signed Content-Length.
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: +2\r\n\r\n{}",
+        // Bad chunk delimiter (not CRLF).
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}XX0\r\n\r\n",
+        // Unterminated chunked trailer (missing final CRLF).
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n",
+    ] {
+        assert_eq!(send_with_fin(bad), 400, "expected 400 for {bad:?}");
+    }
+
+    // Valid chunked request with CRLF delimiters succeeds.
+    let body = json!({"prompt": "hi", "max_tokens": 1}).to_string();
+    let valid_chunked = format!(
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: Chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+        body.len()
+    );
+    assert_eq!(send_with_fin(&valid_chunked), 200);
+}
+
+#[test]
+fn bind_tcp_listener_accepts_ipv4_and_bracketed_or_bare_ipv6() {
+    let v4 = crate::bind_tcp_listener("127.0.0.1", 0).expect("bind ipv4 loopback");
+    assert!(v4.local_addr().unwrap().ip().is_loopback());
+
+    if TcpListener::bind(("::1", 0)).is_ok() {
+        for host in ["::1", "[::1]", " [::1] "] {
+            let l = crate::bind_tcp_listener(host, 0)
+                .unwrap_or_else(|e| panic!("bind {host:?} failed: {e}"));
+            let ip = l.local_addr().unwrap().ip();
+            assert!(ip.is_ipv6() && ip.is_loopback(), "unexpected ip {ip}");
+        }
+    }
+}

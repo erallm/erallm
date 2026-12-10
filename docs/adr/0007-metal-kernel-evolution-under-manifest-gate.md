@@ -10,4 +10,4 @@ Metal kernels in `erallm-metal` evolve inside the repository under two mechanica
 ## Consequences
 
 - Switching from legacy `evorun` into `erallm` preserves full shader provenance across the clean Git history reset via pre- and post-cutover SHA-256 verification.
-- macOS `rust-lint` (including offline `verify_msl_manifest.sh`) and `rust-test` PR jobs are path-filtered to Rust/format/runtime files (`needs.changes.outputs.rust == 'true'`); pushes to `main` run the full matrix unconditionally.
+- The consolidated macOS `rust-macos` PR job (lint, offline `verify_msl_manifest.sh`, tests, and conformance; superseding the initial separate macOS `rust-lint` / `rust-test` split) is path-filtered to Rust/format/runtime files (`needs.changes.outputs.rust == 'true'`); pushes to `main` run the full matrix unconditionally.

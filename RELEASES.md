@@ -4,7 +4,7 @@ This document is the release and compatibility contract for EraLLM (`erallm/eral
 
 ## Version numbers
 
-EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR.MINOR.PATCH` at and after `1.0.0`) across all workspace Rust crates (`erallm`, `erallm-format`, `erallm-runtime`, `erallm-assets`, `erallm-tokenizer`, `erallm-metal`, `erallm-cuda`, `erallm-server`), Python packages (`erallm-format`, `erallm-quant`, `erallm-eval`), and Git tags (`v0.X.Y`).
+EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR.MINOR.PATCH` at and after `1.0.0`) across all workspace Rust crates (`erallm`, `erallm-format`, `erallm-runtime`, `erallm-assets`, `erallm-tokenizer`, `erallm-metal`, `erallm-cuda`, `erallm-server`), Python packages (`erallm`, `erallm-format`, `erallm-quant`, `erallm-eval`), and Git tags (`v0.X.Y`).
 
 - Until `1.0.0`, **`0.MINOR` is the breaking digit** and **`0.x.PATCH` is a backwards-compatible fix**. Cargo's default caret requirement (`^0.1.0`) enforces this automatically (`>=0.1.0, <0.2.0`).
 - PyPI / PEP 440 resolvers do not treat `0.MINOR` as breaking automatically. Internal Python dependencies pin `erallm-format>=0.1.0,<0.2.0`; downstream Python users on `0.x` should pin `~=0.1.0` or `<0.2.0`.
@@ -15,9 +15,9 @@ EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR
 **Covered by this promise** (matches `AGENTS.md` Rule 7):
 
 - `erallm` CLI subcommands, flags, exit codes, and machine-readable `--json` output schema (`erallm check --json`).
-- `erallm-server` OpenAI-compatible HTTP endpoints (`/v1/models`, `/v1/chat/completions`, `/v1/completions`, `/health`), request/response fields, and sampling defaults.
+- `erallm-server` OpenAI-compatible HTTP endpoints (`/v1/models`, `/v1/models/{id}`, `/v1/chat/completions`, `/v1/completions`, `/health`, `/v1/health`), request/response fields, and sampling defaults.
 - Documented environment variables (`ERALLM_API_KEY`, `ERALLM_CUDA_LIB_DIR`, `ERALLM_QUANT_SITE`, `ERALLM_PYTHON`, `ERALLM_TEST_ASSETS`).
-- `erallm-quant` CLI interface and `public_presets.json` schema.
+- `erallm-format`, `erallm-quant`, and `erallm-eval` CLI interfaces and `public_presets.json` schema.
 - Public Python symbols exported in top-level `__all__` of `erallm_format`, `erallm_quant`, and `erallm_eval`.
 - Public Rust items re-exported from the crate roots of `erallm-format` and `erallm-runtime`.
 - Native `erallm-checkpoint` v1 format contract and HuggingFace repository naming (`<BaseModel>-EraLLM-<X.Y>bpw`).
@@ -75,14 +75,14 @@ None during `0.x`: bug and security fixes ship as the next patch on the current 
 
 ### Planned `v0.2.0` Deprecations
 
-The following `0.1.x` surfaces are scheduled for deprecation and replacement in `v0.2.0`. Publishing this notice starts the 90-day `0.x` notice clock (removal occurs no earlier than 90 days and one full `0.MINOR` cycle after deprecation warnings land):
+The following `0.1.x` surfaces are deprecated or scheduled for replacement in `v0.2.0`. Items marked `(warns in v0.1.3)` already emit stderr deprecation warnings; publishing this notice starts the 90-day `0.x` notice clock (removal occurs no earlier than 90 days and one full `0.MINOR` cycle after deprecation warnings land):
 
 | Surface | Deprecated item | Planned `v0.2.0` replacement / behavior |
 |---|---|---|
-| `erallm` CLI (`run`, `serve`, `bench`) | `--max-seq <n>` | Superseded by `--max-model-len <n>` (kept as compatibility alias during deprecation window). |
-| `erallm` CLI (`run`, `serve`, `bench`) | `--checkpoint <dir>` | Positional `<MODEL>` argument (`erallm check --checkpoint <dir>` stays supported). |
-| `erallm serve` | `--served-name <id>` | `--served-model-name <id>`. |
-| `erallm run` | Legacy defaults (`--prompt "Hello"`, greedy `--temperature 0`, `--max-tokens 128`, fixed seed) | Require explicit prompt or stdin; inherit sampling defaults from checkpoint `generation_config.json` with unseeded random sampling and full-context generation budget. |
+| `erallm` CLI (`run`, `serve`, `bench`) | `--max-seq <n>` (warns in `v0.1.3`) | Superseded by `--max-model-len <n>` (kept as compatibility alias during deprecation window). |
+| `erallm` CLI (`run`, `serve`, `bench`) | `--checkpoint <dir>` (warns in `v0.1.3`) | Positional `<MODEL>` argument (`erallm check --checkpoint <dir>` stays supported). |
+| `erallm serve` | `--served-name <id>` (warns in `v0.1.3`) | `--served-model-name <id>`. |
+| `erallm run` | Legacy defaults (`--prompt "Hello"` warns in `v0.1.3`; greedy `--temperature 0`, `--max-tokens 128`, fixed seed) | Require explicit prompt or stdin; inherit sampling defaults from checkpoint `generation_config.json` with unseeded random sampling and full-context generation budget. |
 | `erallm` CLI | Uniform exit code `1` for all failures | Distinct structured exit codes separating CLI usage errors (`2`), runtime/checkpoint failures (`1`), and signal termination (`130`/`143`). |
 | `erallm-server` HTTP API | Integer HTTP status in `error.code` (e.g. `400`, `404`) | OpenAI-aligned string error codes (e.g. `"context_length_exceeded"`, `"invalid_request_error"`) or `null`. |
 | Python `erallm_format.__all__` | Internal codec and container wire constants (`TRELLIS_W15_TABLE`, `WINDOW_*`, `RATE_N_*`, `Q4PLES1_*`, `ALLOWED_*`, `MAX_RAGGED_GROUPS`, etc.) | Narrow top-level `erallm_format.__all__` to high-level checkpoint types, validators, and codec IDs; internal wire constants remain importable from explicit submodules. |

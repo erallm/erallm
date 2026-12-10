@@ -6,16 +6,9 @@ use super::{Q4PLES1_FLAG_MEAN_FP8, Q4PLES1_FLAG_VALIN_UNIT_NORM};
 use crate::trellis::{decode_hash_mask_w15, f16_to_f32};
 
 /// Standard IEEE 802.3 CRC32 (matches Python `zlib.crc32(data) & 0xFFFFFFFF`).
+#[inline]
 pub fn ieee_crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
-        }
-    }
-    !crc
+    erallm_format::crc32_ieee(data)
 }
 
 /// Round `f32` to nearest-even BF16 `u16`.

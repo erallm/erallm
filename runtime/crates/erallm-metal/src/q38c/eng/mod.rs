@@ -54,8 +54,6 @@ static QSA_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 pub fn nslot() -> usize {
     tmax() + 64
 }
-#[allow(dead_code)]
-const EOS: u32 = 248044;
 
 #[derive(Clone, Copy, Debug)]
 /// bits 3: route A (frt.rs): q = FRT bit planes, sb = d (f16, chunk-major), sg = input-rotation signs (f32 [k]), k = full K

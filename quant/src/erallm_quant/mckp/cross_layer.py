@@ -40,35 +40,6 @@ from .solver import (
 )
 
 
-def compute_layer_weights(
-    n_layers: int,
-    *,
-    mode: str = "log_sens",
-    sensitivity: Sequence[float] | np.ndarray | None = None,
-    g_rms: Sequence[float] | np.ndarray | None = None,
-    power: float = 0.3,
-) -> np.ndarray:
-    """Parameter-free cross-layer importance weights (or `pow_sens` reference), normalized to mean 1.0."""
-    if mode == "uniform":
-        return np.ones(n_layers, dtype=np.float64)
-    if mode in ("log_sens", "pow_sens"):
-        if sensitivity is None:
-            raise ValueError(f"weight mode={mode!r} requires sensitivity vector")
-        s = np.asarray(sensitivity, dtype=np.float64)
-        if s.shape != (n_layers,) or not bool(np.isfinite(s).all()) or bool((s <= 0.0).any()):
-            raise ValueError(f"invalid sensitivity vector: shape={s.shape}")
-        w = np.log1p(s / float(s.min())) if mode == "log_sens" else np.power(s, float(power))
-        return w / float(w.mean())
-    if mode == "g_rms":
-        if g_rms is None:
-            raise ValueError("weight mode='g_rms' requires layer_g_rms vector")
-        g = np.asarray(g_rms, dtype=np.float64)
-        if g.shape != (n_layers,) or not bool(np.isfinite(g).all()) or bool((g <= 0.0).any()):
-            raise ValueError(f"invalid g_rms vector: shape={g.shape}")
-        return g / float(g.mean())
-    raise ValueError(f"unknown weight mode={mode!r}")
-
-
 def compute_fisher_curvature_weights(
     g_rms: np.ndarray | Sequence[float],
     e_in_trim: np.ndarray | Sequence[float],

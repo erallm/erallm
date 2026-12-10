@@ -15,6 +15,9 @@ pub(crate) fn validate_safe_relative_file(dir: &Path, rel: &str, label: &str) ->
         || rel.starts_with('/')
         || rel.ends_with('/')
         || rel.contains("//")
+        || rel
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
     {
         return Err(FormatError::Contract(format!(
             "{label}: `{rel}` must be a safe relative filename"

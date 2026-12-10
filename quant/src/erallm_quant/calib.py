@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -35,13 +34,6 @@ ML_N_DOCS = len(ML_LANGS) * ML_DOCS_PER_LANG  # 60
 CAL_ML_ORDER: tuple[str, ...] = ("wiki", "code", "chat", "math", "longctx", "prose", "multilingual")
 TOTAL_CAL_TOK = 974_848
 CALIB_SELECTOR_V3 = "v3_fullwindow_ml6_interleave"
-
-
-@dataclass(frozen=True)
-class CalibBatch:
-    seqs: np.ndarray
-    audit: dict[str, Any]
-    offsets: dict[str, tuple[int, int]] | None = None
 
 
 def _effective_read_roots(
@@ -583,43 +575,3 @@ def select_calib_sequences_domain_ordered(
     )
     audit["domain_ordered_calib_digest"] = hashlib.sha256(seqs_ordered.tobytes()).hexdigest()[:16]
     return seqs_ordered, offs, audit
-
-
-def select_domain_ordered(
-    infra_dir: str | Path,
-    max_seqs: int,
-    *,
-    window_len: int = 512,
-    public_kld_npz: str | Path | None = None,
-    verify_leakage: bool = True,
-    allowed_read_roots: Iterable[str | Path] = (),
-) -> CalibBatch:
-    seqs, offs, audit = select_calib_sequences_domain_ordered(
-        infra_dir,
-        int(max_seqs),
-        window_len=int(window_len),
-        verify_leakage=bool(verify_leakage),
-        public_kld_npz=public_kld_npz,
-        allowed_read_roots=allowed_read_roots,
-    )
-    return CalibBatch(seqs=seqs, audit=audit, offsets=offs)
-
-
-def select_audited(
-    infra_dir: str | Path,
-    max_seqs: int,
-    *,
-    window_len: int = 512,
-    public_kld_npz: str | Path | None = None,
-    verify_leakage: bool = True,
-    allowed_read_roots: Iterable[str | Path] = (),
-) -> CalibBatch:
-    seqs, audit = select_calib_sequences_audited(
-        infra_dir,
-        int(max_seqs),
-        window_len=int(window_len),
-        verify_leakage=bool(verify_leakage),
-        public_kld_npz=public_kld_npz,
-        allowed_read_roots=allowed_read_roots,
-    )
-    return CalibBatch(seqs=seqs, audit=audit)
