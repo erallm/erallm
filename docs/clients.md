@@ -12,8 +12,9 @@ erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 
 - **Base URL:** `http://127.0.0.1:8080/v1`
 - **Model ID:** the checkpoint directory name by default (`Qwen4-35B-A3B-EraLLM-4.2bpw`), or whatever you pass to `--served-model-name`. Query `GET /v1/models` to confirm.
-- **API key:** local `erallm serve` does not enforce Bearer authentication. Clients that require a non-empty key accept any placeholder string such as `"not-needed"`.
-- **Context length:** CUDA defaults to `--max-seq 8192`; Metal defaults to `32768`. Pass `--max-seq <N>` explicitly when coding agents need larger prompts (as VRAM or unified memory allows).
+- **API key:** local `erallm serve` has auth disabled by default (clients accept any placeholder string such as `"not-needed"`). To require credentials (accepting both `Authorization: Bearer <key>` and `x-api-key: <key>`), configure `--api-key`, `--api-key-file`, or `ERALLM_API_KEY` (available starting in the upcoming `v0.1.3` server release).
+- **Context length:** CUDA defaults to `8192`; Metal defaults to `32768`. Pass `--max-seq <N>` (or `--max-model-len <N>` in `v0.1.3+`) explicitly when coding agents need larger prompts (as VRAM or unified memory allows).
+- **Structured outputs and `strict: true`:** `response_format` with `json_object` and non-strict `json_schema` applies syntactic JSON object masking. `response_format.json_schema.strict: true` returns HTTP 400 until full schema-constrained decoding lands in `v0.2.0`; `tools[].function.strict: true` is accepted in `v0.1.3+` for SDK compatibility without grammar-level argument enforcement yet.
 
 ## 2. OpenAI Python SDK
 
