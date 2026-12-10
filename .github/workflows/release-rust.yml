@@ -1,11 +1,13 @@
 # Publish all 8 EraLLM Rust crates in strict L0 -> L3 order via crates.io OIDC Trusted Publishing.
-# Triggered only by protected stable `vX.Y.Z` tags; zero long-lived registry tokens; zero restored caches.
+# - Protected stable `vX.Y.Z` tag push: verifies lockstep + dry-run and publishes to crates.io.
+# - workflow_dispatch: runs preflight + workspace dry-run only (never publishes).
 name: Release Rust (crates.io)
 
 on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,27 +30,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.98.1"
-      - name: Verify Git tag matches workspace Cargo.toml version and CHANGELOG.md
+      - name: Verify lockstep version, optional tag match, and CHANGELOG.md
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          ws_ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-          if [ "$tag" != "$ws_ver" ]; then
-            echo "::error::Tag version (${tag}) != Cargo.toml workspace version (${ws_ver})"
-            exit 1
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            python3 scripts/release.py check . --expect-tag "${GITHUB_REF_NAME}"
+          else
+            python3 scripts/release.py check .
           fi
-          grep -qE "^## \[${tag}\]" CHANGELOG.md || {
-            echo "::error::CHANGELOG.md missing section header ## [${tag}]"
-            exit 1
-          }
       - name: Workspace dry-run package and compile verification (no cache)
         run: cargo publish --workspace --dry-run --locked
 
   publish:
     name: publish to crates.io (OIDC, L0 -> L3)
     needs: [preflight]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -83,7 +84,8 @@ jobs:
             erallm-server
             erallm
           )
-          for crate in "${crates[@]}"; do
+          for idx in "${!crates[@]}"; do
+            crate="${crates[$idx]}"
             if curl -fsSL -H "User-Agent: erallm-release-workflow" \
               "https://crates.io/api/v1/crates/${crate}/${ver}" >/dev/null 2>&1; then
               echo "Skipping ${crate} ${ver}: already published on crates.io"
@@ -91,6 +93,22 @@ jobs:
             fi
             echo "Publishing ${crate} ${ver}..."
             cargo publish --locked --no-verify -p "${crate}"
-            # Brief propagation pause for downstream layers resolving against sparse index.
-            sleep 20
+            if [ "$idx" -lt $((${#crates[@]} - 1)) ]; then
+              # Poll the crates.io sparse index so downstream layers resolve the newly published crate.
+              index_url="https://index.crates.io/${crate:0:2}/${crate:2:2}/${crate}"
+              indexed=0
+              for ((attempt = 1; attempt <= 18; attempt++)); do
+                if curl -fsSL -H "User-Agent: erallm-release-workflow" "$index_url" \
+                  | grep -Fq "\"vers\":\"${ver}\""; then
+                  indexed=1
+                  break
+                fi
+                sleep 5
+              done
+              if [ "$indexed" -ne 1 ]; then
+                echo "::warning::${crate} ${ver} not yet visible in sparse index after 90s; proceeding anyway"
+              else
+                sleep 3
+              fi
+            fi
           done

@@ -67,6 +67,7 @@ def command_doc_files(root: Path) -> list[Path]:
         root / "format/python/README.md",
         root / "quant/README.md",
         root / "eval/README.md",
+        root / "python/erallm/README.md",
         root / "website/public/llms.txt",
     ]
     candidates.extend(sorted((root / "docs/hf_model_cards").glob("*.md")))
@@ -87,6 +88,7 @@ def public_surface_files(root: Path) -> list[Path]:
         root / "website/src/data/metrics.ts",
         root / "eval/published/metrics.json",
         root / "quant/src/erallm_quant/presets/public_presets.json",
+        root / "python/erallm/README.md",
     ]
     candidates.extend(sorted((root / "docs/hf_model_cards").glob("*.md")))
     candidates.extend(sorted((root / "runtime/crates/erallm/tests").glob("*.txt")))

@@ -66,7 +66,7 @@ INIT_VERSION_FILES = (
     "python/erallm/src/erallm/__init__.py",
 )
 
-CODE_TRIGGER_PREFIXES = ("format/", "quant/", "runtime/", "eval/")
+CODE_TRIGGER_PREFIXES = ("format/", "quant/", "runtime/", "eval/", "python/")
 CODE_TRIGGER_FILES = frozenset(
     {
         "Cargo.toml",
@@ -709,6 +709,7 @@ def cmd_self_test(_: argparse.Namespace) -> int:
 
         assert _pr(["website/pages/index.tsx"]) == 0
         assert _pr(["runtime/crates/erallm/src/main.rs"]) == 1
+        assert _pr(["python/erallm/pyproject.toml"]) == 1
         assert _pr(["runtime/crates/erallm/src/main.rs"], "skip-changelog") == 0
 
         assert (

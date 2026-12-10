@@ -54,6 +54,7 @@ jobs:
               - 'format/**'
               - 'quant/**'
               - 'eval/**'
+              - 'python/**'
               - 'scripts/**'
               - 'docs/contract/**'
               - '.github/workflows/ci.yml'
@@ -62,6 +63,7 @@ jobs:
               - 'format/**'
               - 'runtime/crates/erallm-cuda/**'
               - 'quant/**'
+              - '.github/workflows/ci.yml'
 
   hygiene:
     name: hygiene (policy, DAG, unsafe, imports, filesize, privacy, self-test)

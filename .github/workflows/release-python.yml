@@ -2,6 +2,7 @@
 # via OIDC Trusted Publishing + PEP 740 attestations (zero API tokens, zero restored caches).
 # - `vX.Y.Z-rc.N` tags publish to TestPyPI (`testpypi` environment).
 # - `vX.Y.Z` tags publish to PyPI (`release` environment).
+# - workflow_dispatch: runs manifest checks, builds sdists/wheels, and runs pinned twine check only.
 name: Release Python (PyPI)
 
 on:
@@ -9,6 +10,7 @@ on:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,10 +32,11 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: false
-      - name: Verify Git tag matches all Python package versions and CHANGELOG.md
+      - name: Verify lockstep versions, optional tag match, and CHANGELOG.md
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          uv run --no-project python -c "
+          if [[ "${GITHUB_REF}" == refs/tags/v*-rc.* ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            uv run --no-project python -c "
           import re, sys, tomllib
           tag = '${tag}'
           pep440 = re.sub(r'-rc\.([0-9]+)$', r'rc\1', tag)
@@ -46,17 +49,13 @@ jobs:
               ver = tomllib.load(open(path, 'rb'))['project']['version']
               if ver != pep440:
                   sys.exit(f'{path}: version {ver!r} != normalized tag {pep440!r} (from {tag!r})')
-          print('All 4 Python manifests match normalized tag:', pep440)
+          print('All 4 Python manifests match normalized pre-release tag:', pep440)
           "
-          case "$tag" in
-            *-rc.*) echo "Pre-release tag ${tag}; skipping stable CHANGELOG heading check" ;;
-            *)
-              grep -qE "^## \[${tag}\]" CHANGELOG.md || {
-                echo "::error::CHANGELOG.md missing section header ## [${tag}]"
-                exit 1
-              }
-              ;;
-          esac
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            uv run --no-project python scripts/release.py check . --expect-tag "${GITHUB_REF_NAME}"
+          else
+            uv run --no-project python scripts/release.py check .
+          fi
       - name: Build sdists and wheels in dependency order
         run: |
           mkdir -p dist/format dist/quant dist/eval dist/meta
@@ -70,7 +69,7 @@ jobs:
             echo "=== ${archive} ==="
             tar tzf "${archive}"
           done
-          uv tool run twine check --strict dist/format/* dist/quant/* dist/eval/* dist/meta/*
+          uv tool run --from twine==7.0.0 twine check --strict dist/format/* dist/quant/* dist/eval/* dist/meta/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-dists
@@ -80,7 +79,7 @@ jobs:
   publish-testpypi:
     name: rehearse pre-release on TestPyPI (OIDC)
     needs: [build]
-    if: contains(github.ref_name, '-rc.')
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-rc.')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -126,7 +125,7 @@ jobs:
   publish:
     name: publish to PyPI (OIDC Trusted Publishing + PEP 740 attestations)
     needs: [build]
-    if: "!contains(github.ref_name, '-rc.')"
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-rc.')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:

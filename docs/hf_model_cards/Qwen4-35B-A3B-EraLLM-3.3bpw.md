@@ -71,7 +71,7 @@ erallm run Qwen4-35B-A3B-EraLLM-3.3bpw --backend metal --prompt "Explain trellis
 erallm serve Qwen4-35B-A3B-EraLLM-3.3bpw --backend metal --port 8080
 ```
 
-Direct hub shorthand (`erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw`) is planned ([ADR-0004](https://github.com/erallm/erallm/blob/main/docs/adr/0004-single-brand-public-surface.md)). These files load only through `erallm`; `transformers` cannot read them directly.
+`erallm` also resolves `<org>/<repo>[:rev]` references from the local Hugging Face Hub cache or via `hf` on `PATH` (pass `--offline` for cache-only); native built-in Hub download without the `hf` CLI is planned ([ADR-0004](https://github.com/erallm/erallm/blob/main/docs/adr/0004-single-brand-public-surface.md)). These files load only through `erallm`; `transformers` cannot read them directly.
 
 ## Limitations
 
