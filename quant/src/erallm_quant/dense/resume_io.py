@@ -92,7 +92,6 @@ def _select_calib_sequences(
 
 
 def _capture_layer_dense_hessians(
-    layer_idx: int,
     h_u16: np.ndarray,
     ple_u16: np.ndarray | None,
     lw: dict[str, Any],

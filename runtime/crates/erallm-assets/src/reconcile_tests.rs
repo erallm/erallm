@@ -138,3 +138,27 @@ fn affine_scales_and_biases_must_be_bf16() {
         }
     }
 }
+
+#[test]
+fn affine_cols_bits_and_ragged_group_count_overflow_fail_closed() {
+    // Huge affine cols divisible by group_size=16 overflows `cols * bits` when unchecked.
+    let mut bad_affine = manifest();
+    bad_affine.tensors.get_mut("emb").unwrap().shape = vec![8, usize::MAX - 31];
+    let msg = err(&bad_affine, &headers());
+    assert!(
+        msg.contains("overflows usize"),
+        "expected overflow contract error, got: {msg}"
+    );
+
+    // Ragged group counts whose sum wraps `usize` must return a Contract error, never panic/wrap.
+    let mut bad_ragged = manifest();
+    let moe = bad_ragged.tensors.get_mut("moe").unwrap();
+    let groups = moe.groups.as_mut().unwrap();
+    groups[0].count = usize::MAX;
+    groups[1].count = 1;
+    let msg = err(&bad_ragged, &headers());
+    assert!(
+        msg.contains("group counts sum overflow"),
+        "expected group sum overflow contract error, got: {msg}"
+    );
+}

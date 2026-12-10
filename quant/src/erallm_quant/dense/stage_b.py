@@ -566,7 +566,6 @@ def run_stage_b_trunk_and_assembly(
                         )
                     else:
                         h_cal, hess_l = _capture_layer_dense_hessians(
-                            l_idx,
                             h_cal,
                             p_l,
                             lw_dev,

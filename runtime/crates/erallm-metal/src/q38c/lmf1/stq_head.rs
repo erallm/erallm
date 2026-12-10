@@ -238,7 +238,7 @@ impl StqLmHead {
                 b.len() == FRT1_HEADER_V1_BYTES + np + ns
                     && decode_s1v1_header(b).ok() == Some((v as u32, h, d as u64))
             };
-            let (p4, s, src) = match std::fs::read(&path) {
+            let (p4, s, src) = match super::read_cache_nofollow(&path) {
                 Ok(b) if hdr(&b) => (
                     dev.new_buffer_with_data(
                         b[FRT1_HEADER_V1_BYTES..FRT1_HEADER_V1_BYTES + np].as_ptr() as *const _,
@@ -265,7 +265,7 @@ impl StqLmHead {
                     f.extend_from_slice(&encode_s1v1_header(v as u32, h, d as u64));
                     f.extend_from_slice(pb);
                     f.extend_from_slice(sbb);
-                    if let Err(e) = std::fs::write(&path, &f) {
+                    if let Err(e) = super::write_cache_atomic(&path, &f) {
                         eprintln!("stq lmh frt1: cache not written ({e})");
                     }
                     (

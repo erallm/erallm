@@ -553,15 +553,23 @@ def cmd_check_pr(args: argparse.Namespace) -> int:
         return 1
     for rel in cs_hits:
         p = root / rel
+        if len(Path(rel).parts) != 2 or "/" in rel[len(".changesets/") :] or "\\" in rel:
+            print(
+                f"  FAIL: {rel}: changeset must live directly under .changesets/<slug>.md",
+                file=sys.stderr,
+            )
+            return 1
         if not SLUG_RE.match(p.stem):
             print(f"  FAIL: {rel}: filename must be lowercase kebab-case", file=sys.stderr)
             return 1
-        if p.is_file():
-            try:
-                parse_changeset(p, root)
-            except ValueError as exc:
-                print(f"  FAIL: {exc}", file=sys.stderr)
-                return 1
+        if not p.is_file():
+            print(f"  FAIL: {rel}: changeset file does not exist", file=sys.stderr)
+            return 1
+        try:
+            parse_changeset(p, root)
+        except ValueError as exc:
+            print(f"  FAIL: {exc}", file=sys.stderr)
+            return 1
     print(
         f"[changeset-pr] ok: found {len(cs_hits)} valid changeset(s) for {len(code_hits)} code file(s)"
     )
@@ -706,6 +714,13 @@ def cmd_self_test(_: argparse.Namespace) -> int:
         assert _pr(["python/erallm/pyproject.toml"]) == 1
         assert _pr(["runtime/crates/erallm/src/main.rs"], "skip-changelog") == 0
         assert _pr(["format/rust/src/lib.rs", ".changesets/BAD_SLUG.md"]) == 1
+        assert _pr(["format/rust/src/lib.rs", ".changesets/missing-entry.md"]) == 1
+
+        nested_cs = root / ".changesets/sub/nested-entry.md"
+        _write_text(nested_cs, "---\nbump: patch\ncategory: fixed\n---\n\nNested.\n")
+        assert _pr(["format/rust/src/lib.rs", ".changesets/sub/nested-entry.md"]) == 1
+        nested_cs.unlink()
+        nested_cs.parent.rmdir()
 
         assert _new("bad-scope", "nonexistent", "Should fail before write.") == 1
         assert not (root / ".changesets/bad-scope.md").exists()

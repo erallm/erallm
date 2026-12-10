@@ -584,6 +584,3 @@ pub fn kernel(c: &Bcfg) -> String {
     s += "  }\n}\n";
     s
 }
-
-mod bench;
-pub use bench::bench;

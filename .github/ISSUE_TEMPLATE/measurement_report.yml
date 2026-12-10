@@ -29,7 +29,7 @@ body:
     id: setup
     attributes:
       label: Your setup
-      description: Hardware, driver, checkpoint revision and branch, baseline build and flags (for example `-ncmoe 4`, `ngl 36`).
+      description: Hardware, driver, checkpoint repository/variant and revision, baseline build and flags (for example `-ncmoe 4`, `ngl 36`).
     validations:
       required: true
   - type: textarea

@@ -1,39 +1,6 @@
 use super::*;
 
 impl Model {
-    /// B2: MTP self-speculative greedy decode, GPU-driven (no host sync per step). Prompt token by token (M = 1 steps
-    /// c = 0..p; the MTP layer fills its KV cache at every prompt position; the last one yields toks[p] and the first
-    /// draft toks[p+1]), then `steps` verify steps c = p.. of M = 2 [toks[pos], toks[pos+1] = draft]: main greedy
-    /// g0, g1 (lmh38), MTP drafts after both, k_accept advances ctl[c+1] / toks on the GPU. The host thread only does
-    /// the n-gram gathers (positions pos, pos+1 of each step, read from ctl/toks in shared memory).
-    /// Returns (tokens 0..=final verified position, tokens emitted per step, host time at which step c's inputs were ready).
-    pub fn gen_mtp(
-        &self,
-        mt: &crate::mtp::Mtp,
-        prompt: &[u32],
-        steps: usize,
-        chunk: usize,
-    ) -> (Vec<u32>, Vec<u32>, Vec<f64>) {
-        // Q38_MTP_M=3: chained verify (input token + 2 drafts: the MTP layer run again on its own hidden for the 2nd draft)
-        let mm: usize = std::env::var("Q38_MTP_M")
-            .map(|v| v.parse().unwrap())
-            .unwrap_or(2);
-        self.gen_mtp_x(mt, prompt, steps, chunk, 0, mm)
-    }
-    /// gen_mtp from a loaded state (skip = state length, see gen_x). The q38state has no MTP-layer KV: the MTP layer starts
-    /// with zero K / V / indexer keys for positions < skip (drafts only; the verified output is exact regardless)
-    pub fn gen_mtp_x(
-        &self,
-        mt: &crate::mtp::Mtp,
-        prompt: &[u32],
-        steps: usize,
-        chunk: usize,
-        skip: usize,
-        mm: usize,
-    ) -> (Vec<u32>, Vec<u32>, Vec<f64>) {
-        self.gen_mtp_x_stream(mt, prompt, steps, chunk, skip, mm, None)
-    }
-
     pub(super) fn gen_mtp_x_stream<'cb>(
         &self,
         mt: &crate::mtp::Mtp,

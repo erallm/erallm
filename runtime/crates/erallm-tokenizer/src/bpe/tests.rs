@@ -206,3 +206,55 @@ fn combining_marks_and_pretokenize_rules() {
         vec!["It", "'s", " ", "4", "2", "\n", " ", " world"]
     );
 }
+
+#[test]
+fn bpe_loader_rejects_u32_overflow_ids_and_preserves_first_merge_rank() {
+    let over_u32 = u64::from(u32::MAX) + 1;
+
+    // 1. Vocab ID > u32::MAX must fail closed instead of silently wrapping to 0.
+    let bad_vocab = json!({
+        "model": {
+            "type": "BPE",
+            "vocab": { "a": 0, "b": over_u32 },
+            "merges": []
+        }
+    });
+    let err = BpeTokenizer::from_json_bytes(bad_vocab.to_string().as_bytes())
+        .expect_err("vocab id > u32::MAX must fail");
+    assert!(err.to_string().contains("exceeds u32::MAX"), "{err}");
+
+    // 2. added_tokens ID > u32::MAX must fail closed instead of silently wrapping.
+    let bad_added = json!({
+        "added_tokens": [
+            { "id": over_u32, "content": "<|extra|>", "special": true }
+        ],
+        "model": {
+            "type": "BPE",
+            "vocab": { "a": 0 },
+            "merges": []
+        }
+    });
+    let err = BpeTokenizer::from_json_bytes(bad_added.to_string().as_bytes())
+        .expect_err("added_token id > u32::MAX must fail");
+    assert!(err.to_string().contains("exceeds u32::MAX"), "{err}");
+
+    // 3. Duplicate merge pair must keep its earliest (highest-priority) rank.
+    let (b2c, _) = build_gpt2_byte_maps();
+    let mut vocab = Map::new();
+    for b in 0u16..256 {
+        vocab.insert(b2c[usize::from(b)].to_string(), Value::from(b));
+    }
+    vocab.insert("ab".into(), Value::from(256u16));
+    vocab.insert("bc".into(), Value::from(257u16));
+    let dup_merges = json!({
+        "model": {
+            "type": "BPE",
+            "vocab": vocab,
+            "merges": ["a b", "b c", "a b"]
+        }
+    });
+    let tok = BpeTokenizer::from_json_bytes(dup_merges.to_string().as_bytes())
+        .expect("duplicate merge tokenizer");
+    // "a b" (rank 0) beats "b c" (rank 1); overwriting it with rank 2 would encode as ["a", "bc"].
+    assert_eq!(tok.encode("abc", false), vec![256, u32::from(b'c')]);
+}

@@ -12,7 +12,6 @@ from erallm_format import (
     CODEBOOK_DIGEST_PREFIX,
     CODEBOOK_DIGEST_SHA256,
     CODEBOOK_DIGEST_U32,
-    CODEC_ID,
     RATE_N_HI,
     RATE_N_LO,
     TRELLIS_W15_TABLE,
@@ -31,12 +30,10 @@ TRELLIS_W15_WINDOW = WINDOW_BITS
 TRELLIS_W15_MASK = WINDOW_MASK
 TRELLIS_W15_N_LO = RATE_N_LO
 TRELLIS_W15_N_HI = RATE_N_HI
-TRELLIS_W15_N_STEP = 2
 TRELLIS_W15_PAIRS: tuple[tuple[int, int], ...] = TRELLIS_W15_TABLE
 TRELLIS_W15_DIGEST_SHA256 = CODEBOOK_DIGEST_SHA256
 TRELLIS_W15_DIGEST = CODEBOOK_DIGEST_PREFIX
 TRELLIS_W15_DIGEST_U32 = CODEBOOK_DIGEST_U32
-TRELLIS_W15_CODEC_ID = CODEC_ID
 
 
 def trellis_w15_table_digest_sha256(
@@ -59,10 +56,6 @@ def trellis_w15_pair_strict(nw: int) -> tuple[int, int]:
         )
     return pair
 
-
-TRELLIS_W15_ROWS: dict[int, tuple[int, int]] = {
-    nw: trellis_w15_pair_strict(nw) for nw in NW_BY_K.values()
-}
 
 TILE = 16
 TW = TILE * TILE  # 256

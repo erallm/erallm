@@ -1,5 +1,5 @@
-//! Online per-width speculative round-cost calibration (`sushi 1.9.2` `round_cost.zig` +
-//! `qwen4_cost_profile.zig`): 6 KV buckets, `epoch_moved` filter, and zero-dep JSON persistence.
+//! Online per-width speculative round-cost calibration: 6 KV buckets, `epoch_moved` contention
+//! filter, and `serde_json` persistence.
 
 use std::fmt::Write as _;
 use std::fs::OpenOptions;

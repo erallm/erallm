@@ -133,9 +133,117 @@ impl Lm {
     }
 }
 
+/// Read a regular FRT1 cache file without following symlinks or blocking on FIFOs.
+pub(super) fn read_cache_nofollow(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = f.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "FRT1 cache path is not a regular file",
+        ));
+    }
+    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    f.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+/// Atomically publish an FRT1 cache file via a sibling `O_EXCL | O_NOFOLLOW` file + `sync_all` + `rename`.
+/// Refuses to overwrite an existing symlink or non-regular target and removes the sibling file on failure.
+pub(super) fn write_cache_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let leaf = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "invalid FRT1 cache file name"))?;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if !meta.file_type().is_file() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "FRT1 cache target must be a regular file (symlinks rejected)",
+            ));
+        }
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let pid = std::process::id();
+    let mut created: Option<(std::path::PathBuf, std::fs::File)> = None;
+    for _ in 0..32 {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let cand = parent.join(format!(".{leaf}.{pid}.{seq}.part"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&cand)
+        {
+            Ok(file) => {
+                created = Some((cand, file));
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let (stage_path, mut file) = created.ok_or_else(|| {
+        Error::new(
+            ErrorKind::AlreadyExists,
+            "failed to allocate unique FRT1 staging file",
+        )
+    })?;
+    let publish = (|| -> std::io::Result<()> {
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&stage_path, path)?;
+        Ok(())
+    })();
+    if publish.is_err() {
+        let _ = std::fs::remove_file(&stage_path);
+    }
+    publish
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new(tag: &str) -> Self {
+            static ID: AtomicU64 = AtomicU64::new(0);
+            let n = ID.fetch_add(1, Ordering::Relaxed);
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../target/ref_audit")
+                .join(format!("lmf1_{tag}_{}_{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn frt1_supports_cfg_guards_hidden_dim_and_vocab() {
@@ -143,5 +251,67 @@ mod tests {
             &crate::model_cfg::ModelCfg::qwen38_125b()
         ));
         assert!(!Frt1::supports_cfg(&crate::model_cfg::ModelCfg::qwen4_35b()));
+    }
+
+    #[test]
+    fn frt1_cache_atomic_write_and_nofollow_read_roundtrip() {
+        let dir = ScratchDir::new("roundtrip");
+        let path = dir.0.join("stq_lmh_frt1.bin");
+        write_cache_atomic(&path, b"first-payload").unwrap();
+        assert_eq!(read_cache_nofollow(&path).unwrap(), b"first-payload");
+        write_cache_atomic(&path, b"updated-payload-bytes").unwrap();
+        assert_eq!(
+            read_cache_nofollow(&path).unwrap(),
+            b"updated-payload-bytes"
+        );
+        let entries: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["stq_lmh_frt1.bin"]);
+    }
+
+    #[test]
+    fn frt1_cache_rejects_symlinks_on_read_and_write() {
+        let dir = ScratchDir::new("symlink");
+        let target = dir.0.join("real_target.bin");
+        let link = dir.0.join("stq_lmh_frt1.bin");
+        std::fs::write(&target, b"untouched-secret").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(read_cache_nofollow(&link).is_err());
+        assert!(write_cache_atomic(&link, b"overwrite-attempt").is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"untouched-secret");
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        let part_files: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .filter_map(|e| {
+                let name = e.ok()?.file_name().to_string_lossy().into_owned();
+                name.ends_with(".part").then_some(name)
+            })
+            .collect();
+        assert!(part_files.is_empty(), "leftover part files: {part_files:?}");
+    }
+
+    #[test]
+    fn f1v2_header_validates_magic_v_hash_d_and_length() {
+        let (v, h, d) = (V, 0x0123_4567_89ab_cdefu64, D);
+        let mut hdr = Vec::with_capacity(28);
+        hdr.extend_from_slice(b"F1v2");
+        hdr.extend_from_slice(&(v as u32).to_le_bytes());
+        hdr.extend_from_slice(&h.to_le_bytes());
+        hdr.extend_from_slice(&(d as u64).to_le_bytes());
+        hdr.extend_from_slice(&[0xaa; 4]);
+        assert!(frt1::validate_f1v2_header(&hdr, v, h, d, 28));
+        assert!(!frt1::validate_f1v2_header(&hdr, v, h, d, 29));
+        assert!(!frt1::validate_f1v2_header(&hdr, v + 1, h, d, 28));
+        assert!(!frt1::validate_f1v2_header(&hdr, v, h ^ 1, d, 28));
+        assert!(!frt1::validate_f1v2_header(&hdr, v, h, d + 128, 28));
+        let mut bad_magic = hdr.clone();
+        bad_magic[3] = b'1';
+        assert!(!frt1::validate_f1v2_header(&bad_magic, v, h, d, 28));
     }
 }

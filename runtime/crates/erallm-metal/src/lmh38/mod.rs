@@ -26,8 +26,6 @@
 use metal::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub mod st;
-
 pub const V: usize = 248320;
 pub const D: usize = 2560;
 pub const GS: usize = 64;

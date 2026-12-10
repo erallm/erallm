@@ -1,10 +1,9 @@
 //! Pure-Rust speculative decoding control & hybrid prefix-cache index (`#![forbid(unsafe_code)]`):
-//! - [`SpecCostGate`]: EMA cost-per-token gate with serial probe, 2-strike backoff & reprobe
-//!   (direct Rust port of `sushi/src/spec_cost_gate.zig`).
+//! - [`SpecCostGate`]: EMA cost-per-token gate with serial probe, 2-strike backoff, and reprobe.
 //! - [`PromptLookupDrafter`]: deterministic suffix 3-gram hash ring + optional SOTA online suffix
 //!   automaton (exact longest-suffix match), `crosses_line` rule, and [`CopyBackoff`].
 //! - [`RoundCostTable`]: online per-width (`w in 1..=6`) x KV-bucket wall-ms calibration with
-//!   `epoch_moved` contention rejection and zero-dependency JSON persistence.
+//!   `epoch_moved` contention rejection and `serde_json` persistence.
 //! - [`DinkelbachDepthSelector`]: exact `argmax_{w} E[tokens | w] / C(w)` verify-width selector.
 //! - [`PrefixCacheIndex`]: byte-bounded LRU prefix index supporting exact and longest-prefix hits.
 
@@ -27,7 +26,7 @@ pub use round_cost::{
     QWEN4_METAL_SIMD_PRIOR, ROUND_COST_BUCKETS, ROUND_COST_BUCKET_EDGES, ROUND_COST_BUCKET_NAMES,
 };
 
-/// Exponential backoff controller for losing PLD copy proposals (`sushi/src/mtp_lookup.zig`).
+/// Exponential backoff controller for losing PLD copy proposals.
 #[derive(Clone, Debug)]
 pub struct CopyBackoff {
     owed: u32,

@@ -13,58 +13,8 @@
 namespace trellis {
 
 // =============================================================================
-// 1. Exhaustive 0-ULP decode probe via packed PRMT + __hadd2 (32768 x 2 distinct codewords)
-// =============================================================================
-template <uint32_t N>
-__global__ void k_trellis_decode_all(uint16_t* __restrict__ out_f16_u16) {
-  const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
-  if (gid >= 32768u) return;
-  const uint32_t cw1 = (gid ^ 0x5555u) | 0x8000u;
-  const F32x2 v = stq_decode2_unscaled_f32<N>(gid, cw1);
-  out_f16_u16[2u * gid] = __half_as_ushort(__float2half_rn(v.x * 4096.0f));
-  out_f16_u16[2u * gid + 1u] = __half_as_ushort(__float2half_rn(v.y * 4096.0f));
-}
-
-// =============================================================================
 // Plain C++ Launch Helpers
 // =============================================================================
-cudaError_t launch_trellis_decode_all(int rate_n, uint16_t* out_f16_u16, cudaStream_t stream) {
-  constexpr dim3 blk(256u);
-  constexpr dim3 grd(32768u / 256u);
-  switch (rate_n) {
-    case 32:
-      k_trellis_decode_all<32u><<<grd, blk, 0, stream>>>(out_f16_u16);
-      break;
-    case 42:
-      k_trellis_decode_all<42u><<<grd, blk, 0, stream>>>(out_f16_u16);
-      break;
-    case 48:
-      k_trellis_decode_all<48u><<<grd, blk, 0, stream>>>(out_f16_u16);
-      break;
-    case 52:
-      k_trellis_decode_all<52u><<<grd, blk, 0, stream>>>(out_f16_u16);
-      break;
-    case 56:
-      k_trellis_decode_all<56u><<<grd, blk, 0, stream>>>(out_f16_u16);
-      break;
-    case 64:
-      k_trellis_decode_all<64u><<<grd, blk, 0, stream>>>(out_f16_u16);
-      break;
-    case 72:
-      k_trellis_decode_all<72u><<<grd, blk, 0, stream>>>(out_f16_u16);
-      break;
-    case 80:
-      k_trellis_decode_all<80u><<<grd, blk, 0, stream>>>(out_f16_u16);
-      break;
-    case 96:
-      k_trellis_decode_all<96u><<<grd, blk, 0, stream>>>(out_f16_u16);
-      break;
-    default:
-      return cudaErrorInvalidValue;
-  }
-  return cudaGetLastError();
-}
-
 cudaError_t launch_trellis_dense_gemv(int rate_n, const float* x, const uint32_t* trellis_u32,
                                       const uint16_t* suh_f16, const uint16_t* svh_f16,
                                       float* workspace, uint32_t* counters, float* y_out,

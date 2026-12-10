@@ -543,15 +543,16 @@ def verify_exported_checkpoint(
             if k_sz in headers and k_of in headers:
                 h_sz = _pread_arr(k_sz, np.dtype("<i8"))
                 h_of = _pread_arr(k_of, np.dtype("<i8"))
-                if h_sz.size != 16 or h_of.size != 16 or bool((h_sz <= 0).any()):
+                if h_sz.shape != (16,) or h_of.shape != (16,) or bool((h_sz <= 0).any()):
                     raise ValueError(
                         f"invalid PLE head vocab metadata: sizes={h_sz.tolist()} offsets={h_of.tolist()}"
                     )
-                meta_rows = int(np.max(h_of + h_sz))
-                if meta_rows != int(np.sum(h_sz)):
+                expect_of = np.cumsum(np.concatenate(([0], h_sz[:-1])), dtype=np.int64)
+                if not np.array_equal(h_of, expect_of):
                     raise ValueError(
-                        f"non-contiguous PLE head layout: sum(sizes)={int(np.sum(h_sz))} != max(off+size)={meta_rows}"
+                        f"non-contiguous PLE head layout: offsets={h_of.tolist()} != expected {expect_of.tolist()}"
                     )
+                meta_rows = int(np.sum(h_sz))
                 if meta_rows != expected_ple_rows:
                     raise ValueError(
                         f"PLE aux_container total_rows={expected_ple_rows} != metadata rows={meta_rows}"

@@ -7,7 +7,7 @@ This document is the release and compatibility contract for EraLLM (`erallm/eral
 EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR.MINOR.PATCH` at and after `1.0.0`) across all workspace Rust crates (`erallm`, `erallm-format`, `erallm-runtime`, `erallm-assets`, `erallm-tokenizer`, `erallm-metal`, `erallm-cuda`, `erallm-server`), Python packages (`erallm`, `erallm-format`, `erallm-quant`, `erallm-eval`), and Git tags (`v0.X.Y`).
 
 - Until `1.0.0`, **`0.MINOR` is the breaking digit** and **`0.x.PATCH` is a backwards-compatible fix**. Cargo's default caret requirement (`^0.1.0`) enforces this automatically (`>=0.1.0, <0.2.0`).
-- PyPI / PEP 440 resolvers do not treat `0.MINOR` as breaking automatically. Internal Python dependencies pin `erallm-format>=0.1.0,<0.2.0`; downstream Python users on `0.x` should pin `~=0.1.0` or `<0.2.0`.
+- PyPI / PEP 440 resolvers do not treat `0.MINOR` as breaking automatically. Internal Python dependencies pin `erallm-format>=0.1.x,<0.2.0` (the current lockstep `0.1.x` release); downstream Python users on `0.x` should pin `~=0.1.0` or `<0.2.0`.
 - **On-disk Checkpoint format (`erallm-checkpoint` v1) is versioned independently** from `0.x` software releases. Immutable **Codec** IDs (`trellis-w15`, `affine`, `raw`), the `trellis-w15` codebook digest (`37f72431`), and the `Q4PLES1` container magic are never mutated in place ([ADR-0003](docs/adr/0003-immutable-codec-identifiers.md)). Any published native v1 **Checkpoint** (`format_version: 1`) remains readable across `0.x` and `1.x` releases that support `format_version: 1`.
 
 ## What we consider breaking

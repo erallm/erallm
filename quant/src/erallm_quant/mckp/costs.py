@@ -125,12 +125,16 @@ def parse_layers(spec: str | None, n_layers: int) -> list[int] | None:
             a, b = (int(x) for x in tok.split("-", 1))
             if b < a:
                 raise ValueError(f"bad layer range {tok!r}")
+            if a < 0 or b >= n_l:
+                raise ValueError(f"--layers {spec!r}: range {tok!r} out of range [0, {n_l})")
             out.update(range(a, b + 1))
         else:
-            out.add(int(tok))
-    bad = sorted(x for x in out if not 0 <= x < n_l)
-    if bad or not out:
-        raise ValueError(f"--layers {spec!r}: empty or out of range [0, {n_l}) {bad}")
+            v = int(tok)
+            if not 0 <= v < n_l:
+                raise ValueError(f"--layers {spec!r}: layer {v} out of range [0, {n_l})")
+            out.add(v)
+    if not out:
+        raise ValueError(f"--layers {spec!r}: empty selection")
     return sorted(out)
 
 

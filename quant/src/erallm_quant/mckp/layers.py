@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from erallm_quant.config import check_not_tmp, check_read_path
 
 from .costs import (
     INFEASIBLE_COST,
@@ -49,6 +51,8 @@ def resolve_units_vector(
     units_by_layer_json: str | Path | None = None,
     pairs: tuple[tuple[int, int], ...] | None = None,
     require_file: bool = True,
+    allowed_read_roots: Iterable[str | Path] = (),
+    allow_prefix: bool = False,
 ) -> list[int] | None:
     """Resolve per-layer unit budgets from uniform int, explicit list, or plan JSON with optional pairs check."""
     n_l = _require_strict_int(n_layers, "n_layers", min_val=1)
@@ -59,11 +63,17 @@ def resolve_units_vector(
             _require_strict_int(u, f"units_by_layer[{i}]", min_val=0)
             for i, u in enumerate(units_by_layer)
         ]
+        if allow_prefix:
+            if len(ubl) < n_l:
+                raise ValueError(f"units_by_layer len {len(ubl)} < n_layers={n_l}")
+            return ubl[:n_l]
         if len(ubl) != n_l:
             raise ValueError(f"units_by_layer len {len(ubl)} != n_layers={n_l}")
         return ubl
     if units_by_layer_json is not None:
-        p = Path(units_by_layer_json)
+        p = check_read_path(
+            check_not_tmp(units_by_layer_json), allowed_read_roots, "units_by_layer_json"
+        )
         if not p.is_file():
             if require_file:
                 raise FileNotFoundError(f"missing units_by_layer_json: {p}")
@@ -97,6 +107,10 @@ def resolve_units_vector(
                 raise ValueError(
                     f"units_by_layer_json pairs {sorted(plan_pairs)} mismatch grid {list(pairs)}"
                 )
+        if allow_prefix:
+            if len(ubl) < n_l:
+                raise ValueError(f"units_by_layer len {len(ubl)} < n_layers={n_l}")
+            return ubl[:n_l]
         if len(ubl) != n_l:
             raise ValueError(f"units_by_layer len {len(ubl)} != n_layers={n_l}")
         return ubl
@@ -110,10 +124,17 @@ def resolve_units_by_layer(
     *,
     require_file: bool = False,
     check_pairs: bool = False,
+    allowed_read_roots: Iterable[str | Path] | None = None,
+    allow_prefix: bool = False,
 ) -> list[int] | None:
     """Resolve per-layer unit vector from a RecipeConfig-like object."""
     e = cfg.experts
     pairs = pair_grid_def(e.pair_grid)[0] if check_pairs else None
+    roots = (
+        getattr(cfg, "site_allowed_read_roots", ())
+        if allowed_read_roots is None
+        else allowed_read_roots
+    )
     return resolve_units_vector(
         n_layers=cfg.n_layers,
         units_per_layer=e.units_per_layer,
@@ -121,6 +142,8 @@ def resolve_units_by_layer(
         units_by_layer_json=e.units_by_layer_json,
         pairs=pairs,
         require_file=require_file,
+        allowed_read_roots=roots,
+        allow_prefix=allow_prefix,
     )
 
 

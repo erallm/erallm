@@ -291,6 +291,3 @@ pub fn edn(c: &Bu) -> String {
     s.push_str("}\n");
     s
 }
-
-mod bench;
-pub use bench::bench;
