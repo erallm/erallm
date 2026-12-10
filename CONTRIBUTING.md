@@ -59,6 +59,7 @@ Optional git hooks: `git config core.hooksPath .githooks` (zero-dependency `comm
 
 - `.github/workflows/ci.yml` uses zero secrets and runs on fork pull requests. `changes`, `hygiene`, `secret-scan`, and `ci-summary` always run; `rust-*`, `python` / `python-torch`, `cxx-format`, and `conformance` run when their respective Rust, Python, or C++/CUDA path filters match (PRs touching only unrelated files skip unaffected language jobs).
 - `.github/workflows/site.yml` triggers only on `website/**` or `.github/workflows/site.yml` changes; on fork pull requests it builds and verifies the static site and skips Cloudflare Pages deployment when secrets are absent.
+- `.github/workflows/rerun-unacquired.yml` re-runs a `ci.yml` or `release-binaries.yml` job only when GitHub cancelled it before any hosted runner picked it up (zero steps, typically the macOS arm64 job after 15 minutes in queue). It stops after 5 attempts and never retries a job that ran and failed, so you do not need to push an empty commit to recover from a runner outage.
 
 ## Finding work
 
