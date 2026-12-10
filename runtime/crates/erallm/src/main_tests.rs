@@ -1,11 +1,33 @@
 //! Unit tests for the `erallm` binary entrypoint.
 
 use super::*;
-use crate::cli::{parse_args, HelpTopic};
+use crate::cli::{parse_args, HelpTopic, DEPRECATION_DEFAULT_HELLO_PROMPT};
 use erallm_runtime::SpeculativeMode;
 
 fn vec_s(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
+}
+
+fn default_run_cmd(load: LoadArgs, prompt: Option<String>) -> RunCmd {
+    RunCmd {
+        load,
+        prompt,
+        system: None,
+        max_tokens: 16,
+        temperature: 0.0,
+        top_p: 1.0,
+        top_k: 0,
+        min_p: 0.0,
+        repetition_penalty: 1.0,
+        presence_penalty: 0.0,
+        frequency_penalty: 0.0,
+        seed: None,
+        stop: Vec::new(),
+        ignore_eos: false,
+        chat_template: true,
+        enable_thinking: None,
+        reasoning_effort: None,
+    }
 }
 
 #[test]
@@ -95,8 +117,10 @@ fn check_self_test_and_mock_run_execute_0gpu() {
         dump_msl: None,
         dump_stq_msl: None,
         arch: "qwen4-35b".into(),
-        checkpoint_dir: None,
+        model: None,
+        offline: false,
         json: false,
+        deprecations: Vec::new(),
     })
     .expect("0-gpu self check");
 
@@ -111,8 +135,18 @@ fn check_self_test_and_mock_run_execute_0gpu() {
         prompt_file: None,
         gen_len: 4,
         reps: 2,
+        json: false,
     })
     .expect("0-gpu mock bench");
+    run_bench(&BenchCmd {
+        load: load.clone(),
+        prompt_len: 8,
+        prompt_file: None,
+        gen_len: 4,
+        reps: 2,
+        json: true,
+    })
+    .expect("0-gpu mock bench json");
 
     assert_eq!(
         build_bench_prompt_ids(5, Some(&[10, 20, 30])).unwrap(),
@@ -160,17 +194,12 @@ fn check_self_test_and_mock_run_execute_0gpu() {
         assert!(parse_args_os(&raw).is_err());
     }
 
-    run_generate(&RunCmd {
-        load,
-        prompt: "hi".into(),
-        max_tokens: 16,
-        temperature: 0.0,
-        ignore_eos: false,
-        chat_template: true,
-        enable_thinking: None,
-        reasoning_effort: None,
-    })
-    .expect("0-gpu mock generate");
+    let mut run_cmd = default_run_cmd(load, Some("hi".into()));
+    run_cmd.system = Some("Be concise.".into());
+    run_cmd.stop = vec!["mock".into()];
+    run_cmd.seed = Some(7);
+    run_generate(&run_cmd).expect("0-gpu mock generate with system/stop/seed");
+
     let v = version_text().unwrap();
     assert!(
         v.starts_with(&format!("erallm {}\n", env!("CARGO_PKG_VERSION"))),
@@ -178,6 +207,64 @@ fn check_self_test_and_mock_run_execute_0gpu() {
     );
     assert!(v.contains("format: erallm-checkpoint v1"), "{v}");
     assert!(v.contains("codebook: trellis-w15 "), "{v}");
+}
+
+#[test]
+fn run_prompt_input_handles_explicit_piped_stdin_and_tty_deprecation() {
+    let (p, w) = resolve_run_prompt_input(Some("explicit"), false, || {
+        panic!("explicit prompt must not read stdin")
+    })
+    .unwrap();
+    assert_eq!(p, "explicit");
+    assert_eq!(w, None);
+
+    let (p, w) = resolve_run_prompt_input(None, false, || Ok("piped line\r\n".into())).unwrap();
+    assert_eq!(p, "piped line");
+    assert_eq!(w, None);
+
+    assert!(resolve_run_prompt_input(None, false, || Ok("\n\r\n".into())).is_err());
+    assert!(resolve_run_prompt_input(None, false, || Ok(String::new())).is_err());
+
+    let (p, w) = resolve_run_prompt_input(None, true, || {
+        panic!("TTY fallback must not block reading stdin")
+    })
+    .unwrap();
+    assert_eq!(p, "Hello");
+    assert_eq!(w, Some(DEPRECATION_DEFAULT_HELLO_PROMPT));
+}
+
+#[test]
+fn render_run_prompt_includes_system_message() {
+    let mut cmd = default_run_cmd(LoadArgs::default(), Some("user question".into()));
+    cmd.system = Some("Answer in one sentence.".into());
+    let (rendered, thinking) = render_run_prompt(&cmd, "user question").unwrap();
+    assert!(thinking);
+    assert!(rendered.contains("Answer in one sentence."), "{rendered}");
+    assert!(rendered.contains("user question"), "{rendered}");
+}
+
+#[test]
+fn bench_json_schema_has_all_required_fields() {
+    let row = format_bench_rep_json(&BenchRepRow {
+        rep: 0,
+        backend: "mock",
+        prompt_tokens: 16,
+        completion_tokens: 4,
+        prefill_secs: 0.25,
+        decode_secs: 0.5,
+        prefill_tps: 64.0,
+        decode_tps: 6.0,
+        hash: 0x0123_4567_89ab_cdef,
+    });
+    assert_eq!(row["rep"], 0);
+    assert_eq!(row["backend"], "mock");
+    assert_eq!(row["prompt_tokens"], 16);
+    assert_eq!(row["completion_tokens"], 4);
+    assert_eq!(row["prefill_secs"], 0.25);
+    assert_eq!(row["decode_secs"], 0.5);
+    assert_eq!(row["prefill_tps"], 64.0);
+    assert_eq!(row["decode_tps"], 6.0);
+    assert_eq!(row["hash"], "0123456789abcdef");
 }
 
 #[cfg(unix)]
@@ -226,7 +313,7 @@ fn check_native_checkpoint_contract_0gpu() {
     match parse_args(&vec_s(&["check", "--checkpoint", "x", "--json"])).unwrap() {
         Command::Check(c) => {
             assert!(c.json);
-            assert_eq!(c.checkpoint_dir.as_deref(), Some(Path::new("x")));
+            assert_eq!(c.model.as_deref(), Some("x"));
         }
         other => panic!("unexpected: {other:?}"),
     }

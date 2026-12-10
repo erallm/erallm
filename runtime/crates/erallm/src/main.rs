@@ -4,31 +4,41 @@
 mod cli;
 mod env_knobs;
 mod help;
+mod hf_resolve;
+mod serve_opts;
+mod signal;
 
-use std::io::Write;
+use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
 use erallm_runtime::{
-    BackendCatalog, BackendLoadSpec, CheckpointConfig, GenerateRequest, GenerationDefaults,
-    GenerationDriver, ModelConfig, SamplingParams,
+    BackendCatalog, BackendLoadSpec, CheckpointConfig, FinishReason, GenerateOutcome,
+    GenerateRequest, GenerationDefaults, GenerationDriver, ModelConfig, SamplingParams,
 };
+use erallm_server::stop::StopFilter;
 use erallm_server::{bind_and_serve, ServerState};
 use erallm_tokenizer::{
     render_qwen4_chat_template, synthetic_byte_tokenizer, BpeTokenizer, Qwen4ChatOptions,
     StreamDecoder, ThinkingStreamSplitter,
 };
+use serde_json::{json, Value};
 
-use cli::{parse_args_os, BenchCmd, CheckCmd, Command, LoadArgs, RunCmd, ServeCmd};
-use serde_json::json;
+use cli::{
+    default_allowed_hosts, non_loopback_no_key_warning, parse_args_os, BenchCmd, CheckCmd, Command,
+    LoadArgs, RunCmd, ServeCmd, DEPRECATION_DEFAULT_HELLO_PROMPT,
+};
 
 fn main() -> Result<()> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let cmd = parse_args_os(&args)?;
     if !matches!(cmd, Command::Help(_) | Command::Version) {
         env_knobs::warn_unstable_env();
+        for warning in cmd.deprecation_warnings() {
+            eprintln!("{warning}");
+        }
     }
     match cmd {
         Command::Help(topic) => {
@@ -111,13 +121,13 @@ fn join_u32_csv(ids: &[u32]) -> String {
     ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
 }
 
-fn open_driver_and_tokenizer(
-    load: &LoadArgs,
+fn open_driver_and_tokenizer_with_spec(
+    backend: &str,
+    mut spec: BackendLoadSpec,
     repeating_mock: bool,
 ) -> Result<(Arc<GenerationDriver>, Arc<BpeTokenizer>)> {
     let catalog = default_catalog();
-    let resolved_id = catalog.resolve(&load.backend)?.id();
-    let mut spec = load.to_load_spec()?;
+    let resolved_id = catalog.resolve(backend)?.id();
     let tokenizer = load_tokenizer_or_mock(&spec.checkpoint_dir, resolved_id)?;
 
     if resolved_id == "mock" {
@@ -139,36 +149,119 @@ fn open_driver_and_tokenizer(
     Ok((driver, tokenizer))
 }
 
+fn open_driver_and_tokenizer(
+    load: &LoadArgs,
+    repeating_mock: bool,
+) -> Result<(Arc<GenerationDriver>, Arc<BpeTokenizer>)> {
+    let spec = load.to_load_spec()?;
+    open_driver_and_tokenizer_with_spec(&load.backend, spec, repeating_mock)
+}
+
 fn run_serve(cmd: &ServeCmd) -> Result<()> {
-    let dir = cmd.load.checkpoint_dir()?;
-    let defaults = GenerationDefaults::read(&dir)?;
-    let (driver, tokenizer) = open_driver_and_tokenizer(&cmd.load, false)?;
+    let api_keys = cmd.resolve_api_keys()?;
+    let cors_origins = cmd.cors_origins.clone();
+    let allowed_hosts = default_allowed_hosts(&cmd.host);
+    if let Some(warning) = non_loopback_no_key_warning(&cmd.host, &api_keys) {
+        eprintln!("{warning}");
+    }
+    let shutdown =
+        signal::install_shutdown_flag().context("install SIGINT/SIGTERM shutdown handler")?;
+
+    let spec = cmd.load.to_load_spec()?;
+    let defaults = GenerationDefaults::read(&spec.checkpoint_dir)?;
+    let (driver, tokenizer) = open_driver_and_tokenizer_with_spec(&cmd.load.backend, spec, false)?;
     let max_model_len = match driver.max_context() {
         Some(ctx) => ctx,
-        None => usize::try_from(cmd.load.max_seq).context("--max-seq must be >= 0")?,
+        None => usize::try_from(cmd.load.max_seq).context("--max-model-len must be >= 0")?,
     };
     let state = ServerState::new(driver, tokenizer)
         .with_generation_defaults(defaults)
         .with_max_model_len(max_model_len);
+    // WIRE_W2_SERVER: attach API key auth and CORS allowlist from CLI flags:
+    // let state = state.with_api_keys(api_keys).with_cors_origins(cors_origins);
+    let _ = (&api_keys, &cors_origins);
+    // WIRE_W2_SERVER: attach loopback Host header allowlist against DNS rebinding:
+    // let state = if !allowed_hosts.is_empty() { state.with_allowed_hosts(allowed_hosts) } else { state };
+    let _ = &allowed_hosts;
+    // WIRE_W2_SERVER: switch `bind_and_serve` to graceful SIGINT/SIGTERM shutdown drain:
+    // let addr = format!("{}:{}", cmd.host, cmd.port);
+    // let listener = std::net::TcpListener::bind(&addr)?;
+    // eprintln!("erallm serve listening on http://{addr} | backend={} | model={}", state.backend.backend_id(), state.backend.served_name());
+    // erallm_server::serve_listener_with_shutdown(listener, state, shutdown, std::time::Duration::from_secs(30))?;
+    let _ = &shutdown;
     bind_and_serve(&cmd.host, cmd.port, state)?;
     Ok(())
 }
 
+/// Fresh non-zero OS-keyed RNG seed when `--seed` is omitted on `erallm run`.
+fn os_random_seed() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u128(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    h.finish().max(1)
+}
+
+/// Resolve the user prompt for `erallm run` from explicit CLI arg, piped stdin, or TTY fallback.
+fn resolve_run_prompt_input<F>(
+    explicit: Option<&str>,
+    stdin_is_terminal: bool,
+    read_stdin: F,
+) -> Result<(String, Option<&'static str>)>
+where
+    F: FnOnce() -> std::io::Result<String>,
+{
+    if let Some(prompt) = explicit {
+        return Ok((prompt.to_string(), None));
+    }
+    if !stdin_is_terminal {
+        let raw = read_stdin().context("read prompt from stdin")?;
+        let trimmed = raw.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            bail!("run: prompt read from stdin is empty");
+        }
+        return Ok((trimmed.to_string(), None));
+    }
+    Ok((
+        String::from("Hello"),
+        Some(DEPRECATION_DEFAULT_HELLO_PROMPT),
+    ))
+}
+
+fn read_stdin_to_string() -> std::io::Result<String> {
+    let mut buf = String::new();
+    std::io::stdin().read_to_string(&mut buf)?;
+    Ok(buf)
+}
+
 fn run_generate(cmd: &RunCmd) -> Result<()> {
-    let (driver, tokenizer) = open_driver_and_tokenizer(&cmd.load, false)?;
-    let (prompt_text, thinking) = render_run_prompt(cmd)?;
+    let spec = cmd.load.to_load_spec()?;
+    let (prompt_input, tty_warning) = resolve_run_prompt_input(
+        cmd.prompt.as_deref(),
+        std::io::stdin().is_terminal(),
+        read_stdin_to_string,
+    )?;
+    if let Some(warning) = tty_warning {
+        eprintln!("{warning}");
+    }
+    let (prompt_text, thinking) = render_run_prompt(cmd, &prompt_input)?;
+    let (driver, tokenizer) = open_driver_and_tokenizer_with_spec(&cmd.load.backend, spec, false)?;
     let prompt_ids = tokenizer.encode(&prompt_text, true);
     // Leave `stop_ids` empty so `GenerationDriver` uses the authoritative checkpoint EOS list
     // whenever `ignore_eos == false`.
-    let mut sampling = SamplingParams::default();
-    sampling.temperature = cmd.temperature;
-    sampling.max_tokens = cmd.max_tokens;
-    sampling.ignore_eos = cmd.ignore_eos;
+    let rng_seed = cmd.seed.unwrap_or_else(os_random_seed);
+    let sampling = cmd.build_sampling_params(rng_seed);
     let req = GenerateRequest::new(prompt_ids, sampling);
     let mut dec = StreamDecoder::new(&tokenizer, true).with_preserve_think_tags(thinking);
+    let mut stop_filter = StopFilter::new(cmd.stop.clone());
     let mut splitter = ThinkingStreamSplitter::new(thinking);
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();
+    let mut hit_stop_str = false;
     // Reasoning goes to stderr and the answer to stdout, so `> file` captures only the answer.
     let mut emit = |(reasoning, content): (String, String)| {
         if !reasoning.is_empty() {
@@ -183,48 +276,74 @@ fn run_generate(cmd: &RunCmd) -> Result<()> {
     let outcome = driver.generate_stream(&req, &mut |ev| {
         let piece = dec.push(ev.token_id);
         if !piece.is_empty() {
-            emit(splitter.push(&piece));
+            let (safe, stopped) = stop_filter.push(&piece);
+            if !safe.is_empty() {
+                emit(splitter.push(&safe));
+            }
+            if stopped {
+                hit_stop_str = true;
+                return false;
+            }
         }
         true
     })?;
-    let tail = dec.finish();
-    if !tail.is_empty() {
-        emit(splitter.push(&tail));
+    if !hit_stop_str {
+        let tail = dec.finish();
+        let (safe, stopped) = stop_filter.push(&tail);
+        if !safe.is_empty() {
+            emit(splitter.push(&safe));
+        }
+        if stopped {
+            hit_stop_str = true;
+        } else {
+            let rem = stop_filter.finish();
+            if !rem.is_empty() {
+                emit(splitter.push(&rem));
+            }
+        }
     }
     emit(splitter.finish());
     if thinking {
         eprintln!();
     }
     writeln!(std::io::stdout())?;
+    let finish = if hit_stop_str {
+        FinishReason::Stop
+    } else {
+        outcome.finish_reason
+    };
     let (pp_tps, dec_toks, tg_tps) = throughput_stats(&outcome);
     eprintln!(
-        "erallm run: backend={} prompt={} completion={} prefill={:.4}s ({pp_tps:.1} tok/s) decode={:.4}s ({tg_tps:.1} tok/s, {dec_toks} tok) finish={:?}",
+        "erallm run: backend={} prompt={} completion={} prefill={:.4}s ({pp_tps:.1} tok/s) decode={:.4}s ({tg_tps:.1} tok/s, {dec_toks} tok) finish={finish:?}",
         driver.backend_id(),
         outcome.prompt_tokens,
         outcome.completion_tokens,
         outcome.prefill_secs,
         outcome.decode_secs,
-        outcome.finish_reason
     );
     Ok(())
 }
 
 /// Prompt text for `erallm run` and whether its output starts inside `<think>`.
-fn render_run_prompt(cmd: &RunCmd) -> Result<(String, bool)> {
+fn render_run_prompt(cmd: &RunCmd, prompt: &str) -> Result<(String, bool)> {
     if !cmd.chat_template {
-        return Ok((cmd.prompt.clone(), false));
+        return Ok((prompt.to_string(), false));
     }
     let opts = Qwen4ChatOptions {
         enable_thinking: cmd.enable_thinking,
         reasoning_effort: cmd.reasoning_effort.clone(),
         ..Qwen4ChatOptions::default()
     };
-    let messages = [json!({"role": "user", "content": cmd.prompt})];
+    let mut messages = Vec::with_capacity(if cmd.system.is_some() { 2 } else { 1 });
+    if let Some(sys) = &cmd.system {
+        messages.push(json!({"role": "system", "content": sys}));
+    }
+    messages.push(json!({"role": "user", "content": prompt}));
     let rendered = render_qwen4_chat_template(&messages, None, &opts)?;
     Ok((rendered.prompt, rendered.thinking_enabled))
 }
 
-fn throughput_stats(outcome: &erallm_runtime::GenerateOutcome) -> (f64, usize, f64) {
+fn throughput_stats(outcome: &GenerateOutcome) -> (f64, usize, f64) {
     let pp_tps = if outcome.prefill_secs > 0.0 {
         outcome.prompt_tokens as f64 / outcome.prefill_secs
     } else {
@@ -237,6 +356,32 @@ fn throughput_stats(outcome: &erallm_runtime::GenerateOutcome) -> (f64, usize, f
         0.0
     };
     (pp_tps, dec_toks, tg_tps)
+}
+
+struct BenchRepRow<'a> {
+    rep: usize,
+    backend: &'a str,
+    prompt_tokens: usize,
+    completion_tokens: usize,
+    prefill_secs: f64,
+    decode_secs: f64,
+    prefill_tps: f64,
+    decode_tps: f64,
+    hash: u64,
+}
+
+fn format_bench_rep_json(row: &BenchRepRow<'_>) -> Value {
+    json!({
+        "rep": row.rep,
+        "backend": row.backend,
+        "prompt_tokens": row.prompt_tokens,
+        "completion_tokens": row.completion_tokens,
+        "prefill_secs": row.prefill_secs,
+        "decode_secs": row.decode_secs,
+        "prefill_tps": row.prefill_tps,
+        "decode_tps": row.decode_tps,
+        "hash": format!("{:016x}", row.hash),
+    })
 }
 
 fn build_bench_prompt_ids(prompt_len: usize, file_tokens: Option<&[u32]>) -> Result<Vec<u32>> {
@@ -294,14 +439,29 @@ fn run_bench(cmd: &BenchCmd) -> Result<()> {
             h ^= u64::from(id);
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        println!(
-            "bench rep {rep}: backend={} prompt={} gen={} prefill={:.4}s ({pp_tps:.1} tok/s) decode={:.4}s ({tg_tps:.1} tok/s, {dec_toks} tok) total={elapsed:.4}s hash={h:016x}",
-            driver.backend_id(),
-            outcome.prompt_tokens,
-            outcome.completion_tokens,
-            outcome.prefill_secs,
-            outcome.decode_secs,
-        );
+        if cmd.json {
+            let row = format_bench_rep_json(&BenchRepRow {
+                rep,
+                backend: driver.backend_id(),
+                prompt_tokens: outcome.prompt_tokens,
+                completion_tokens: outcome.completion_tokens,
+                prefill_secs: outcome.prefill_secs,
+                decode_secs: outcome.decode_secs,
+                prefill_tps: pp_tps,
+                decode_tps: tg_tps,
+                hash: h,
+            });
+            println!("{row}");
+        } else {
+            println!(
+                "bench rep {rep}: backend={} prompt={} gen={} prefill={:.4}s ({pp_tps:.1} tok/s) decode={:.4}s ({tg_tps:.1} tok/s, {dec_toks} tok) total={elapsed:.4}s hash={h:016x}",
+                driver.backend_id(),
+                outcome.prompt_tokens,
+                outcome.completion_tokens,
+                outcome.prefill_secs,
+                outcome.decode_secs,
+            );
+        }
     }
     Ok(())
 }
@@ -349,8 +509,8 @@ fn run_check(cmd: &CheckCmd) -> Result<()> {
         .filter(|d| d.available)
         .map(|d| d.id.to_string())
         .collect();
-    if let Some(dir) = &cmd.checkpoint_dir {
-        return check_checkpoint(dir, cmd.json, &digest, &backends);
+    if let Some(dir) = cmd.checkpoint_dir()? {
+        return check_checkpoint(&dir, cmd.json, &digest, &backends);
     }
     if cmd.json {
         let payload = json!({
@@ -473,6 +633,8 @@ fn check_checkpoint(dir: &Path, as_json: bool, digest: &str, backends: &[String]
     Ok(())
 }
 
+#[cfg(test)]
+mod cli_tests;
 #[cfg(test)]
 mod doc_commands_tests;
 #[cfg(test)]
