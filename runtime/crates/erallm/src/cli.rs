@@ -268,6 +268,7 @@ pub struct ServeCmd {
     pub api_key_files: Vec<PathBuf>,
     pub cors_origins: Vec<String>,
     pub allowed_hosts: Vec<String>,
+    pub max_body_bytes: usize,
 }
 
 impl ServeCmd {
@@ -407,6 +408,7 @@ fn parse_serve(args: &[String]) -> Result<Command> {
     let mut api_key_files: Vec<PathBuf> = Vec::new();
     let mut cors_origins: Vec<String> = Vec::new();
     let mut allowed_hosts: Vec<String> = Vec::new();
+    let mut max_body_bytes: usize = erallm_server::DEFAULT_MAX_BODY_BYTES;
 
     let mut i = 0;
     while i < args.len() {
@@ -446,10 +448,16 @@ fn parse_serve(args: &[String]) -> Result<Command> {
                     }
                     allowed_hosts.push(h.to_string());
                 }
+                "--max-body-bytes" => {
+                    max_body_bytes = parse_next(args, &mut i, "--max-body-bytes")?;
+                }
                 other => bail!("serve: unknown argument '{other}'"),
             }
         }
         i += 1;
+    }
+    if max_body_bytes == 0 {
+        bail!("--max-body-bytes must be >= 1");
     }
     load.validate()?;
     Ok(Command::Serve(ServeCmd {
@@ -460,6 +468,7 @@ fn parse_serve(args: &[String]) -> Result<Command> {
         api_key_files,
         cors_origins,
         allowed_hosts,
+        max_body_bytes,
     }))
 }
 

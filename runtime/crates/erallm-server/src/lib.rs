@@ -35,6 +35,7 @@ use security::{CorsHeaders, SecurityConfig};
 use serde_json::json;
 
 pub use handlers::parse_ignore_eos;
+pub use http::DEFAULT_MAX_BODY_BYTES;
 pub use response_format::{
     parse_response_format, validate_json_schema_subset, JsonSchemaSpec, ResponseFormat,
 };
@@ -80,6 +81,7 @@ pub struct ServerState {
     pub max_model_len: Option<usize>,
     security: Arc<SecurityConfig>,
     max_concurrent_conns: usize,
+    max_body_bytes: usize,
 }
 
 impl ServerState {
@@ -96,6 +98,7 @@ impl ServerState {
             max_model_len,
             security: Arc::new(SecurityConfig::default()),
             max_concurrent_conns: MAX_CONCURRENT_CONNS,
+            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         }
     }
 
@@ -148,6 +151,14 @@ impl ServerState {
         self
     }
 
+    /// Configure the maximum HTTP request body size in bytes before returning HTTP 413
+    /// (clamped to at least `1`; defaults to [`DEFAULT_MAX_BODY_BYTES`]).
+    #[must_use]
+    pub fn with_max_body_bytes(mut self, max_body_bytes: usize) -> Self {
+        self.max_body_bytes = max_body_bytes.max(1);
+        self
+    }
+
     /// Configured API keys (empty when authentication is disabled).
     pub fn api_keys(&self) -> &[String] {
         &self.security.api_keys
@@ -166,6 +177,11 @@ impl ServerState {
     /// Maximum concurrent active HTTP connections allowed before returning HTTP 503.
     pub fn max_concurrent_conns(&self) -> usize {
         self.max_concurrent_conns
+    }
+
+    /// Maximum HTTP request body size in bytes before returning HTTP 413.
+    pub fn max_body_bytes(&self) -> usize {
+        self.max_body_bytes
     }
 
     pub(crate) fn effective_max_model_len(&self) -> Option<usize> {
@@ -282,7 +298,9 @@ pub fn handle_connection_with_timeouts(
     read_timeout: Duration,
     write_timeout: Duration,
 ) {
-    let fallback_cors = state.default_cors_headers();
+    let fallback_cors = state
+        .default_cors_headers()
+        .with_request_id(security::generate_request_id());
     if read_timeout.is_zero() || write_timeout.is_zero() {
         http::write_error_with_cors(
             &mut stream,
@@ -307,23 +325,27 @@ pub fn handle_connection_with_timeouts(
         return;
     }
 
+    let max_body_bytes = state.max_body_bytes();
     let read_deadline = Instant::now() + read_timeout;
-    let (mut req, pending_body) = match http::read_http_head_checked(&mut stream, read_deadline) {
-        Ok(Some(pair)) => pair,
-        Ok(None) => return,
-        Err(err) => {
-            http::write_error_with_cors(
-                &mut stream,
-                err.status,
-                err.reason,
-                &err.message,
-                &fallback_cors,
-            );
-            finish_early_reject(&mut stream);
-            return;
-        }
-    };
+    let (mut req, pending_body) =
+        match http::read_http_head_checked(&mut stream, read_deadline, max_body_bytes) {
+            Ok(Some(pair)) => pair,
+            Ok(None) => return,
+            Err(err) => {
+                http::write_error_with_cors(
+                    &mut stream,
+                    err.status,
+                    err.reason,
+                    &err.message,
+                    &fallback_cors,
+                );
+                finish_early_reject(&mut stream);
+                return;
+            }
+        };
+    let req_id = security::resolve_request_id(req.header("x-request-id"));
     let (cors, preflight_forbidden) = state.security.resolve_cors(req.header("origin"));
+    let cors = cors.with_request_id(req_id);
     if !state.security.is_host_allowed(&req) {
         let spec = http::ErrorSpec {
             status: 403,
@@ -367,7 +389,7 @@ pub fn handle_connection_with_timeouts(
         finish_early_reject(&mut stream);
         return;
     }
-    req.body = match http::read_http_body_checked(&mut stream, pending_body) {
+    req.body = match http::read_http_body_checked(&mut stream, pending_body, max_body_bytes) {
         Ok(b) => b,
         Err(err) => {
             http::write_error_with_cors(&mut stream, err.status, err.reason, &err.message, &cors);
@@ -505,7 +527,9 @@ pub fn serve_listener_with_shutdown(
                 let _ = stream.set_nonblocking(false);
                 if !try_acquire_conn(&active, max_conns) {
                     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                    let cors = state.default_cors_headers();
+                    let cors = state
+                        .default_cors_headers()
+                        .with_request_id(security::generate_request_id());
                     let spec = http::ErrorSpec {
                         status: 503,
                         reason: "Service Unavailable",

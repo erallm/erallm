@@ -163,7 +163,8 @@ fn run_serve(cmd: &ServeCmd) -> Result<()> {
     let mut state = ServerState::new(driver, tokenizer)
         .with_generation_defaults(defaults)
         .with_api_keys(api_keys)
-        .with_cors_origins(cors_origins);
+        .with_cors_origins(cors_origins)
+        .with_max_body_bytes(cmd.max_body_bytes);
     if state.max_model_len.is_none() && cmd.load.max_seq_explicit {
         let explicit_len = usize::try_from(cmd.load.max_seq)
             .ok()

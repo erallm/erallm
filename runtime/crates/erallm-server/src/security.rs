@@ -3,9 +3,11 @@
 
 use crate::http::HttpRequest;
 
-/// Resolved CORS response headers for a single HTTP request.
+/// Maximum accepted byte length for a client-supplied `X-Request-Id` header.
+pub(crate) const MAX_REQUEST_ID_BYTES: usize = 128;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CorsHeaders {
+enum CorsPolicy {
     /// Default backwards-compatible wildcard (`Access-Control-Allow-Origin: *`).
     Wildcard,
     /// Matched allowlisted origin (`Access-Control-Allow-Origin: <origin>` + `Vary: Origin`).
@@ -14,23 +16,87 @@ pub(crate) enum CorsHeaders {
     VaryOnly,
 }
 
+/// Resolved CORS and correlation response headers for a single HTTP request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CorsHeaders {
+    policy: CorsPolicy,
+    request_id: Option<String>,
+}
+
 impl CorsHeaders {
-    /// Format the CORS header lines (including trailing `\r\n` for each line, or empty).
+    pub(crate) fn wildcard() -> Self {
+        Self {
+            policy: CorsPolicy::Wildcard,
+            request_id: None,
+        }
+    }
+
+    pub(crate) fn allow_origin(origin: String) -> Self {
+        Self {
+            policy: CorsPolicy::AllowOrigin(origin),
+            request_id: None,
+        }
+    }
+
+    pub(crate) fn vary_only() -> Self {
+        Self {
+            policy: CorsPolicy::VaryOnly,
+            request_id: None,
+        }
+    }
+
+    pub(crate) fn with_request_id(mut self, request_id: String) -> Self {
+        self.request_id = Some(request_id);
+        self
+    }
+
+    /// Format the CORS and `X-Request-Id` header lines (including trailing `\r\n`).
     pub(crate) fn write_headers(&self, out: &mut String) {
-        match self {
-            Self::Wildcard => {
+        match &self.policy {
+            CorsPolicy::Wildcard => {
                 out.push_str("Access-Control-Allow-Origin: *\r\n");
             }
-            Self::AllowOrigin(origin) => {
+            CorsPolicy::AllowOrigin(origin) => {
                 out.push_str("Access-Control-Allow-Origin: ");
                 out.push_str(origin);
                 out.push_str("\r\nVary: Origin\r\n");
             }
-            Self::VaryOnly => {
+            CorsPolicy::VaryOnly => {
                 out.push_str("Vary: Origin\r\n");
             }
         }
+        if let Some(id) = &self.request_id {
+            out.push_str("X-Request-Id: ");
+            out.push_str(id);
+            out.push_str("\r\n");
+            if !matches!(self.policy, CorsPolicy::VaryOnly) {
+                out.push_str("Access-Control-Expose-Headers: X-Request-Id\r\n");
+            }
+        }
     }
+}
+
+/// Generate a globally unique request correlation ID (`req_<24_lowercase_hex>`).
+pub(crate) fn generate_request_id() -> String {
+    let raw = erallm_tokenizer::generate_tool_call_id();
+    match raw.strip_prefix("call_") {
+        Some(hex) => format!("req_{hex}"),
+        None => format!("req_{raw}"),
+    }
+}
+
+/// Echo a valid client-supplied `X-Request-Id` (1..=128 printable non-whitespace ASCII bytes)
+/// or generate a fresh correlation ID when absent or unsafe.
+pub(crate) fn resolve_request_id(raw: Option<&str>) -> String {
+    if let Some(candidate) = raw.map(str::trim) {
+        if !candidate.is_empty()
+            && candidate.len() <= MAX_REQUEST_ID_BYTES
+            && candidate.bytes().all(|b| (0x21..=0x7E).contains(&b))
+        {
+            return candidate.to_string();
+        }
+    }
+    generate_request_id()
 }
 
 /// Immutable security policy shared across connections via [`std::sync::Arc`].
@@ -79,9 +145,9 @@ impl SecurityConfig {
     /// Fallback CORS headers used when request headers could not be parsed (e.g. 414/431/503).
     pub(crate) fn default_cors_headers(&self) -> CorsHeaders {
         if self.cors_origins.is_empty() || self.cors_origins.iter().any(|o| o == "*") {
-            CorsHeaders::Wildcard
+            CorsHeaders::wildcard()
         } else {
-            CorsHeaders::VaryOnly
+            CorsHeaders::vary_only()
         }
     }
 
@@ -90,22 +156,22 @@ impl SecurityConfig {
     /// Returns `(headers, preflight_forbidden)`.
     pub(crate) fn resolve_cors(&self, origin: Option<&str>) -> (CorsHeaders, bool) {
         if self.cors_origins.is_empty() || self.cors_origins.iter().any(|o| o == "*") {
-            return (CorsHeaders::Wildcard, false);
+            return (CorsHeaders::wildcard(), false);
         }
         let Some(raw_origin) = origin.map(str::trim).filter(|o| !o.is_empty()) else {
-            return (CorsHeaders::VaryOnly, false);
+            return (CorsHeaders::vary_only(), false);
         };
         if raw_origin.contains(['\r', '\n']) {
-            return (CorsHeaders::VaryOnly, true);
+            return (CorsHeaders::vary_only(), true);
         }
         let allowed = self
             .cors_origins
             .iter()
             .any(|allowed| !allowed.is_empty() && raw_origin.eq_ignore_ascii_case(allowed));
         if allowed {
-            (CorsHeaders::AllowOrigin(raw_origin.to_string()), false)
+            (CorsHeaders::allow_origin(raw_origin.to_string()), false)
         } else {
-            (CorsHeaders::VaryOnly, true)
+            (CorsHeaders::vary_only(), true)
         }
     }
 

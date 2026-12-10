@@ -472,3 +472,21 @@ fn normalize_bind_host_strips_ipv6_brackets_and_whitespace() {
     assert_eq!(normalize_bind_host("[::1]"), "::1");
     assert_eq!(normalize_bind_host(" [::1] "), "::1");
 }
+
+#[test]
+fn serve_max_body_bytes_defaults_parses_and_rejects_zero() {
+    let Command::Serve(def) = parse_args(&v(&["serve", "m"])).unwrap() else {
+        panic!("expected Serve");
+    };
+    assert_eq!(def.max_body_bytes, erallm_server::DEFAULT_MAX_BODY_BYTES);
+
+    let Command::Serve(custom) =
+        parse_args(&v(&["serve", "m", "--max-body-bytes", "1048576"])).unwrap()
+    else {
+        panic!("expected Serve");
+    };
+    assert_eq!(custom.max_body_bytes, 1_048_576);
+
+    assert!(parse_args(&v(&["serve", "m", "--max-body-bytes", "0"])).is_err());
+    assert!(parse_args(&v(&["serve", "m", "--max-body-bytes", "-1"])).is_err());
+}
