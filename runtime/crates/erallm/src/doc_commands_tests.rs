@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
 
-use crate::cli::{parse_args, resolve_model_ref, Command};
+use crate::cli::{parse_args, Command};
 use crate::help::{help_text, HelpTopic};
+use crate::hf_resolve::resolve_model_ref_offline_only;
 
 const LOCK_TEXT: &str = include_str!("../../../../docs/contract/commands.lock");
 const CLI_SRC: &str = include_str!("cli.rs");
@@ -29,23 +30,22 @@ fn validate_doc_command(argv: &[String], root: &Path) -> Result<()> {
     match parse_args(argv)? {
         Command::Serve(cmd) => {
             if let Some(raw) = &cmd.load.model {
-                resolve_model_ref(raw, exists)?;
+                resolve_model_ref_offline_only(raw, exists)?;
             }
         }
         Command::Run(cmd) => {
             if let Some(raw) = &cmd.load.model {
-                resolve_model_ref(raw, exists)?;
+                resolve_model_ref_offline_only(raw, exists)?;
             }
         }
         Command::Bench(cmd) => {
             if let Some(raw) = &cmd.load.model {
-                resolve_model_ref(raw, exists)?;
+                resolve_model_ref_offline_only(raw, exists)?;
             }
         }
         Command::Check(cmd) => {
-            if let Some(dir) = &cmd.checkpoint_dir {
-                let raw = dir.to_string_lossy();
-                resolve_model_ref(&raw, exists)?;
+            if let Some(raw) = &cmd.model {
+                resolve_model_ref_offline_only(raw, exists)?;
             }
         }
         Command::Version | Command::Help(_) => {}

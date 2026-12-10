@@ -19,13 +19,27 @@ pub const PFX: &str = "language_model.model.layers.";
 pub const D: usize = 2560;
 pub const H: usize = 10240;
 pub const V: usize = 248320;
+/// Default Metal KV capacity when `Q38_TMAX` is unset and no larger `--max-seq` is requested.
+pub const DEFAULT_TMAX: usize = crate::backend::DEFAULT_METAL_TMAX;
+
+static TMAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+/// Return the already-initialized Metal KV capacity, if `tmax()` has been latched.
+pub fn cached_tmax() -> Option<usize> {
+    TMAX.get().copied()
+}
+
+/// Initialize or validate Metal's process-wide KV capacity for an explicit `--max-seq` request.
+pub fn configure_tmax(requested: usize) -> erallm_runtime::Result<usize> {
+    crate::backend::configure_tmax_in(&TMAX, std::env::var("Q38_TMAX"), requested)
+}
+
 /// KV capacity. Beyond 2048 keys the model's QSA indexer would select 2048 of them; q38c attends densely there (not implemented)
 pub fn tmax() -> usize {
-    static T: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *T.get_or_init(|| {
+    *TMAX.get_or_init(|| {
         let t = std::env::var("Q38_TMAX")
             .map(|v| v.parse().unwrap())
-            .unwrap_or(32768);
+            .unwrap_or(DEFAULT_TMAX);
         assert!(
             t >= 4096 && t % 64 == 0,
             "Q38_TMAX={t}: >= 4096, multiple of 64"

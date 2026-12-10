@@ -402,10 +402,27 @@ fn cuda_per_device_contention_registry_isolates_devices_and_reclaims_weak() {
 
 #[test]
 fn cuda_capacity_guards_and_prealloc_prefix_snapshot_size_estimator() {
+    assert!(factory().auto_selectable());
     assert!(spec_runtime::check_cuda_prefill_capacity(64, 64).is_ok());
-    assert!(spec_runtime::check_cuda_prefill_capacity(65, 64).is_err());
+    let pre_err = spec_runtime::check_cuda_prefill_capacity(65, 64).unwrap_err();
+    assert_eq!(pre_err.code(), "context_length_exceeded");
+    assert!(matches!(
+        pre_err,
+        RuntimeError::ContextLengthExceeded {
+            prompt_tokens: 65,
+            max_context: 64
+        }
+    ));
     assert!(spec_runtime::check_cuda_decode_ready(63, 64).is_ok());
-    assert!(spec_runtime::check_cuda_decode_ready(64, 64).is_err());
+    let dec_err = spec_runtime::check_cuda_decode_ready(64, 64).unwrap_err();
+    assert_eq!(dec_err.code(), "context_length_exceeded");
+    assert!(matches!(
+        dec_err,
+        RuntimeError::ContextLengthExceeded {
+            prompt_tokens: 65,
+            max_context: 64
+        }
+    ));
 
     let cfg = ModelConfig::qwen4_35b();
     let linear: Vec<bool> = (0..cfg.num_layers)

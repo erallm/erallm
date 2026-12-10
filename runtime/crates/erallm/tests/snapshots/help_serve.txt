@@ -12,17 +12,21 @@ SAMPLING:
   --speculative); an omitted seed is drawn at random per request.
 
 ARGUMENTS:
-  <MODEL>                   Local Checkpoint directory. A Hugging Face reference such as
-                            erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw[:rev] prints the
-                            `hf download` command to fetch it first.
+  <MODEL>                   Local Checkpoint directory or Hugging Face reference such as
+                            erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw[:rev] (resolved from the
+                            local HF Hub cache or fetched via `hf` unless --offline is set).
 
 SERVE OPTIONS:
   --host <ip>               Bind address (default: 127.0.0.1)
   --port <u16>              Listen port (default: 8080)
-  --served-model-name <id>  Name advertised on /v1/models (alias: --served-name)
+  --served-model-name <id>  Name advertised on /v1/models (deprecated alias: --served-name)
+  --api-key <key>           API key for Bearer / x-api-key auth (repeatable; env: ERALLM_API_KEY)
+  --api-key-file <path>     File of newline-separated API keys (comments `#` and blanks ignored)
+  --cors-origin <origin>    Allowed CORS Origin header value (repeatable; default: *)
 
 LOAD OPTIONS:
-  --checkpoint <dir>        Alias for <MODEL>
+  --checkpoint <dir>        Deprecated alias for <MODEL> (removed in v0.2.0)
+  --offline                 Do not download Hugging Face models; use local cache only
   --backend <id>            auto (default) | metal | cuda | mock
   --backend-opt <K=V>       Repeatable backend-specific option
   --speculative <mode>      auto (default) | off | mtp | pld | mtp+pld
@@ -33,5 +37,5 @@ LOAD OPTIONS:
   --num-speculative-tokens <n>
                             auto (default) or 1..=5 draft tokens per step
   --prefill-m <1..=256>     Prefill chunk size (default: 256)
-  --max-seq <n>             Maximum context length in tokens (default: 8192)
+  --max-model-len <n>       Maximum context length in tokens (default: 8192; deprecated alias: --max-seq)
   --device-id <n>           Accelerator device ordinal (default: 0)

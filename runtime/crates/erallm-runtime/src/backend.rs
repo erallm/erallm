@@ -56,6 +56,11 @@ pub trait StepDevice: Send {
         self.model_config().vocab
     }
 
+    /// Active context capacity in tokens, if bounded by this backend (`None` if unbounded).
+    fn max_context(&self) -> Option<usize> {
+        None
+    }
+
     /// Reset mutable KV/GDN/PLE recurrent sequence state between independent sessions.
     fn reset(&mut self) -> Result<()>;
 

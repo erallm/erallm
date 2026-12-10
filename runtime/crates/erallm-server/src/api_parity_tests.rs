@@ -157,7 +157,11 @@ fn chat_tool_calls_buffered_streaming_tool_choice_none_and_length_precedence() {
     );
     assert!(v["choices"][0]["message"]["content"].is_null());
     let tc = &v["choices"][0]["message"]["tool_calls"][0];
-    assert_eq!(tc["id"], "call_0");
+    let buffered_tc_id = tc["id"].as_str().unwrap();
+    assert!(
+        erallm_tokenizer::is_valid_tool_call_id(buffered_tc_id),
+        "expected call_<24hex>, got {buffered_tc_id:?}"
+    );
     assert_eq!(tc["type"], "function");
     assert_eq!(tc["function"]["name"], "get_weather");
     assert_eq!(tc["function"]["arguments"], r#"{"city":"Tokyo","days":3}"#);
@@ -182,6 +186,7 @@ fn chat_tool_calls_buffered_streaming_tool_choice_none_and_length_precedence() {
     let frames = parse_sse_frames(&body_s);
     let mut rc_acc = String::new();
     let mut ct_acc = String::new();
+    let mut tc_id = None::<String>;
     let mut tc_name = String::new();
     let mut tc_args = String::new();
     for f in &frames {
@@ -194,6 +199,9 @@ fn chat_tool_calls_buffered_streaming_tool_choice_none_and_length_precedence() {
         }
         if let Some(arr) = d.get("tool_calls").and_then(Value::as_array) {
             for item in arr {
+                if let Some(id) = item.get("id").and_then(Value::as_str) {
+                    tc_id = Some(id.to_string());
+                }
                 if let Some(n) = item["function"].get("name").and_then(Value::as_str) {
                     tc_name.push_str(n);
                 }
@@ -203,6 +211,12 @@ fn chat_tool_calls_buffered_streaming_tool_choice_none_and_length_precedence() {
             }
         }
     }
+    let streamed_tc_id = tc_id.expect("streamed tool call id");
+    assert!(
+        erallm_tokenizer::is_valid_tool_call_id(&streamed_tc_id),
+        "expected call_<24hex>, got {streamed_tc_id:?}"
+    );
+    assert_ne!(streamed_tc_id, buffered_tc_id);
     assert_eq!(rc_acc, "check city");
     assert!(
         !ct_acc.contains("<tool_call>"),

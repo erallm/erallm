@@ -29,11 +29,180 @@ mod step;
 #[cfg(target_os = "macos")]
 mod step_support;
 
+use std::env::VarError;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use erallm_runtime::{
     BackendDiagnostics, BackendFactory, BackendLoadSpec, Result, RuntimeError, StepDevice,
 };
+
+/// Default Metal KV capacity when `Q38_TMAX` is unset and no larger `--max-seq` is requested.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const DEFAULT_METAL_TMAX: usize = 32_768;
+/// Minimum Metal KV capacity supported by Metal shaders and indexer buffers.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const MIN_METAL_TMAX: usize = 4_096;
+/// Required KV capacity alignment multiple for Metal kernels.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const METAL_TMAX_ALIGN: usize = 64;
+
+/// Parse and validate a `Q38_TMAX` environment value (`>= 4096` and multiple of `64`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn parse_tmax_env_str(raw: &str) -> Result<usize> {
+    let t = raw.parse::<usize>().map_err(|_| {
+        RuntimeError::Config(format!(
+            "invalid Q38_TMAX='{raw}': expected integer >= {MIN_METAL_TMAX}, multiple of {METAL_TMAX_ALIGN}"
+        ))
+    })?;
+    if t < MIN_METAL_TMAX || !t.is_multiple_of(METAL_TMAX_ALIGN) {
+        return Err(RuntimeError::Config(format!(
+            "invalid Q38_TMAX={t}: expected >= {MIN_METAL_TMAX} and multiple of {METAL_TMAX_ALIGN}"
+        )));
+    }
+    Ok(t)
+}
+
+/// Round a positive explicit `--max-seq` up to a valid Metal KV capacity (`>= 4096`, multiple of `64`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn round_up_tmax(requested: usize) -> Result<usize> {
+    if requested == 0 {
+        return Err(RuntimeError::InvalidInput(
+            "Metal max_seq must be > 0, got 0".into(),
+        ));
+    }
+    let aligned = requested
+        .checked_next_multiple_of(METAL_TMAX_ALIGN)
+        .ok_or_else(|| {
+            RuntimeError::InvalidInput(format!("Metal max_seq={requested} overflows usize"))
+        })?;
+    let target = aligned.max(MIN_METAL_TMAX);
+    if target.checked_add(METAL_TMAX_ALIGN).is_none() {
+        return Err(RuntimeError::InvalidInput(format!(
+            "Metal max_seq={requested} overflows nslot capacity"
+        )));
+    }
+    Ok(target)
+}
+
+/// Initialize or validate a Metal `tmax` `OnceLock` against an explicit `--max-seq` request.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn configure_tmax_in(
+    cell: &OnceLock<usize>,
+    q38_tmax_env: std::result::Result<String, VarError>,
+    requested: usize,
+) -> Result<usize> {
+    if requested == 0 {
+        return Err(RuntimeError::InvalidInput(
+            "Metal max_seq must be > 0, got 0".into(),
+        ));
+    }
+    if let Some(&existing) = cell.get() {
+        if requested > existing {
+            return Err(RuntimeError::InvalidInput(format!(
+                "requested --max-seq {requested} exceeds initialized Metal context capacity ({existing})"
+            )));
+        }
+        return Ok(existing);
+    }
+    let target = match q38_tmax_env {
+        Ok(raw) => {
+            let env_tmax = parse_tmax_env_str(&raw)?;
+            if requested > env_tmax {
+                return Err(RuntimeError::InvalidInput(format!(
+                    "requested --max-seq {requested} exceeds Q38_TMAX={env_tmax}"
+                )));
+            }
+            env_tmax
+        }
+        Err(VarError::NotUnicode(_)) => {
+            return Err(RuntimeError::Config(
+                "invalid Q38_TMAX: non-UTF-8 value".into(),
+            ));
+        }
+        Err(VarError::NotPresent) => {
+            if requested > DEFAULT_METAL_TMAX {
+                round_up_tmax(requested)?
+            } else {
+                DEFAULT_METAL_TMAX
+            }
+        }
+    };
+    let actual = *cell.get_or_init(|| target);
+    if requested > actual {
+        return Err(RuntimeError::InvalidInput(format!(
+            "requested --max-seq {requested} exceeds initialized Metal context capacity ({actual})"
+        )));
+    }
+    Ok(actual)
+}
+
+/// Side-effect-free preflight validation for explicit `--max-seq` before reading files or latching `tmax`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn preflight_metal_max_seq(
+    spec: &BackendLoadSpec,
+    cached_tmax: Option<usize>,
+    q38_tmax_env: std::result::Result<String, VarError>,
+) -> Result<()> {
+    if !spec.max_seq_explicit {
+        return Ok(());
+    }
+    let requested = usize::try_from(spec.max_seq)
+        .ok()
+        .filter(|&v| v > 0)
+        .ok_or_else(|| {
+            RuntimeError::InvalidInput(format!("Metal max_seq must be > 0, got {}", spec.max_seq))
+        })?;
+    if let Some(existing) = cached_tmax {
+        if requested > existing {
+            return Err(RuntimeError::InvalidInput(format!(
+                "requested --max-seq {requested} exceeds initialized Metal context capacity ({existing})"
+            )));
+        }
+        return Ok(());
+    }
+    match q38_tmax_env {
+        Ok(raw) => {
+            let env_tmax = parse_tmax_env_str(&raw)?;
+            if requested > env_tmax {
+                return Err(RuntimeError::InvalidInput(format!(
+                    "requested --max-seq {requested} exceeds Q38_TMAX={env_tmax}"
+                )));
+            }
+        }
+        Err(VarError::NotUnicode(_)) => {
+            return Err(RuntimeError::Config(
+                "invalid Q38_TMAX: non-UTF-8 value".into(),
+            ));
+        }
+        Err(VarError::NotPresent) => {
+            if requested > DEFAULT_METAL_TMAX {
+                let _ = round_up_tmax(requested)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve and latch Metal's effective context ceiling right before GPU engine allocation.
+#[cfg(target_os = "macos")]
+pub(crate) fn resolve_metal_max_context(spec: &BackendLoadSpec) -> Result<usize> {
+    if spec.max_seq_explicit {
+        let requested = usize::try_from(spec.max_seq)
+            .ok()
+            .filter(|&v| v > 0)
+            .ok_or_else(|| {
+                RuntimeError::InvalidInput(format!(
+                    "Metal max_seq must be > 0, got {}",
+                    spec.max_seq
+                ))
+            })?;
+        let _ = crate::eng::configure_tmax(requested)?;
+        Ok(requested)
+    } else {
+        Ok(crate::eng::tmax())
+    }
+}
 
 pub use audit::{dump_msl_for_audit, dump_stq_msl_for_audit, DumpedMslFile};
 pub use erallm_runtime::DEFAULT_PREFILL_M;

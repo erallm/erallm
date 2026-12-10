@@ -12,20 +12,26 @@ pub mod handlers;
 pub mod http;
 pub mod response_format;
 pub mod runner;
+mod security;
+#[cfg(test)]
+mod security_ops_tests;
 pub mod stop;
 mod stream_emitter;
 #[cfg(test)]
 mod tests;
 mod wire;
+#[cfg(test)]
+mod wire_compliance_tests;
 
 use std::io::{self, Read};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use erallm_runtime::{GenerationDefaults, GenerationDriver, Result};
 use erallm_tokenizer::{BpeTokenizer, JsonVocabIndex};
+use security::{CorsHeaders, SecurityConfig};
 use serde_json::json;
 
 pub use handlers::parse_ignore_eos;
@@ -48,8 +54,14 @@ pub fn supported_format() -> &'static str {
 pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default socket write deadline so stalled SSE or JSON clients cannot hold the device lease forever.
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default maximum concurrent active HTTP connections before shedding load with HTTP 503.
+pub const MAX_CONCURRENT_CONNS: usize = 64;
+/// Default graceful drain timeout while waiting for in-flight connections on shutdown.
+pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Poll interval for the background peer-disconnect `peek` watcher (`SO_RCVTIMEO` only).
 const PEER_POLL_INTERVAL: Duration = Duration::from_millis(25);
+/// Poll interval while waiting for incoming TCP connections in non-blocking accept mode.
+const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Shared immutable server state passed to every HTTP connection handler.
 #[derive(Clone)]
@@ -63,21 +75,27 @@ pub struct ServerState {
     /// Sampling defaults from the **Checkpoint** `generation_config.json`, applied to every
     /// request field the client omits.
     pub generation_defaults: GenerationDefaults,
-    /// Context capacity in tokens; when known, an omitted `max_tokens` defaults to
-    /// `max_model_len - prompt_len`.
+    /// Context capacity in tokens; initialized automatically from `backend.max_context()` and
+    /// overridable via [`Self::with_max_model_len`].
     pub max_model_len: Option<usize>,
+    security: Arc<SecurityConfig>,
+    max_concurrent_conns: usize,
 }
 
 impl ServerState {
-    /// Construct a new [`ServerState`] and precompute its startup [`JsonVocabIndex`].
+    /// Construct a new [`ServerState`], precomputing its startup [`JsonVocabIndex`] and
+    /// initializing [`Self::max_model_len`] from `backend.max_context()`.
     pub fn new(backend: Arc<GenerationDriver>, tokenizer: Arc<BpeTokenizer>) -> Self {
         let json_vocab_index = Arc::new(JsonVocabIndex::from_tokenizer(&tokenizer));
+        let max_model_len = backend.max_context();
         Self {
             backend,
             tokenizer,
             json_vocab_index,
             generation_defaults: GenerationDefaults::default(),
-            max_model_len: None,
+            max_model_len,
+            security: Arc::new(SecurityConfig::default()),
+            max_concurrent_conns: MAX_CONCURRENT_CONNS,
         }
     }
 
@@ -88,19 +106,82 @@ impl ServerState {
         self
     }
 
-    /// Set the context capacity used for the default `max_tokens`.
+    /// Override the context capacity used for pre-flight overflow checks and default `max_tokens`.
     #[must_use]
     pub fn with_max_model_len(mut self, max_model_len: usize) -> Self {
         self.max_model_len = Some(max_model_len);
         self
     }
 
+    /// Require API key authentication via `Authorization: Bearer <key>` or `x-api-key: <key>`.
+    ///
+    /// An empty `keys` list disables authentication. `OPTIONS`, `GET /health`, and `GET /v1/health`
+    /// remain exempt when enabled.
+    #[must_use]
+    pub fn with_api_keys(mut self, keys: Vec<String>) -> Self {
+        self.security = Arc::new(self.security.with_api_keys(keys));
+        self
+    }
+
+    /// Restrict CORS responses to an explicit allowlist of `Origin` values.
+    ///
+    /// An empty `origins` list preserves `Access-Control-Allow-Origin: *` for `v0.1.3` compatibility.
+    #[must_use]
+    pub fn with_cors_origins(mut self, origins: Vec<String>) -> Self {
+        self.security = Arc::new(self.security.with_cors_origins(origins));
+        self
+    }
+
+    /// Restrict accepted HTTP `Host` header host portions (e.g. `["127.0.0.1", "localhost", "::1"]`)
+    /// to prevent DNS rebinding against local servers.
+    #[must_use]
+    pub fn with_allowed_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.security = Arc::new(self.security.with_allowed_hosts(hosts));
+        self
+    }
+
+    /// Configure the maximum number of concurrent active connections accepted by
+    /// [`serve_listener_with_shutdown`] (clamped to at least `1`; defaults to [`MAX_CONCURRENT_CONNS`]).
+    #[must_use]
+    pub fn with_max_concurrent_conns(mut self, max_conns: usize) -> Self {
+        self.max_concurrent_conns = max_conns.max(1);
+        self
+    }
+
+    /// Configured API keys (empty when authentication is disabled).
+    pub fn api_keys(&self) -> &[String] {
+        &self.security.api_keys
+    }
+
+    /// Configured CORS origin allowlist (empty when wildcard `*` is active).
+    pub fn cors_origins(&self) -> &[String] {
+        &self.security.cors_origins
+    }
+
+    /// Configured normalized `Host` header allowlist (empty when host filtering is disabled).
+    pub fn allowed_hosts(&self) -> &[String] {
+        &self.security.allowed_hosts
+    }
+
+    /// Maximum concurrent active HTTP connections allowed before returning HTTP 503.
+    pub fn max_concurrent_conns(&self) -> usize {
+        self.max_concurrent_conns
+    }
+
+    pub(crate) fn effective_max_model_len(&self) -> Option<usize> {
+        self.max_model_len.or_else(|| self.backend.max_context())
+    }
+
+    pub(crate) fn default_cors_headers(&self) -> CorsHeaders {
+        self.security.default_cors_headers()
+    }
+
     /// Default `max_tokens` for a prompt of `prompt_len` tokens when the client omits it:
-    /// the remaining context (at least 1, so an over-long prompt reports the capacity error),
+    /// `max_model_len - prompt_len` (0 when overflowing; pre-flight checks reject `prompt_len >= ctx`),
     /// or `fallback` when the context capacity is unknown.
     pub fn default_max_tokens(&self, prompt_len: usize, fallback: usize) -> usize {
-        self.max_model_len
-            .map_or(fallback, |m| m.saturating_sub(prompt_len).max(1))
+        self.effective_max_model_len()
+            .map_or(fallback, |m| m.saturating_sub(prompt_len))
     }
 }
 
@@ -192,12 +273,14 @@ pub fn handle_connection_with_timeouts(
     read_timeout: Duration,
     write_timeout: Duration,
 ) {
+    let fallback_cors = state.default_cors_headers();
     if read_timeout.is_zero() || write_timeout.is_zero() {
-        http::write_error(
+        http::write_error_with_cors(
             &mut stream,
             500,
             "Internal Server Error",
             "socket read/write timeouts must be non-zero",
+            &fallback_cors,
         );
         return;
     }
@@ -205,46 +288,116 @@ pub fn handle_connection_with_timeouts(
         .set_read_timeout(Some(read_timeout))
         .and_then(|()| stream.set_write_timeout(Some(write_timeout)))
     {
-        http::write_error(
+        http::write_error_with_cors(
             &mut stream,
             500,
             "Internal Server Error",
             &format!("failed to install socket deadlines: {e}"),
+            &fallback_cors,
         );
         return;
     }
 
-    let req = match http::read_http_request(&mut stream) {
-        Ok(Some(r)) => r,
+    let read_deadline = Instant::now() + read_timeout;
+    let (mut req, pending_body) = match http::read_http_head_checked(&mut stream, read_deadline) {
+        Ok(Some(pair)) => pair,
         Ok(None) => return,
-        Err(e) => {
-            http::write_error(&mut stream, 400, "Bad Request", &e);
+        Err(err) => {
+            http::write_error_with_cors(
+                &mut stream,
+                err.status,
+                err.reason,
+                &err.message,
+                &fallback_cors,
+            );
+            finish_early_reject(&mut stream);
             return;
         }
     };
-    if req.method == "OPTIONS" {
-        http::write_cors_preflight(&mut stream);
+    let (cors, preflight_forbidden) = state.security.resolve_cors(req.header("origin"));
+    if !state.security.is_host_allowed(&req) {
+        let spec = http::ErrorSpec {
+            status: 403,
+            reason: "Forbidden",
+            error_type: "invalid_request_error",
+            param: None,
+            code: Some("forbidden_host"),
+            message: "Host header is not allowed.",
+        };
+        http::write_openai_error(&mut stream, &spec, &cors, &[]);
+        finish_early_reject(&mut stream);
         return;
     }
+    if req.method == "OPTIONS" {
+        if preflight_forbidden {
+            let spec = http::ErrorSpec {
+                status: 403,
+                reason: "Forbidden",
+                error_type: "invalid_request_error",
+                param: None,
+                code: Some("cors_origin_denied"),
+                message: "Origin is not allowed by CORS policy.",
+            };
+            http::write_openai_error(&mut stream, &spec, &cors, &[]);
+            finish_early_reject(&mut stream);
+        } else {
+            http::write_cors_preflight_with_cors(&mut stream, &cors);
+        }
+        return;
+    }
+    if !state.security.is_authorized(&req) {
+        let spec = http::ErrorSpec {
+            status: 401,
+            reason: "Unauthorized",
+            error_type: "authentication_error",
+            param: None,
+            code: Some("invalid_api_key"),
+            message: "Invalid or missing API key.",
+        };
+        http::write_openai_error(&mut stream, &spec, &cors, &[("WWW-Authenticate", "Bearer")]);
+        finish_early_reject(&mut stream);
+        return;
+    }
+    req.body = match http::read_http_body_checked(&mut stream, pending_body) {
+        Ok(b) => b,
+        Err(err) => {
+            http::write_error_with_cors(&mut stream, err.status, err.reason, &err.message, &cors);
+            finish_early_reject(&mut stream);
+            return;
+        }
+    };
+    dispatch_request(&mut stream, &req, state, &cors);
+}
+
+fn dispatch_request(
+    stream: &mut TcpStream,
+    req: &http::HttpRequest,
+    state: &ServerState,
+    cors: &CorsHeaders,
+) {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") | ("GET", "/v1/health") => {
-            http::write_json_response(&mut stream, 200, "OK", &json!({"status": "ok"}));
+            http::write_json_response_with_cors(stream, 200, "OK", &json!({"status": "ok"}), cors);
         }
         ("GET", "/v1/models") => {
-            handlers::handle_models(&mut stream, state);
+            handlers::handle_models_with_cors(stream, state, cors);
+        }
+        ("GET", path) if path.starts_with("/v1/models/") => {
+            let id = &path["/v1/models/".len()..];
+            handlers::handle_model_by_id_with_cors(stream, id, state, cors);
         }
         ("POST", "/v1/completions") => {
-            let monitor = PeerDisconnectMonitor::start(&stream);
+            let monitor = PeerDisconnectMonitor::start(stream);
             let cancel = monitor.flag();
-            handlers::handle_completions_with_cancel(&mut stream, &req.body, state, &|| {
+            handlers::handle_completions_with_context(stream, &req.body, state, cors, &|| {
                 cancel.load(Ordering::Acquire)
             });
             drop(monitor);
         }
         ("POST", "/v1/chat/completions") => {
-            let monitor = PeerDisconnectMonitor::start(&stream);
+            let monitor = PeerDisconnectMonitor::start(stream);
             let cancel = monitor.flag();
-            handlers::handle_chat_completions_with_cancel(&mut stream, &req.body, state, &|| {
+            handlers::handle_chat_completions_with_context(stream, &req.body, state, cors, &|| {
                 cancel.load(Ordering::Acquire)
             });
             drop(monitor);
@@ -253,31 +406,157 @@ pub fn handle_connection_with_timeouts(
             _,
             "/health" | "/v1/health" | "/v1/models" | "/v1/completions" | "/v1/chat/completions",
         ) => {
-            http::write_error(
-                &mut stream,
+            http::write_error_with_cors(
+                stream,
                 405,
                 "Method Not Allowed",
                 &format!("method {} not allowed for {}", req.method, req.path),
+                cors,
+            );
+        }
+        (_, path)
+            if path
+                .strip_prefix("/v1/models/")
+                .is_some_and(|id| !id.is_empty()) =>
+        {
+            http::write_error_with_cors(
+                stream,
+                405,
+                "Method Not Allowed",
+                &format!("method {} not allowed for {}", req.method, req.path),
+                cors,
             );
         }
         _ => {
-            http::write_error(
-                &mut stream,
+            http::write_error_with_cors(
+                stream,
                 404,
                 "Not Found",
                 &format!("unknown endpoint {}", req.path),
+                cors,
             );
         }
     }
 }
 
+struct ActiveConnGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Send FIN and non-blockingly drain already-queued receive bytes so closing a socket after an
+/// early HTTP reject (414/431/503) does not emit a TCP RST that truncates the client's response.
+fn finish_early_reject(stream: &mut TcpStream) {
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_nonblocking(true);
+    let mut drain = [0u8; 4096];
+    let mut drained = 0usize;
+    while drained < 65_536 {
+        match stream.read(&mut drain) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => drained += n,
+        }
+    }
+}
+
+fn try_acquire_conn(active: &AtomicUsize, limit: usize) -> bool {
+    active
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            (cur < limit).then_some(cur + 1)
+        })
+        .is_ok()
+}
+
+/// Serve HTTP/SSE requests on an already-bound [`TcpListener`] with cooperative graceful
+/// shutdown and bounded active connections.
+///
+/// Polls `listener` in non-blocking mode while `shutdown` is `false`, rejecting connections
+/// beyond [`ServerState::max_concurrent_conns`] with HTTP 503. Once `shutdown` flips to `true`,
+/// stops accepting new connections and waits up to `drain_timeout` for in-flight handlers to finish.
+pub fn serve_listener_with_shutdown(
+    listener: TcpListener,
+    state: ServerState,
+    shutdown: Arc<AtomicBool>,
+    drain_timeout: Duration,
+) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_conns = state.max_concurrent_conns().max(1);
+
+    while !shutdown.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                // On BSD/macOS, accepted sockets inherit O_NONBLOCK from the listener; restore
+                // blocking I/O before handing the socket to the timeout-based HTTP handler.
+                let _ = stream.set_nonblocking(false);
+                if !try_acquire_conn(&active, max_conns) {
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                    let cors = state.default_cors_headers();
+                    let spec = http::ErrorSpec {
+                        status: 503,
+                        reason: "Service Unavailable",
+                        error_type: "server_error",
+                        param: None,
+                        code: Some("server_overloaded"),
+                        message: "Server is busy: maximum concurrent connections reached.",
+                    };
+                    http::write_openai_error(&mut stream, &spec, &cors, &[("Retry-After", "1")]);
+                    finish_early_reject(&mut stream);
+                    continue;
+                }
+                let guard = ActiveConnGuard {
+                    active: Arc::clone(&active),
+                };
+                let st = state.clone();
+                if let Err(e) = std::thread::Builder::new()
+                    .name("erallm-http-conn".into())
+                    .spawn(move || {
+                        let _guard = guard;
+                        handle_connection(stream, &st);
+                    })
+                {
+                    eprintln!("erallm-server: failed to spawn connection thread: {e}");
+                }
+            }
+            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(ACCEPT_POLL_INTERVAL);
+            }
+            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                std::thread::sleep(ACCEPT_POLL_INTERVAL);
+            }
+        }
+    }
+
+    // Stop accepting new connections immediately while in-flight connections drain.
+    drop(listener);
+
+    let deadline = Instant::now().checked_add(drain_timeout);
+    while active.load(Ordering::Acquire) > 0 {
+        let sleep_for = match deadline {
+            Some(end) => {
+                let now = Instant::now();
+                if now >= end {
+                    break;
+                }
+                (end - now).min(Duration::from_millis(20))
+            }
+            None => Duration::from_millis(20),
+        };
+        std::thread::sleep(sleep_for);
+    }
+    Ok(())
+}
+
 /// Serve HTTP/SSE requests forever on an already-bound [`TcpListener`].
 pub fn serve_listener(listener: TcpListener, state: ServerState) {
-    for conn in listener.incoming() {
-        let Ok(stream) = conn else { continue };
-        let st = state.clone();
-        std::thread::spawn(move || handle_connection(stream, &st));
-    }
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let _ = serve_listener_with_shutdown(listener, state, shutdown, DEFAULT_DRAIN_TIMEOUT);
 }
 
 /// Bind `host:port` and serve OpenAI-compatible HTTP/SSE traffic.

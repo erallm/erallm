@@ -12,7 +12,7 @@ use erallm_runtime::{
 
 #[cfg(test)]
 use super::guards::resolve_spec_mode;
-use super::guards::{check_decode_context_fits, MetalSpecMode};
+use super::guards::{check_decode_context_fits, check_prefill_context_fits, MetalSpecMode};
 use super::prefix::{MetalPrefixSnapshot, MetalSnapshotFingerprint};
 use super::prefix_io::{build_fingerprint, capture_snapshot, restore_snapshot};
 use super::spec_exec::{
@@ -47,6 +47,7 @@ struct MetalHardwareAdapter {
     default_stop_ids: Vec<u32>,
     mtp_enabled: bool,
     allocated_prefill_m: usize,
+    effective_max_context: usize,
     has_gdn_prefill_pipeline: bool,
     spec_mode: MetalSpecMode,
     pld_sota: bool,
@@ -74,6 +75,16 @@ impl Drop for MetalHardwareAdapter {
                 park_quarantined_resources(cbs, res);
             }
         }
+    }
+}
+
+fn mk_sink<'a>(
+    health: &'a mut DeviceHealthState,
+    timed_out_cbs: &'a mut Vec<metal::CommandBuffer>,
+) -> CbSink<'a> {
+    CbSink {
+        health,
+        timed_out_cbs,
     }
 }
 
@@ -111,10 +122,7 @@ impl MetalHardwareAdapter {
             if !want_drafts && state.mtp_seed != MtpSeedState::NeedsLayerAndDraft {
                 return Ok(None);
             }
-            let mut sink = CbSink {
-                health,
-                timed_out_cbs: &mut self.timed_out_cbs,
-            };
+            let mut sink = mk_sink(health, &mut self.timed_out_cbs);
             ensure_mtp_seeded(
                 &owned.model,
                 mt,
@@ -140,21 +148,25 @@ impl MetalHardwareAdapter {
         health: &mut DeviceHealthState,
     ) -> Result<StepOutput> {
         let vocab = self.config.vocab;
-        let (tmax, nslot) = (crate::eng::tmax(), crate::eng::nslot());
         let (c_val, pos_val, seed_state) = match &self.session {
             MetalSession::Mtp2(st) => (st.c, st.pos, st.mtp_seed),
             _ => return Err(RuntimeError::Runtime("expected Mtp2 session".into())),
         };
         ctrl.observe_anchor_if_needed(last_token);
-        let (has_mtp, has_lmh) = {
-            let r = self.owned.as_ref().expect("live");
-            (r.mtp.is_some(), r.model.lmh.is_some())
-        };
+        let owned = self.owned.as_ref().expect("live");
+        let (has_mtp, has_lmh) = (owned.mtp.is_some(), owned.model.lmh.is_some());
         let allow_w2 = mode == StepMode::Greedy
             && has_mtp
             && has_lmh
             && !matches!(ctrl.env_cfg.width_policy, SpecWidthPolicy::Fixed(1))
-            && mtp_step_fits(c_val, pos_val, pos_val, 2, tmax, nslot);
+            && mtp_step_fits(
+                c_val,
+                pos_val,
+                pos_val,
+                2,
+                self.effective_max_context,
+                crate::eng::nslot(),
+            );
 
         if allow_w2 {
             let draft1_opt = match plan_mtp2_greedy_action(seed_state, &ctrl.pending_drafts) {
@@ -174,10 +186,7 @@ impl MetalHardwareAdapter {
                     let owned = self.owned.as_ref().expect("resources live until Drop");
                     let mt = owned.mtp.as_ref().expect("has_mtp checked");
                     let lmh = owned.model.lmh.as_ref().expect("has_lmh checked");
-                    let mut sink = CbSink {
-                        health,
-                        timed_out_cbs: &mut self.timed_out_cbs,
-                    };
+                    let mut sink = mk_sink(health, &mut self.timed_out_cbs);
                     let MetalSession::Mtp2(state) = &mut self.session else {
                         return Err(RuntimeError::Runtime("expected Mtp2 session".into()));
                     };
@@ -205,10 +214,7 @@ impl MetalHardwareAdapter {
         }
         let res = {
             let owned = self.owned.as_ref().expect("resources live until Drop");
-            let mut sink = CbSink {
-                health,
-                timed_out_cbs: &mut self.timed_out_cbs,
-            };
+            let mut sink = mk_sink(health, &mut self.timed_out_cbs);
             let MetalSession::Mtp2(state) = &mut self.session else {
                 return Err(RuntimeError::Runtime("expected Mtp2 session".into()));
             };
@@ -219,6 +225,7 @@ impl MetalHardwareAdapter {
                 last_token,
                 mode,
                 vocab,
+                self.effective_max_context,
                 &mut sink,
             )
         };
@@ -257,6 +264,10 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
         &self.default_stop_ids
     }
 
+    fn max_context(&self) -> Option<usize> {
+        Some(self.effective_max_context)
+    }
+
     fn reset_hw(&mut self, _health: &mut DeviceHealthState) -> Result<()> {
         let owned = self.owned.as_ref().expect("resources live until Drop");
         crate::eng::reset(&owned.model.s, &owned.model.layers);
@@ -269,13 +280,7 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
     }
 
     fn check_prefill_capacity(&self, p: usize) -> Result<()> {
-        let (tmax, nslot) = (crate::eng::tmax(), crate::eng::nslot());
-        if p + 2 > nslot || p + 2 > tmax {
-            return Err(RuntimeError::Runtime(format!(
-                "prompt length {p} exceeds Metal context limit (tmax={tmax}, nslot={nslot})"
-            )));
-        }
-        Ok(())
+        check_prefill_context_fits(p, self.effective_max_context, crate::eng::nslot())
     }
 
     fn validate_prefix_payload(&self, snap: &StampedPrefixSnapshot<Self::PrefixPayload>) -> bool {
@@ -325,10 +330,7 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
         }
         let res = {
             let owned = self.owned.as_ref().expect("resources live until Drop");
-            let mut sink = CbSink {
-                health,
-                timed_out_cbs: &mut self.timed_out_cbs,
-            };
+            let mut sink = mk_sink(health, &mut self.timed_out_cbs);
             eval_head_from_h0(&owned.model, p, mode, vocab, &mut sink)
         };
         self.sync_quarantine(health);
@@ -356,10 +358,7 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
             let active_mtp = (self.spec_mode != MetalSpecMode::Standard)
                 .then_some(owned.mtp.as_ref())
                 .flatten();
-            let mut sink = CbSink {
-                health,
-                timed_out_cbs: &mut self.timed_out_cbs,
-            };
+            let mut sink = mk_sink(health, &mut self.timed_out_cbs);
             run_prefill_miss_or_partial_gpu(
                 &owned.model,
                 active_mtp,
@@ -435,7 +434,6 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
     }
 
     fn check_decode_ready_hw(&self) -> Result<()> {
-        let (tmax, nslot) = (crate::eng::tmax(), crate::eng::nslot());
         let (c_val, pos_val) = match &self.session {
             MetalSession::MxDc(st) | MetalSession::Mtp2(st) => (st.c, st.pos),
             MetalSession::Standard { next_pos, .. } => (*next_pos, *next_pos),
@@ -445,15 +443,23 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
                 ));
             }
         };
-        check_decode_context_fits(c_val, pos_val, tmax, nslot)?;
+        check_decode_context_fits(
+            c_val,
+            pos_val,
+            self.effective_max_context,
+            crate::eng::nslot(),
+        )?;
         check_layer0_no_ple(&self.owned.as_ref().expect("live").model)
     }
 
     fn max_spec_width_hw(&self) -> usize {
         match &self.session {
-            MetalSession::MxDc(st) => {
-                max_spec_width(st.c, st.pos, crate::eng::tmax(), crate::eng::nslot())
-            }
+            MetalSession::MxDc(st) => max_spec_width(
+                st.c,
+                st.pos,
+                self.effective_max_context,
+                crate::eng::nslot(),
+            ),
             _ => 1,
         }
     }
@@ -481,10 +487,7 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
         let vocab = self.config.vocab;
         let res = {
             let owned = self.owned.as_mut().expect("resources live until Drop");
-            let mut sink = CbSink {
-                health,
-                timed_out_cbs: &mut self.timed_out_cbs,
-            };
+            let mut sink = mk_sink(health, &mut self.timed_out_cbs);
             let MetalSession::MxDc(state) = &mut self.session else {
                 return Err(RuntimeError::Runtime("expected MxDc session".into()));
             };
@@ -514,10 +517,7 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
         let vocab = self.config.vocab;
         let res = {
             let owned = self.owned.as_mut().expect("resources live until Drop");
-            let mut sink = CbSink {
-                health,
-                timed_out_cbs: &mut self.timed_out_cbs,
-            };
+            let mut sink = mk_sink(health, &mut self.timed_out_cbs);
             let MetalSession::MxDc(state) = &mut self.session else {
                 return Err(RuntimeError::Runtime("expected MxDc session".into()));
             };
@@ -545,10 +545,7 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
         let vocab = self.config.vocab;
         let res = {
             let owned = self.owned.as_ref().expect("resources live until Drop");
-            let mut sink = CbSink {
-                health,
-                timed_out_cbs: &mut self.timed_out_cbs,
-            };
+            let mut sink = mk_sink(health, &mut self.timed_out_cbs);
             let MetalSession::MxDc(state) = &mut self.session else {
                 return Err(RuntimeError::Runtime("expected MxDc session".into()));
             };
@@ -576,10 +573,7 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
         let res = {
             let owned = self.owned.as_ref().expect("resources live until Drop");
             let has_mtp = owned.mtp.is_some();
-            let mut sink = CbSink {
-                health,
-                timed_out_cbs: &mut self.timed_out_cbs,
-            };
+            let mut sink = mk_sink(health, &mut self.timed_out_cbs);
             let MetalSession::MxDc(state) = &mut self.session else {
                 return Err(RuntimeError::Runtime("expected MxDc session".into()));
             };
@@ -602,10 +596,7 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
                 let vocab = self.config.vocab;
                 let res = {
                     let owned = self.owned.as_ref().expect("resources live until Drop");
-                    let mut sink = CbSink {
-                        health,
-                        timed_out_cbs: &mut self.timed_out_cbs,
-                    };
+                    let mut sink = mk_sink(health, &mut self.timed_out_cbs);
                     let MetalSession::Standard { hist, next_pos } = &mut self.session else {
                         unreachable!()
                     };
@@ -616,6 +607,7 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
                         last_token,
                         mode,
                         vocab,
+                        self.effective_max_context,
                         &mut sink,
                     )
                 };
@@ -669,7 +661,7 @@ impl MetalStepDevice {
             loaded.env_cfg,
             mtp_enabled,
             loaded.spec_mode == MetalSpecMode::MxDc,
-            crate::eng::tmax(),
+            loaded.effective_max_context,
             &loaded.dyn_c_csv,
             max_drafts,
             has_phat,
@@ -684,6 +676,7 @@ impl MetalStepDevice {
             default_stop_ids: loaded.default_stop_ids,
             mtp_enabled,
             allocated_prefill_m: loaded.allocated_prefill_m,
+            effective_max_context: loaded.effective_max_context,
             has_gdn_prefill_pipeline: loaded.has_gdn_prefill_pipeline,
             spec_mode: loaded.spec_mode,
             pld_sota,
@@ -748,7 +741,7 @@ impl MetalStepDevice {
             cfg,
             active_mtp,
             spec_mode == MetalSpecMode::MxDc,
-            crate::eng::tmax(),
+            self.0.adapter().effective_max_context,
             &dyn_c_csv,
             max_drafts,
             has_phat,
@@ -770,6 +763,9 @@ impl StepDevice for MetalStepDevice {
     }
     fn default_stop_ids(&self) -> &[u32] {
         self.0.default_stop_ids()
+    }
+    fn max_context(&self) -> Option<usize> {
+        self.0.max_context()
     }
     fn reset(&mut self) -> Result<()> {
         self.0.reset()

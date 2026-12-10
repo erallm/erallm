@@ -188,6 +188,201 @@ fn metal_open_returns_structured_errors_without_panicking_0gpu() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[test]
+fn metal_configure_tmax_and_max_seq_explicit_validation_0gpu() {
+    use std::env::VarError;
+    use std::sync::OnceLock;
+
+    use backend::guards::{check_decode_context_fits, check_prefill_context_fits};
+    use backend::{configure_tmax_in, preflight_metal_max_seq, round_up_tmax, DEFAULT_METAL_TMAX};
+    use erallm_runtime::{BackendLoadSpec, RuntimeError};
+
+    assert!(factory().auto_selectable());
+
+    // Rounding enforces >= 4096 and multiple of 64, and rejects 0 / overflow.
+    assert_eq!(round_up_tmax(0).unwrap_err().code(), "invalid_input");
+    assert_eq!(round_up_tmax(1).unwrap(), 4096);
+    assert_eq!(round_up_tmax(4096).unwrap(), 4096);
+    assert_eq!(round_up_tmax(4097).unwrap(), 4160);
+    assert_eq!(round_up_tmax(32_768).unwrap(), 32_768);
+    assert_eq!(round_up_tmax(32_769).unwrap(), 32_832);
+    assert_eq!(round_up_tmax(65_536).unwrap(), 65_536);
+    assert_eq!(round_up_tmax(65_537).unwrap(), 65_600);
+    assert_eq!(
+        round_up_tmax(usize::MAX).unwrap_err().code(),
+        "invalid_input"
+    );
+
+    // Uninitialized + Q38_TMAX unset + requested <= 32768 preserves default 32768.
+    let cell_default = OnceLock::new();
+    assert_eq!(
+        configure_tmax_in(&cell_default, Err(VarError::NotPresent), 8192).unwrap(),
+        DEFAULT_METAL_TMAX
+    );
+    assert_eq!(cell_default.get().copied(), Some(DEFAULT_METAL_TMAX));
+    assert_eq!(
+        configure_tmax_in(&cell_default, Err(VarError::NotPresent), 32_769)
+            .unwrap_err()
+            .code(),
+        "invalid_input"
+    );
+
+    // Uninitialized + Q38_TMAX unset + requested > 32768 rounds up to multiple of 64.
+    let cell_large = OnceLock::new();
+    assert_eq!(
+        configure_tmax_in(&cell_large, Err(VarError::NotPresent), 40_001).unwrap(),
+        40_064
+    );
+    assert_eq!(cell_large.get().copied(), Some(40_064));
+    assert_eq!(
+        configure_tmax_in(&cell_large, Err(VarError::NotPresent), 40_064).unwrap(),
+        40_064
+    );
+    assert_eq!(
+        configure_tmax_in(&cell_large, Err(VarError::NotPresent), 40_065)
+            .unwrap_err()
+            .code(),
+        "invalid_input"
+    );
+
+    // Q38_TMAX set: requested > Q38_TMAX fails fast without latching; requested <= Q38_TMAX succeeds.
+    let cell_env = OnceLock::new();
+    assert_eq!(
+        configure_tmax_in(&cell_env, Ok("16384".into()), 20_000)
+            .unwrap_err()
+            .code(),
+        "invalid_input"
+    );
+    assert!(cell_env.get().is_none());
+    assert_eq!(
+        configure_tmax_in(&cell_env, Ok("16384".into()), 8192).unwrap(),
+        16_384
+    );
+    assert_eq!(cell_env.get().copied(), Some(16_384));
+
+    // Malformed Q38_TMAX returns config_error.
+    let cell_bad_env = OnceLock::new();
+    for bad in ["", "2048", "4100", "abc"] {
+        assert_eq!(
+            configure_tmax_in(&cell_bad_env, Ok(bad.into()), 4096)
+                .unwrap_err()
+                .code(),
+            "config_error"
+        );
+    }
+
+    // Preflight validation covers max_seq_explicit flag, <= 0, cached tmax, and Q38_TMAX.
+    let mut implicit = BackendLoadSpec::new(".");
+    implicit.max_seq = -1;
+    assert!(preflight_metal_max_seq(&implicit, Some(32_768), Err(VarError::NotPresent)).is_ok());
+
+    let mut explicit_zero = BackendLoadSpec::new(".");
+    explicit_zero.max_seq_explicit = true;
+    explicit_zero.max_seq = 0;
+    assert_eq!(
+        preflight_metal_max_seq(&explicit_zero, None, Err(VarError::NotPresent))
+            .unwrap_err()
+            .code(),
+        "invalid_input"
+    );
+
+    let mut explicit_big = BackendLoadSpec::new(".");
+    explicit_big.max_seq_explicit = true;
+    explicit_big.max_seq = 40_000;
+    assert!(preflight_metal_max_seq(&explicit_big, None, Err(VarError::NotPresent)).is_ok());
+    assert_eq!(
+        preflight_metal_max_seq(&explicit_big, Some(32_768), Err(VarError::NotPresent))
+            .unwrap_err()
+            .code(),
+        "invalid_input"
+    );
+    assert_eq!(
+        preflight_metal_max_seq(&explicit_big, None, Ok("32768".into()))
+            .unwrap_err()
+            .code(),
+        "invalid_input"
+    );
+    assert!(preflight_metal_max_seq(&explicit_big, None, Ok("65536".into())).is_ok());
+
+    // Prefill & decode overflow guards return ContextLengthExceeded with effective_max_context.
+    assert!(check_prefill_context_fits(4096, 4096, 32_832).is_ok());
+    let pre_err = check_prefill_context_fits(4097, 4096, 32_832).unwrap_err();
+    assert_eq!(pre_err.code(), "context_length_exceeded");
+    assert!(matches!(
+        pre_err,
+        RuntimeError::ContextLengthExceeded {
+            prompt_tokens: 4097,
+            max_context: 4096
+        }
+    ));
+    assert!(check_decode_context_fits(4095, 4095, 4096, 32_832).is_ok());
+    let dec_err = check_decode_context_fits(4096, 4096, 4096, 32_832).unwrap_err();
+    assert_eq!(dec_err.code(), "context_length_exceeded");
+    assert!(matches!(
+        dec_err,
+        RuntimeError::ContextLengthExceeded {
+            prompt_tokens: 4097,
+            max_context: 4096
+        }
+    ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn metal_open_and_eng_configure_tmax_isolated_child_0gpu() {
+    use erallm_runtime::BackendLoadSpec;
+
+    // 1. Explicit non-positive --max-seq fails fast in MetalStepDevice::open before reading disk.
+    for bad in [0, -16] {
+        let mut spec = BackendLoadSpec::new("does_not_exist");
+        spec.max_seq_explicit = true;
+        spec.max_seq = bad;
+        let err = MetalStepDevice::open(&spec)
+            .err()
+            .expect("non-positive explicit max_seq must error");
+        assert_eq!(err.code(), "invalid_input");
+    }
+
+    // 2. Verify live `eng::configure_tmax` on a clean process without polluting sibling tests.
+    if std::env::var_os("ERALLM_METAL_TMAX_CHILD").is_none() {
+        let exe = std::env::current_exe().expect("test binary path");
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "tests::metal_open_and_eng_configure_tmax_isolated_child_0gpu",
+                "--nocapture",
+            ])
+            .env("ERALLM_METAL_TMAX_CHILD", "1")
+            .env_remove("Q38_TMAX")
+            .output()
+            .expect("spawn isolated tmax child");
+        assert!(
+            out.status.success(),
+            "isolated tmax child failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+
+    assert_eq!(eng::cached_tmax(), None);
+    assert_eq!(eng::configure_tmax(40_001).unwrap(), 40_064);
+    assert_eq!(eng::cached_tmax(), Some(40_064));
+    assert_eq!(eng::tmax(), 40_064);
+    assert_eq!(eng::configure_tmax(40_064).unwrap(), 40_064);
+    assert_eq!(
+        eng::configure_tmax(40_065).unwrap_err().code(),
+        "invalid_input"
+    );
+    let mut over_spec = BackendLoadSpec::new("does_not_exist");
+    over_spec.max_seq_explicit = true;
+    over_spec.max_seq = 40_065;
+    assert_eq!(
+        MetalStepDevice::open(&over_spec).err().unwrap().code(),
+        "invalid_input"
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_open_rejects_unnormalized_topk_routing_before_shards() {

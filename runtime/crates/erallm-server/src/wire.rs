@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io::Write;
 
 use erallm_runtime::{FinishReason, TokenLogprob};
-use erallm_tokenizer::{BpeTokenizer, ParsedToolCall};
+use erallm_tokenizer::{BpeTokenizer, ParsedToolCall, ThinkingStreamSplitter};
 use serde_json::{json, Map, Value};
 
 use crate::http::write_sse_data;
@@ -26,12 +26,178 @@ pub(crate) fn resolve_finish_reason(
     }
 }
 
-pub(crate) fn usage_json(prompt_tokens: usize, completion_tokens: usize) -> Value {
+/// Per-request token accounting and timing stats emitted in `usage` and `timings`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct UsageTimings {
+    pub(crate) prompt_tokens: usize,
+    pub(crate) completion_tokens: usize,
+    pub(crate) cached_tokens: usize,
+    pub(crate) reasoning_tokens: usize,
+    pub(crate) prefill_secs: f64,
+    pub(crate) decode_secs: f64,
+}
+
+pub(crate) fn usage_json(stats: UsageTimings) -> Value {
     json!({
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
-        "total_tokens": prompt_tokens + completion_tokens
+        "prompt_tokens": stats.prompt_tokens,
+        "completion_tokens": stats.completion_tokens,
+        "total_tokens": stats.prompt_tokens + stats.completion_tokens,
+        "prompt_tokens_details": {
+            "cached_tokens": stats.cached_tokens
+        },
+        "completion_tokens_details": {
+            "reasoning_tokens": stats.reasoning_tokens
+        }
     })
+}
+
+fn secs_to_ms(secs: f64) -> f64 {
+    if secs.is_finite() && secs >= 0.0 {
+        secs * 1000.0
+    } else {
+        0.0
+    }
+}
+
+fn tokens_per_second(n: usize, secs: f64) -> f64 {
+    if n == 0 || !secs.is_finite() || secs <= 0.0 {
+        0.0
+    } else {
+        let tps = (n as f64) / secs;
+        if tps.is_finite() {
+            tps
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Format llama.cpp-compatible top-level `timings` object with finite non-NaN metrics.
+pub(crate) fn timings_json(stats: UsageTimings) -> Value {
+    json!({
+        "cache_n": stats.cached_tokens,
+        "prompt_n": stats.prompt_tokens,
+        "prompt_ms": secs_to_ms(stats.prefill_secs),
+        "prompt_per_second": tokens_per_second(stats.prompt_tokens, stats.prefill_secs),
+        "predicted_n": stats.completion_tokens,
+        "predicted_ms": secs_to_ms(stats.decode_secs),
+        "predicted_per_second": tokens_per_second(stats.completion_tokens, stats.decode_secs)
+    })
+}
+
+/// Counts generated completion tokens belonging to `<think>...</think>` reasoning identically
+/// across buffered and streaming execution paths.
+pub(crate) struct ReasoningTokenTracker {
+    splitter: Option<ThinkingStreamSplitter>,
+    seen_open_check: bool,
+    open_buf: String,
+    open_pending_tokens: usize,
+    pending_close_tokens: usize,
+    reasoning_tokens: usize,
+}
+
+impl ReasoningTokenTracker {
+    const OPEN_TAG: &'static str = "<think>";
+
+    pub(crate) fn new(thinking_enabled: bool) -> Self {
+        Self {
+            splitter: thinking_enabled.then(|| ThinkingStreamSplitter::new(true)),
+            seen_open_check: false,
+            open_buf: String::new(),
+            open_pending_tokens: 0,
+            pending_close_tokens: 0,
+            reasoning_tokens: 0,
+        }
+    }
+
+    pub(crate) fn observe_token(&mut self, piece: &str, skipped: bool) {
+        if skipped {
+            return;
+        }
+        let Some(sp) = self.splitter.as_mut() else {
+            return;
+        };
+        if !sp.is_in_thinking() {
+            return;
+        }
+        if !self.seen_open_check {
+            if piece.is_empty() {
+                self.open_pending_tokens += 1;
+                return;
+            }
+            self.open_buf.push_str(piece);
+            if self.open_buf.len() < Self::OPEN_TAG.len()
+                && Self::OPEN_TAG.starts_with(&self.open_buf)
+            {
+                let _ = sp.push(piece);
+                self.open_pending_tokens += 1;
+                return;
+            }
+            self.seen_open_check = true;
+            let stripped_open = self.open_buf.starts_with(Self::OPEN_TAG);
+            let open_was_exact = self.open_buf == Self::OPEN_TAG;
+            let (rc, _) = sp.push(piece);
+            let still_thinking = sp.is_in_thinking();
+            if stripped_open {
+                self.open_pending_tokens = 0;
+                if open_was_exact {
+                    return;
+                }
+                if !rc.is_empty() {
+                    self.reasoning_tokens += 1;
+                } else if still_thinking {
+                    self.pending_close_tokens += 1;
+                }
+                return;
+            }
+            self.pending_close_tokens += std::mem::take(&mut self.open_pending_tokens);
+            if !rc.is_empty() {
+                self.reasoning_tokens += std::mem::take(&mut self.pending_close_tokens) + 1;
+            } else if still_thinking {
+                self.pending_close_tokens += 1;
+            } else {
+                self.pending_close_tokens = 0;
+            }
+            return;
+        }
+
+        if piece.is_empty() {
+            self.pending_close_tokens += 1;
+            return;
+        }
+        let (rc, _) = sp.push(piece);
+        if !rc.is_empty() {
+            self.reasoning_tokens += std::mem::take(&mut self.pending_close_tokens) + 1;
+        } else if sp.is_in_thinking() {
+            self.pending_close_tokens += 1;
+        } else {
+            self.pending_close_tokens = 0;
+        }
+    }
+
+    pub(crate) fn finish(&mut self, tail: &str) {
+        let Some(sp) = self.splitter.as_mut() else {
+            return;
+        };
+        let mut any_rc = false;
+        if !tail.is_empty() {
+            let (rc, _) = sp.push(tail);
+            any_rc |= !rc.is_empty();
+        }
+        let (rc_fin, _) = sp.finish();
+        any_rc |= !rc_fin.is_empty();
+        if any_rc {
+            self.reasoning_tokens += std::mem::take(&mut self.open_pending_tokens)
+                + std::mem::take(&mut self.pending_close_tokens);
+        } else {
+            self.open_pending_tokens = 0;
+            self.pending_close_tokens = 0;
+        }
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.reasoning_tokens
+    }
 }
 
 fn format_partial_bytes(bytes: &[u8]) -> String {
@@ -165,15 +331,16 @@ impl ChunkHeader<'_> {
         chunk
     }
 
-    /// The trailing usage chunk with `"choices": []`.
-    pub(crate) fn usage_chunk(&self, usage: Value) -> Value {
+    /// The trailing usage chunk with `"choices": []`, `usage`, and top-level `timings`.
+    pub(crate) fn usage_chunk(&self, usage: Value, timings: Value) -> Value {
         json!({
             "id": self.req_id,
             "object": self.object,
             "created": self.created,
             "model": self.model_id,
             "choices": [],
-            "usage": usage
+            "usage": usage,
+            "timings": timings
         })
     }
 }

@@ -11,7 +11,7 @@ use crate::tool_calls::{tool_function_name, ToolChoice};
 pub struct Qwen4ChatOptions {
     /// Explicit thinking switch (`Some(true)` / `Some(false)` / `None` default).
     pub enable_thinking: Option<bool>,
-    /// Reasoning effort level (`"xhigh"`, `"high"`, `"low"`, `"off"`).
+    /// Reasoning effort level (`"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`, `"off"`).
     pub reasoning_effort: Option<String>,
     /// Whether assistant `reasoning_content` from earlier turns is preserved.
     pub preserve_thinking: bool,
@@ -83,7 +83,7 @@ pub fn parse_chat_options(req: &Value) -> Result<Qwen4ChatOptions> {
                 reasoning_effort = Some(normalize_reasoning_effort(s).to_string());
             } else {
                 return Err(TokenizerError::Tokenizer(format!(
-                    "Unexpected reasoning effort {v}. Supported efforts are xhigh, high, low and off."
+                    "Unexpected reasoning effort {v}. Supported efforts are none, minimal, low, medium, high, xhigh, max and off."
                 )));
             }
         }
@@ -110,41 +110,53 @@ pub fn parse_chat_options(req: &Value) -> Result<Qwen4ChatOptions> {
     })
 }
 
-/// Map OpenAI effort names onto the Qwen4 template levels: `medium` -> `high`,
-/// `minimal` -> `low`; every other value passes through for template validation.
+/// Map OpenAI 7-level effort names (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`)
+/// plus `off` onto the Qwen4 template levels (`off`, `low`, `high`, `xhigh`), trimming ASCII
+/// whitespace and matching ASCII case-insensitively. Unknown values pass through trimmed for
+/// template validation.
 pub fn normalize_reasoning_effort(effort: &str) -> &str {
-    match effort {
-        "medium" => "high",
-        "minimal" => "low",
-        other => other,
+    let trimmed = effort.trim();
+    if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("off") {
+        "off"
+    } else if trimmed.eq_ignore_ascii_case("minimal") || trimmed.eq_ignore_ascii_case("low") {
+        "low"
+    } else if trimmed.eq_ignore_ascii_case("medium") || trimmed.eq_ignore_ascii_case("high") {
+        "high"
+    } else if trimmed.eq_ignore_ascii_case("xhigh") || trimmed.eq_ignore_ascii_case("max") {
+        "xhigh"
+    } else {
+        trimmed
     }
 }
 
-/// Resolve `reasoning_effort` + `enable_thinking` matching the Qwen4 Jinja template verbatim.
+/// Resolve `reasoning_effort` + `enable_thinking` matching the Qwen4 Jinja template verbatim,
+/// accepting all 7 OpenAI `reasoning_effort` levels (`none`, `minimal`, `low`, `medium`, `high`,
+/// `xhigh`, `max`) plus `off`.
 pub fn resolve_reasoning_effort(
     enable_thinking: Option<bool>,
     reasoning_effort: Option<&str>,
 ) -> Result<String> {
-    if let Some(re) = reasoning_effort {
+    let normalized = reasoning_effort.map(normalize_reasoning_effort);
+    if let Some(re) = normalized {
         if !matches!(re, "xhigh" | "high" | "low" | "off") {
             return Err(TokenizerError::Tokenizer(format!(
-                "Unexpected reasoning effort {re}. Supported efforts are xhigh, high, low and off."
+                "Unexpected reasoning effort {re}. Supported efforts are none, minimal, low, medium, high, xhigh, max and off."
             )));
         }
     }
     match enable_thinking {
-        None => Ok(reasoning_effort.unwrap_or("high").to_string()),
+        None => Ok(normalized.unwrap_or("high").to_string()),
         Some(true) => {
-            if reasoning_effort == Some("off") {
+            if normalized == Some("off") {
                 return Err(TokenizerError::Tokenizer(
                     "Conflicting thinking settings: enable_thinking=true with reasoning_effort=off."
                         .into(),
                 ));
             }
-            Ok(reasoning_effort.unwrap_or("high").to_string())
+            Ok(normalized.unwrap_or("high").to_string())
         }
         Some(false) => {
-            if let Some(re) = reasoning_effort {
+            if let Some(re) = normalized {
                 if re != "off" {
                     return Err(TokenizerError::Tokenizer(format!(
                         "Conflicting thinking settings: enable_thinking=false with reasoning_effort={re}."
@@ -178,24 +190,21 @@ fn render_content_value(content: Option<&Value>) -> Result<String> {
                             out.push_str(t);
                         }
                     }
-                    Some("image" | "image_url") => {
-                        out.push_str("<|vision_start|><|image_pad|><|vision_end|>");
-                    }
-                    Some("video" | "video_url") => {
-                        out.push_str("<|vision_start|><|video_pad|><|vision_end|>");
-                    }
-                    Some("audio" | "audio_url") => {
-                        out.push_str("<|audio_start|><|audio_pad|><|audio_end|>");
-                    }
-                    other => {
-                        return Err(TokenizerError::Tokenizer(format!(
-                            "Unexpected content part type {other:?}. Supported types are text, image, image_url, video, video_url, audio and audio_url."
+                    Some(other) => {
+                        return Err(TokenizerError::InvalidInput(format!(
+                            "unsupported content part type {other:?}: only text content parts are supported; multimodal inputs (image/audio/video) are not supported by this text-only runtime"
                         )));
+                    }
+                    None => {
+                        return Err(TokenizerError::InvalidInput(
+                            "content part object is missing string \"type\"; only text content parts are supported; multimodal inputs (image/audio/video) are not supported by this text-only runtime"
+                                .into(),
+                        ));
                     }
                 }
             } else {
-                return Err(TokenizerError::Tokenizer(format!(
-                    "Unexpected content part {item}."
+                return Err(TokenizerError::InvalidInput(format!(
+                    "Unexpected content part {item}. Only text content parts are supported."
                 )));
             }
         }

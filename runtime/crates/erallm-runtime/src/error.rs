@@ -15,6 +15,15 @@ pub enum RuntimeError {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    /// Request or sequence length exceeded the backend's active context capacity.
+    #[error("This model's maximum context length is {max_context} tokens. However, your request has {prompt_tokens} input tokens.")]
+    ContextLengthExceeded {
+        /// Number of prompt or sequence tokens that exceeded the context limit.
+        prompt_tokens: usize,
+        /// Active maximum context length supported by the backend.
+        max_context: usize,
+    },
+
     /// Weight container, safetensors, trellis-w15, or Q4PLES1 format violation.
     #[error("format error: {0}")]
     Format(String),
@@ -66,6 +75,7 @@ impl RuntimeError {
         match self {
             Self::Config(_) => "config_error",
             Self::InvalidInput(_) => "invalid_input",
+            Self::ContextLengthExceeded { .. } => "context_length_exceeded",
             Self::Format(_) => "format_error",
             Self::Tokenizer(_) => "tokenizer_error",
             Self::BackendUnavailable { .. } => "backend_unavailable",

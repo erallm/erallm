@@ -71,6 +71,11 @@ pub trait SpecHardwareAdapter: Send {
         self.model_config().vocab
     }
 
+    /// Active context capacity in tokens, if bounded by the adapter (`None` if unbounded).
+    fn max_context(&self) -> Option<usize> {
+        None
+    }
+
     /// Reset all mutable device KV/GDN/PLE recurrent states between requests.
     fn reset_hw(&mut self, health: &mut DeviceHealthState) -> Result<()>;
 

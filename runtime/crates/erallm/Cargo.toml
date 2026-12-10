@@ -29,6 +29,9 @@ erallm-server = { workspace = true }
 erallm-tokenizer = { workspace = true }
 serde_json = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+signal-hook = { workspace = true }
+
 [dev-dependencies]
 erallm-runtime = { workspace = true, features = ["test-support"] }
 
