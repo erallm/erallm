@@ -2,6 +2,8 @@
 //! schema-aware parameter coercion, buffered and incremental streaming).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{Result, TokenizerError};
 use serde_json::{Map, Value};
@@ -96,18 +98,10 @@ pub fn validate_tools(tools_val: Option<&Value>) -> Result<Option<Vec<Value>>> {
             }
         }
         if let Some(strict) = func.get("strict") {
-            match strict {
-                Value::Bool(false) => {}
-                Value::Bool(true) => {
-                    return Err(TokenizerError::InvalidInput(format!(
-                        "tools[{idx}].function.strict=true is not supported; omit strict or set strict=false"
-                    )));
-                }
-                _ => {
-                    return Err(TokenizerError::InvalidInput(format!(
-                        "tools[{idx}].function.strict must be a boolean"
-                    )));
-                }
+            if !strict.is_boolean() && !strict.is_null() {
+                return Err(TokenizerError::InvalidInput(format!(
+                    "tools[{idx}].function.strict must be a boolean or null"
+                )));
             }
         }
     }
@@ -250,10 +244,77 @@ impl ToolSchemaHints {
     }
 }
 
+/// Format 12 random bytes as an OpenAI-compatible tool call ID (`call_<24_lowercase_hex>`).
+pub fn format_tool_call_id(bytes: [u8; 12]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(29);
+    out.push_str("call_");
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Return `true` when `id` matches `call_<24_lowercase_hex>` (exact length 29).
+pub fn is_valid_tool_call_id(id: &str) -> bool {
+    id.len() == 29
+        && id
+            .strip_prefix("call_")
+            .is_some_and(|hex| hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+#[cfg(unix)]
+fn read_urandom_12() -> std::io::Result<[u8; 12]> {
+    use std::io::Read as _;
+    let mut buf = [0u8; 12];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+pub(crate) fn fallback_random_12() -> [u8; 12] {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_nanos());
+    let pid = u64::from(std::process::id());
+    let mut state = (nanos as u64)
+        ^ ((nanos >> 64) as u64).rotate_left(17)
+        ^ pid.rotate_left(32)
+        ^ seq.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let a = splitmix64_next(&mut state);
+    let b = splitmix64_next(&mut state);
+    let mut out = [0u8; 12];
+    out[..8].copy_from_slice(&a.to_le_bytes());
+    out[8..12].copy_from_slice(&b.to_le_bytes()[..4]);
+    out
+}
+
+/// Generate a globally unique random tool call ID (`call_<24_lowercase_hex>`).
+///
+/// Reads 12 bytes from `/dev/urandom` on Unix and falls back to a `SystemTime` + PID +
+/// `AtomicU64` SplitMix64 generator on non-Unix targets or I/O errors.
+pub fn generate_tool_call_id() -> String {
+    #[cfg(unix)]
+    if let Ok(bytes) = read_urandom_12() {
+        return format_tool_call_id(bytes);
+    }
+    format_tool_call_id(fallback_random_12())
+}
+
 /// One parsed OpenAI function tool call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedToolCall {
-    /// Deterministic call ID (`call_<index>`).
+    /// Globally unique random call ID (`call_<24_lowercase_hex>`).
     pub id: String,
     /// Zero-based tool call index within this assistant turn.
     pub index: usize,
@@ -348,7 +409,7 @@ fn parse_qwen4_xml_call(
 
     let arguments = serde_json::to_string(&Value::Object(args)).ok()?;
     Some(ParsedToolCall {
-        id: format!("call_{index}"),
+        id: generate_tool_call_id(),
         index,
         name: name.to_string(),
         arguments,
@@ -384,7 +445,7 @@ fn parse_qwen3_json_call(inner: &str, index: usize) -> Option<ParsedToolCall> {
         Some(_) => return None,
     };
     Some(ParsedToolCall {
-        id: format!("call_{index}"),
+        id: generate_tool_call_id(),
         index,
         name: name.to_string(),
         arguments,

@@ -22,8 +22,9 @@ pub use template::{
     ThinkingStreamSplitter,
 };
 pub use tool_calls::{
-    is_valid_function_name, parse_tool_calls, parse_tool_calls_spanned, parse_tool_choice,
-    tool_function_name, validate_tools, ParsedToolCall, SpannedToolCallEvent, ToolCallStreamEvent,
+    format_tool_call_id, generate_tool_call_id, is_valid_function_name, is_valid_tool_call_id,
+    parse_tool_calls, parse_tool_calls_spanned, parse_tool_choice, tool_function_name,
+    validate_tools, ParsedToolCall, SpannedToolCallEvent, ToolCallStreamEvent,
     ToolCallStreamParser, ToolChoice, ToolSchemaHints,
 };
 
@@ -168,5 +169,128 @@ mod tests {
             split_thinking_output("my thoughts</think>42", true),
             (Some("my thoughts".into()), "42".into())
         );
+    }
+
+    #[test]
+    fn multimodal_content_parts_rejected_while_text_parts_preserved() {
+        let text_msgs = vec![
+            json!({"role": "system", "content": [{"type": "text", "text": "Sys."}]}),
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "Hello "},
+                {"type": "text", "text": "world"}
+            ]}),
+        ];
+        let rendered =
+            render_qwen4_chat_template(&text_msgs, None, &Qwen4ChatOptions::default()).unwrap();
+        assert!(rendered
+            .prompt
+            .contains("<|im_start|>system\nSys.<|im_end|>\n"));
+        assert!(rendered
+            .prompt
+            .contains("<|im_start|>user\nHello world<|im_end|>\n"));
+        assert!(!rendered.prompt.contains("<|vision_start|>"));
+        assert!(!rendered.prompt.contains("<|audio_start|>"));
+
+        let multimodal_cases = [
+            json!({"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}),
+            json!({"type": "image", "image": "base64data"}),
+            json!({"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}),
+            json!({"type": "audio", "audio": "base64data"}),
+            json!({"type": "audio_url", "audio_url": {"url": "https://example.com/a.wav"}}),
+            json!({"type": "video_url", "video_url": {"url": "https://example.com/a.mp4"}}),
+            json!({"type": "video", "video": "base64data"}),
+            json!({"type": "file", "file": {"file_id": "f1"}}),
+            json!({"text": "missing type field"}),
+        ];
+
+        for part in multimodal_cases {
+            let msgs = vec![json!({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Describe this"},
+                    part.clone()
+                ]
+            })];
+            let err = render_qwen4_chat_template(&msgs, None, &Qwen4ChatOptions::default())
+                .expect_err(&format!("expected multimodal rejection for {part}"));
+            assert!(
+                matches!(err, TokenizerError::InvalidInput(_)),
+                "expected InvalidInput for {part}, got {err:?}"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains("only text content parts are supported"),
+                "unexpected error message for {part}: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn reasoning_effort_accepts_full_7_level_openai_enum_and_conflicts() {
+        for (raw, expected) in [
+            ("none", "off"),
+            ("off", "off"),
+            ("minimal", "low"),
+            ("low", "low"),
+            ("medium", "high"),
+            ("high", "high"),
+            ("xhigh", "xhigh"),
+            ("max", "xhigh"),
+            ("NONE", "off"),
+            (" Max ", "xhigh"),
+            ("Minimal", "low"),
+            ("MEDIUM", "high"),
+        ] {
+            assert_eq!(normalize_reasoning_effort(raw), expected);
+            let parsed = parse_chat_options(&json!({"reasoning_effort": raw})).unwrap();
+            assert_eq!(parsed.reasoning_effort.as_deref(), Some(expected));
+            assert_eq!(resolve_reasoning_effort(None, Some(raw)).unwrap(), expected);
+        }
+
+        let msgs = vec![json!({"role": "user", "content": "hi"})];
+        let r_none = render_qwen4_chat_template(
+            &msgs,
+            None,
+            &Qwen4ChatOptions {
+                reasoning_effort: Some("none".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r_none.effort, "off");
+        assert!(!r_none.thinking_enabled);
+        assert!(r_none
+            .prompt
+            .ends_with("<|im_start|>assistant\n<think></think>"));
+
+        let r_max = render_qwen4_chat_template(
+            &msgs,
+            None,
+            &Qwen4ChatOptions {
+                reasoning_effort: Some("max".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r_max.effort, "xhigh");
+        assert!(r_max.thinking_enabled);
+        assert!(r_max
+            .prompt
+            .starts_with("<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n"));
+
+        // Conflict checks for new "none" and "max" values.
+        assert_eq!(
+            resolve_reasoning_effort(Some(false), Some("none")).unwrap(),
+            "off"
+        );
+        assert!(resolve_reasoning_effort(Some(true), Some("none")).is_err());
+        assert_eq!(
+            resolve_reasoning_effort(Some(true), Some("max")).unwrap(),
+            "xhigh"
+        );
+        assert!(resolve_reasoning_effort(Some(false), Some("max")).is_err());
+        assert!(resolve_reasoning_effort(None, Some("turbo")).is_err());
+        assert!(resolve_reasoning_effort(None, Some("   ")).is_err());
+        assert!(parse_chat_options(&json!({"reasoning_effort": 42})).is_err());
     }
 }

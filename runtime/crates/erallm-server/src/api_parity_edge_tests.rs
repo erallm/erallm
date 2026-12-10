@@ -228,7 +228,7 @@ fn http_400_rejects_wire_temperature_above_2_and_strict_or_null_tool_fields() {
 
     let bad_reqs = [
         json!({"messages": [{"role": "user", "content": "hi"}], "temperature": 2.00000001, "stream": true}),
-        json!({"messages": [{"role": "user", "content": "hi"}], "tools": [{"type": "function", "function": {"name": "f", "strict": true}}], "stream": true}),
+        json!({"messages": [{"role": "user", "content": "hi"}], "tools": [{"type": "function", "function": {"name": "f", "strict": "yes"}}], "stream": true}),
         json!({"messages": [{"role": "user", "content": "hi"}], "tools": [{"type": "function", "function": {"name": "f", "description": null, "parameters": null}}], "stream": true}),
     ];
     for req in &bad_reqs {
