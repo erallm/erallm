@@ -21,6 +21,8 @@ pub struct BackendLoadSpec {
     pub served_name: Option<String>,
     /// Maximum KV context length allocated on discrete-VRAM backends (default `8192`).
     pub max_seq: i32,
+    /// Whether `max_seq` was explicitly requested by the caller (default `false`).
+    pub max_seq_explicit: bool,
     /// Accelerator device ordinal (default `0`).
     pub device_id: i32,
     /// Requested **Speculative Decoding** mode (default [`SpeculativeMode::Auto`]).
@@ -40,6 +42,7 @@ impl BackendLoadSpec {
             checkpoint_dir: checkpoint_dir.into(),
             served_name: None,
             max_seq: 8192,
+            max_seq_explicit: false,
             device_id: 0,
             speculative: SpeculativeMode::Auto,
             num_speculative_tokens: None,
@@ -105,6 +108,12 @@ pub trait BackendFactory: Send + Sync {
 
     /// Whether this backend is compiled and available on the current host.
     fn is_available(&self) -> bool;
+
+    /// Whether `"auto"` resolution may select this backend (hardware backends return `true`;
+    /// synthetic or test-only backends such as `mock` return `false`).
+    fn auto_selectable(&self) -> bool {
+        true
+    }
 
     /// Open a concrete [`StepDevice`] adapter for `spec`.
     fn open(&self, spec: &BackendLoadSpec) -> Result<Box<dyn StepDevice>>;
@@ -210,13 +219,13 @@ impl BackendCatalog {
             .map(|f| f.as_ref())
     }
 
-    /// Resolve `"auto"` (highest-priority available backend) or an explicit backend ID.
+    /// Resolve `"auto"` (highest-priority available auto-selectable backend) or an explicit backend ID.
     pub fn resolve(&self, requested: &str) -> Result<&dyn BackendFactory> {
         let norm = requested.trim().to_ascii_lowercase();
         if norm.is_empty() || norm == "auto" {
             let mut best: Option<&dyn BackendFactory> = None;
             for f in &self.factories {
-                if !f.is_available() {
+                if !f.is_available() || !f.auto_selectable() {
                     continue;
                 }
                 match best {
@@ -232,7 +241,10 @@ impl BackendCatalog {
             }
             return best.ok_or_else(|| RuntimeError::BackendUnavailable {
                 backend: "auto".into(),
-                reason: "no available backend registered in catalog".into(),
+                reason: "no hardware backend is available on this host or build configuration \
+                         (the synthetic 'mock' backend is opt-in via `--backend mock`; \
+                         on Linux NVIDIA GPUs, install with `cargo install --locked erallm --features cuda`)"
+                    .into(),
             });
         }
 

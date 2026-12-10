@@ -216,6 +216,10 @@ impl<B: SpecHardwareAdapter> StepDevice for SpecSessionEngine<B> {
         self.hw.vocab_size()
     }
 
+    fn max_context(&self) -> Option<usize> {
+        self.hw.max_context()
+    }
+
     fn reset(&mut self) -> Result<()> {
         self.health.ensure_operational()?;
         self.session_active = false;

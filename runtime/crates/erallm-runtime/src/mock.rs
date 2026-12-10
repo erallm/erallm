@@ -72,6 +72,7 @@ pub struct MockStepDevice {
     spec_draft_width: usize,
     spec_draft_tokens: Vec<u32>,
     repeating: bool,
+    max_context: Option<usize>,
     memory_stats: MemoryStats,
     cursor: usize,
     counters: Arc<MockCounters>,
@@ -95,6 +96,7 @@ impl MockStepDevice {
             spec_draft_width: 0,
             spec_draft_tokens: Vec::new(),
             repeating: false,
+            max_context: None,
             memory_stats: MemoryStats::default(),
             cursor: 0,
             counters: Arc::new(MockCounters::default()),
@@ -136,6 +138,12 @@ impl MockStepDevice {
     /// Loop over `scripted_tokens` indefinitely (useful for fixed-length throughput benchmarks).
     pub fn with_repeating(mut self, repeating: bool) -> Self {
         self.repeating = repeating;
+        self
+    }
+
+    /// Enforce a maximum context length on `prefill_step` and `decode_step` calls.
+    pub fn with_max_context(mut self, max_context: usize) -> Self {
+        self.max_context = Some(max_context);
         self
     }
 
@@ -188,7 +196,13 @@ impl MockStepDevice {
                 if self.scripted_tokens.is_empty() {
                     return Ok(StepOutput::Tokens(Vec::new()));
                 }
-                let width = if is_prefill { 1 } else { self.batch_size };
+                let mut width = if is_prefill { 1 } else { self.batch_size };
+                if !is_prefill {
+                    if let Some(limit) = self.max_context {
+                        let cur_pos = self.counters.device_pos.load(Ordering::Relaxed) as usize;
+                        width = width.min(limit.saturating_sub(cur_pos)).max(1);
+                    }
+                }
                 let mut out = Vec::with_capacity(width);
                 for _ in 0..width {
                     if self.cursor >= self.scripted_tokens.len() {
@@ -259,6 +273,10 @@ impl StepDevice for MockStepDevice {
         &self.default_stop_ids
     }
 
+    fn max_context(&self) -> Option<usize> {
+        self.max_context
+    }
+
     fn reset(&mut self) -> Result<()> {
         self.counters.reset_count.fetch_add(1, Ordering::Relaxed);
         self.counters.device_pos.store(0, Ordering::Relaxed);
@@ -276,6 +294,14 @@ impl StepDevice for MockStepDevice {
                 "prefill_step requires at least one prompt token".into(),
             ));
         }
+        if let Some(limit) = self.max_context {
+            if prompt_ids.len() > limit {
+                return Err(RuntimeError::ContextLengthExceeded {
+                    prompt_tokens: prompt_ids.len(),
+                    max_context: limit,
+                });
+            }
+        }
         self.counters.prefill_count.fetch_add(1, Ordering::Relaxed);
         self.counters
             .device_pos
@@ -284,6 +310,15 @@ impl StepDevice for MockStepDevice {
     }
 
     fn decode_step(&mut self, _last_token: u32, mode: StepMode) -> Result<StepOutput> {
+        if let Some(limit) = self.max_context {
+            let cur_pos = self.counters.device_pos.load(Ordering::Relaxed) as usize;
+            if cur_pos >= limit {
+                return Err(RuntimeError::ContextLengthExceeded {
+                    prompt_tokens: cur_pos.saturating_add(1),
+                    max_context: limit,
+                });
+            }
+        }
         self.counters.decode_count.fetch_add(1, Ordering::Relaxed);
         let out = self.emit_step(false, mode)?;
         let adv = match &out {
@@ -306,6 +341,22 @@ impl StepDevice for MockStepDevice {
         if self.spec_draft_width == 0 || self.scripted_logits.is_empty() || max_emit <= 1 {
             return Ok(None);
         }
+        let ctx_cap = if let Some(limit) = self.max_context {
+            let cur_pos = self.counters.device_pos.load(Ordering::Relaxed) as usize;
+            if cur_pos >= limit {
+                return Err(RuntimeError::ContextLengthExceeded {
+                    prompt_tokens: cur_pos.saturating_add(1),
+                    max_context: limit,
+                });
+            }
+            let rem = limit - cur_pos;
+            if rem <= 1 {
+                return Ok(None);
+            }
+            rem
+        } else {
+            usize::MAX
+        };
         let n_rows = self.scripted_logits.len();
         if !self.repeating && self.cursor >= n_rows {
             return Ok(Some(Vec::new()));
@@ -317,6 +368,7 @@ impl StepDevice for MockStepDevice {
             .spec_draft_width
             .saturating_add(1)
             .min(max_emit)
+            .min(ctx_cap)
             .min(MAX_MOCK_SPEC_M);
         let m = if self.repeating {
             max_m
@@ -407,6 +459,10 @@ impl BackendFactory for MockBackendFactory {
         true
     }
 
+    fn auto_selectable(&self) -> bool {
+        false
+    }
+
     fn open(&self, spec: &BackendLoadSpec) -> Result<Box<dyn StepDevice>> {
         spec.reject_unknown_extra(
             "mock",
@@ -425,13 +481,16 @@ impl BackendFactory for MockBackendFactory {
             .extra
             .get("repeating")
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let dev = MockStepDevice::new(
+        let mut dev = MockStepDevice::new(
             served_name,
             ModelConfig::qwen4_35b(),
             default_stop_ids,
             scripted_tokens,
         )
         .with_repeating(repeating);
+        if spec.max_seq_explicit && spec.max_seq > 0 {
+            dev = dev.with_max_context(spec.max_seq as usize);
+        }
         Ok(Box::new(dev))
     }
 

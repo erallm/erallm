@@ -53,9 +53,10 @@ pub(crate) fn contention_registry_contains_key(device_id: i32) -> bool {
 #[cfg(any(feature = "cuda", test))]
 pub(crate) fn check_cuda_prefill_capacity(prompt_len: usize, max_seq: usize) -> Result<()> {
     if prompt_len > max_seq {
-        return Err(RuntimeError::Runtime(format!(
-            "CUDA prefill prompt length {prompt_len} exceeds max_seq={max_seq}"
-        )));
+        return Err(RuntimeError::ContextLengthExceeded {
+            prompt_tokens: prompt_len,
+            max_context: max_seq,
+        });
     }
     Ok(())
 }
@@ -64,9 +65,10 @@ pub(crate) fn check_cuda_prefill_capacity(prompt_len: usize, max_seq: usize) -> 
 #[cfg(any(feature = "cuda", test))]
 pub(crate) fn check_cuda_decode_ready(cur_pos: usize, max_seq: usize) -> Result<()> {
     if cur_pos >= max_seq {
-        return Err(RuntimeError::Runtime(format!(
-            "CUDA decode position {cur_pos} reached max_seq={max_seq}"
-        )));
+        return Err(RuntimeError::ContextLengthExceeded {
+            prompt_tokens: cur_pos.saturating_add(1),
+            max_context: max_seq,
+        });
     }
     Ok(())
 }

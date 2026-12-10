@@ -2,6 +2,7 @@
 //! never a panic under either lock (injected lookups; the process env is not mutated).
 
 use super::*;
+use crate::backend::spec_exec::MxDcState;
 use crate::qsa::wave3::{Wave3QsaCfg, ENV_QSA_DECODE_SPLIT, WAVE3_OFF};
 use std::env::VarError;
 

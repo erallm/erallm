@@ -79,6 +79,7 @@ pub struct GenerationDriver {
     config: ModelConfig,
     default_stop_ids: Vec<u32>,
     vocab_size: usize,
+    max_context: Option<usize>,
     session: Mutex<SessionState>,
     session_cv: Condvar,
     cached_memory_stats: RwLock<Option<MemoryStats>>,
@@ -93,6 +94,7 @@ impl GenerationDriver {
         let config = device.model_config().clone();
         let default_stop_ids = device.default_stop_ids().to_vec();
         let vocab_size = device.vocab_size();
+        let max_context = device.max_context();
         let initial_stats = device.memory_stats().ok();
         Self {
             backend_id,
@@ -100,6 +102,7 @@ impl GenerationDriver {
             config,
             default_stop_ids,
             vocab_size,
+            max_context,
             session: Mutex::new(SessionState {
                 device: Some(device),
                 owner: None,
@@ -195,6 +198,11 @@ impl GenerationDriver {
         self.vocab_size
     }
 
+    /// Active context capacity in tokens reported by the underlying [`StepDevice`].
+    pub fn max_context(&self) -> Option<usize> {
+        self.max_context
+    }
+
     /// Reset mutable KV/GDN/PLE recurrent sequence state on the underlying device.
     pub fn reset(&self) -> Result<()> {
         let Some(mut lease) = self.acquire_device_cancellable(&|| false)? else {
@@ -252,6 +260,14 @@ impl GenerationDriver {
     ) -> Result<GenerateOutcome> {
         let vocab_size = self.vocab_size();
         req.validate(vocab_size)?;
+        if let Some(max_context) = self.max_context {
+            if req.prompt_ids.len() > max_context {
+                return Err(RuntimeError::ContextLengthExceeded {
+                    prompt_tokens: req.prompt_ids.len(),
+                    max_context,
+                });
+            }
+        }
 
         if is_cancelled() {
             return Ok(cancelled_outcome(req.prompt_ids.len()));

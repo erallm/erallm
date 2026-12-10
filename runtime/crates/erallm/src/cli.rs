@@ -40,6 +40,7 @@ pub struct LoadArgs {
     pub num_speculative_tokens: Option<usize>,
     pub prefill_m: usize,
     pub max_seq: i32,
+    pub max_seq_explicit: bool,
     pub device_id: i32,
     pub backend_opts: BTreeMap<String, String>,
 }
@@ -54,6 +55,7 @@ impl Default for LoadArgs {
             num_speculative_tokens: None,
             prefill_m: DEFAULT_PREFILL_M,
             max_seq: 8192,
+            max_seq_explicit: false,
             device_id: 0,
             backend_opts: BTreeMap::new(),
         }
@@ -181,6 +183,7 @@ impl LoadArgs {
                 self.max_seq = next_val(args, i, "--max-seq")?
                     .parse()
                     .context("invalid --max-seq")?;
+                self.max_seq_explicit = true;
             }
             "--device-id" => {
                 self.device_id = next_val(args, i, "--device-id")?
@@ -229,6 +232,7 @@ impl LoadArgs {
         let mut spec = BackendLoadSpec::new(self.checkpoint_dir()?);
         spec.served_name = self.served_name.clone();
         spec.max_seq = self.max_seq;
+        spec.max_seq_explicit = self.max_seq_explicit;
         spec.device_id = self.device_id;
         spec.speculative = self.speculative;
         spec.num_speculative_tokens = self.num_speculative_tokens;
@@ -679,5 +683,36 @@ mod tests {
         for s in ["-V", "--version", "version"] {
             assert_eq!(parse_args(&v(&[s])).unwrap(), Command::Version);
         }
+    }
+
+    #[test]
+    fn max_seq_explicit_tracks_flag_presence() {
+        let default_run = run(&["run", "m"]).unwrap();
+        assert_eq!(default_run.load.max_seq, 8192);
+        assert!(!default_run.load.max_seq_explicit);
+        let default_spec = default_run.load.to_load_spec().unwrap();
+        assert_eq!(default_spec.max_seq, 8192);
+        assert!(!default_spec.max_seq_explicit);
+
+        let explicit_default_val = run(&["run", "m", "--max-seq", "8192"]).unwrap();
+        assert_eq!(explicit_default_val.load.max_seq, 8192);
+        assert!(explicit_default_val.load.max_seq_explicit);
+        assert!(
+            explicit_default_val
+                .load
+                .to_load_spec()
+                .unwrap()
+                .max_seq_explicit
+        );
+
+        let explicit_custom = match parse_args(&v(&["serve", "m", "--max-seq=4096"])).unwrap() {
+            Command::Serve(s) => s,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(explicit_custom.load.max_seq, 4096);
+        assert!(explicit_custom.load.max_seq_explicit);
+        let spec = explicit_custom.load.to_load_spec().unwrap();
+        assert_eq!(spec.max_seq, 4096);
+        assert!(spec.max_seq_explicit);
     }
 }

@@ -159,6 +159,10 @@ impl SpecHardwareAdapter for CudaHardwareAdapter {
         self.vocab_size
     }
 
+    fn max_context(&self) -> Option<usize> {
+        Some(self.max_seq)
+    }
+
     fn reset_hw(&mut self, _health: &mut DeviceHealthState) -> Result<()> {
         let mut err_buf = [0 as c_char; ERR_BUF_CAP];
         // SAFETY: `self.engine.0` is exclusively borrowed via `&mut self`.
@@ -699,6 +703,9 @@ impl StepDevice for CudaStepDevice {
     }
     fn vocab_size(&self) -> usize {
         self.0.vocab_size()
+    }
+    fn max_context(&self) -> Option<usize> {
+        self.0.max_context()
     }
     fn reset(&mut self) -> Result<()> {
         self.0.reset()

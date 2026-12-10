@@ -6,9 +6,7 @@ use std::sync::Mutex;
 
 use erallm_runtime::{BackendLoadSpec, ModelConfig, Result, RuntimeError, StepMode, StepOutput};
 
-use super::guards::{
-    check_decode_context_fits, panic_payload_to_string, MetalSpecMode, QuarantineReaper,
-};
+use super::guards::{panic_payload_to_string, MetalSpecMode, QuarantineReaper};
 use super::open_guards::{
     resolve_overlay_plan_from_lookup, should_load_mtp, validate_effective_lm_head,
     validate_stage_capacity, validate_vocab_and_head_capacity, KernelModelProfile,
@@ -21,15 +19,14 @@ use super::open_ple_guards::{
 };
 pub(crate) use super::prefix_io::collect_memory_stats;
 use super::spec_exec::{
-    checked_f32_slice, eval_head_from_h0, prefill_prefix_pure, read_u32_at, run_trunk_cbs,
-    w6_open_gate, zero_toks_from, CbSink, MetalSpecBuffers, MtpSeedState, MxDcState,
+    eval_head_from_h0, prefill_prefix_pure, w6_open_gate, zero_toks_from, CbSink, MetalSpecBuffers,
 };
 use super::spec_runtime::{
     check_wave6b_lm_head, metal_env_from_env, preflight_wave6b_lm_head_metadata,
     query_gdn_prefill_pipeline, resolve_metal_dyn_c_csv, MetalSpecEnvConfig, Wave6bEnvCfg,
 };
-use super::spec_verify::check_layer0_no_ple;
-pub(crate) use super::spec_verify::run_standard_decode;
+pub(crate) use super::spec_verify::{run_mtp2_serial, run_standard_decode};
+use super::{preflight_metal_max_seq, resolve_metal_max_context};
 
 /// Process-wide lock serializing global `prefill_m` / profile / scratch setup (B2).
 static METAL_OPEN_LOCK: Mutex<()> = Mutex::new(());
@@ -114,6 +111,7 @@ pub(crate) struct LoadedMetalBundle {
     pub config: ModelConfig,
     pub default_stop_ids: Vec<u32>,
     pub allocated_prefill_m: usize,
+    pub effective_max_context: usize,
     pub has_gdn_prefill_pipeline: bool,
     pub spec_mode: MetalSpecMode,
     pub env_cfg: MetalSpecEnvConfig,
@@ -463,6 +461,16 @@ fn verify_loaded_model_and_ple(
     check
 }
 
+struct LockedMetalLoad {
+    model: crate::run::Model,
+    mtp: Option<crate::mtp::Mtp>,
+    spec_mode: MetalSpecMode,
+    allocated_prefill_m: usize,
+    effective_max_context: usize,
+    has_gdn_prefill_pipeline: bool,
+    device_lease: ActiveMetalDeviceLease,
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn load_model_under_lock(
     spec: &BackendLoadSpec,
@@ -475,14 +483,7 @@ fn load_model_under_lock(
     w4: crate::wave4::Wave4Cfg,
     w6d: crate::stq_kern::wave6d_cfg::Wave6dCfg,
     w6b: Wave6bEnvCfg,
-) -> Result<(
-    crate::run::Model,
-    Option<crate::mtp::Mtp>,
-    MetalSpecMode,
-    usize,
-    bool,
-    ActiveMetalDeviceLease,
-)> {
+) -> Result<LockedMetalLoad> {
     let width_policy = spec_cfg.env_cfg.width_policy;
     let poison = |m| RuntimeError::Runtime(format!("Metal {m} lock poisoned"));
     let _open_guard = METAL_OPEN_LOCK.lock().map_err(|_| poison("open"))?;
@@ -491,6 +492,7 @@ fn load_model_under_lock(
         .map_err(|_| poison("process profile"))?;
     locked.ensure_no_active_device()?;
     locked.profile.verify_compat(&incoming_profile)?;
+    let effective_max_context = resolve_metal_max_context(spec)?;
     let (w2, w6, chunk_m) = crate::wave2::open_cfg_w6_model(
         crate::stq_kern::wave6d_cfg::pinned_env(w6d),
         spec.prefill_m,
@@ -600,14 +602,15 @@ fn load_model_under_lock(
     locked.acquire_device_lease();
     bmax_pin.disarm();
     pf_pin.disarm();
-    Ok((
+    Ok(LockedMetalLoad {
         model,
         mtp,
         spec_mode,
-        alloc_m,
-        has_gdn_pf,
-        ActiveMetalDeviceLease,
-    ))
+        allocated_prefill_m: alloc_m,
+        effective_max_context,
+        has_gdn_prefill_pipeline: has_gdn_pf,
+        device_lease: ActiveMetalDeviceLease,
+    })
 }
 
 /// R1-M1: parse + validate `Q38_QSA_TOPK` and the Wave 3 toggles without panicking. Runs before `METAL_OPEN_LOCK` /
@@ -631,6 +634,7 @@ pub(crate) fn preflight_wave4_env(
 
 pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedMetalBundle> {
     spec.reject_unknown_extra("metal", &[])?;
+    preflight_metal_max_seq(spec, crate::eng::cached_tmax(), std::env::var("Q38_TMAX"))?;
     if !(1..=crate::prefill::PREFILL_M_MAX).contains(&spec.prefill_m) {
         return Err(RuntimeError::Config(format!(
             "prefill_m={} out of range 1..={}",
@@ -684,21 +688,21 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
         inspect_process_profile(spec, &checkpoint, &store, &config, &overlay_plan)?;
 
     // B2/M-mM3/R10-M1/R10-M2/R11-M1: Serialize profile checks, active lease, prefill_m, and load.
-    let (model, mtp, spec_mode, allocated_prefill_m, has_gdn_prefill_pipeline, device_lease) =
-        load_model_under_lock(
-            spec,
-            &store,
-            &config,
-            &spec_cfg,
-            incoming_profile,
-            incoming_mcfg,
-            &verified_ple,
-            w4,
-            w6d,
-            w6b,
-        )?;
+    let loaded = load_model_under_lock(
+        spec,
+        &store,
+        &config,
+        &spec_cfg,
+        incoming_profile,
+        incoming_mcfg,
+        &verified_ple,
+        w4,
+        w6d,
+        w6b,
+    )?;
 
-    let spec_cfg = super::speculative_resolve::finalize_metal_speculative(spec_cfg, mtp.is_some())?;
+    let spec_cfg =
+        super::speculative_resolve::finalize_metal_speculative(spec_cfg, loaded.mtp.is_some())?;
     eprintln!("{}", spec_cfg.log_line("metal"));
     let mcfg = crate::model_cfg::global_cfg();
     let dyn_c_csv = resolve_metal_dyn_c_csv(
@@ -710,82 +714,17 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     Ok(LoadedMetalBundle {
         config,
         default_stop_ids,
-        allocated_prefill_m,
-        has_gdn_prefill_pipeline,
-        spec_mode,
+        allocated_prefill_m: loaded.allocated_prefill_m,
+        effective_max_context: loaded.effective_max_context,
+        has_gdn_prefill_pipeline: loaded.has_gdn_prefill_pipeline,
+        spec_mode: loaded.spec_mode,
         env_cfg: spec_cfg.env_cfg,
         v2_fused_floor: w6b.v2_fused_floor,
         dyn_c_csv,
-        model,
-        mtp,
-        device_lease,
+        model: loaded.model,
+        mtp: loaded.mtp,
+        device_lease: loaded.device_lease,
     })
-}
-
-/// Serial `w = 1` fallback on an `Mtp2Only` session (Logits or context ceiling), keeping `ctl`
-/// parity aligned with `k_gdn_step_m2` and marking MTP for lazy re-seeding.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_mtp2_serial(
-    model: &crate::run::Model,
-    bufs: &MetalSpecBuffers,
-    state: &mut MxDcState,
-    last_token: u32,
-    mode: StepMode,
-    vocab: usize,
-    sink: &mut CbSink<'_>,
-) -> Result<StepOutput> {
-    let (tmax, nslot) = (crate::eng::tmax(), crate::eng::nslot());
-    let (c_val, pos_val) = (state.c, state.pos);
-    check_decode_context_fits(c_val, pos_val, tmax, nslot)?;
-    check_layer0_no_ple(model)?;
-    let greedy = mode == StepMode::Greedy;
-    if !greedy {
-        let _ = checked_f32_slice(&model.s.lg, vocab, "Mtp2 serial s.lg")?;
-    }
-    crate::run::put(&model.s.toks, pos_val, &[last_token]);
-    state.hist.push(last_token);
-    let res = run_trunk_cbs(
-        model,
-        &state.hist,
-        c_val,
-        pos_val,
-        1,
-        false,
-        sink,
-        |eb, en| {
-            if greedy {
-                if let Some(l) = &model.lmh {
-                    l.encode(eb, &model.s.mixed, 0, &bufs.sp, 0);
-                } else {
-                    en.logits(&model.s, &model.hd);
-                    en.argmax(&model.s, pos_val + 1);
-                }
-            } else {
-                en.logits(&model.s, &model.hd);
-            }
-        },
-    );
-    if let Err(err) = res {
-        state.hist.truncate(pos_val);
-        return Err(err);
-    }
-    let out = if greedy {
-        let tok = if model.lmh.is_some() {
-            read_u32_at(&bufs.sp, 0)?
-        } else {
-            read_u32_at(&model.s.toks, pos_val + 1)?
-        };
-        crate::ple::validate_token(tok, vocab, "MetalStepDevice Mtp2 serial")
-            .map_err(RuntimeError::Runtime)?;
-        StepOutput::Tokens(vec![tok])
-    } else {
-        StepOutput::Logits(checked_f32_slice(&model.s.lg, vocab, "Mtp2 serial s.lg")?.to_vec())
-    };
-    model.s.set_ctl(c_val + 1, pos_val + 1, true);
-    (state.c, state.pos) = (c_val + 1, pos_val + 1);
-    state.clear_cached_drafts();
-    state.mtp_seed = MtpSeedState::NeedsLayerAndDraft;
-    Ok(out)
 }
 
 #[cfg(test)]

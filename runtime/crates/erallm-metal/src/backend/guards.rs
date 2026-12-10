@@ -226,22 +226,38 @@ pub(crate) fn panic_payload_to_string(payload: Box<dyn Any + Send>) -> String {
     }
 }
 
+/// Overflow-safe pre-mutation context-ceiling check for prefill steps.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn check_prefill_context_fits(
+    prompt_len: usize,
+    max_context: usize,
+    nslot: usize,
+) -> Result<()> {
+    if prompt_len > max_context || prompt_len.checked_add(2).is_none_or(|v| v > nslot) {
+        return Err(RuntimeError::ContextLengthExceeded {
+            prompt_tokens: prompt_len,
+            max_context,
+        });
+    }
+    Ok(())
+}
+
 /// Overflow-safe pre-mutation context-ceiling check for decode steps (M2).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn check_decode_context_fits(
     c_val: usize,
     pos_val: usize,
-    tmax: usize,
+    max_context: usize,
     nslot: usize,
 ) -> Result<()> {
-    let pos_ok = pos_val.checked_add(1).is_some_and(|v| v <= tmax)
+    let pos_ok = pos_val.checked_add(1).is_some_and(|v| v <= max_context)
         && pos_val.checked_add(2).is_some_and(|v| v <= nslot);
     let c_ok = c_val.checked_add(2).is_some_and(|v| v <= nslot);
     if !pos_ok || !c_ok {
-        return Err(RuntimeError::Runtime(format!(
-            "decode position {} (c={c_val}) exceeds Metal context limit (tmax={tmax}, nslot={nslot})",
-            pos_val.saturating_add(1)
-        )));
+        return Err(RuntimeError::ContextLengthExceeded {
+            prompt_tokens: pos_val.saturating_add(1),
+            max_context,
+        });
     }
     Ok(())
 }

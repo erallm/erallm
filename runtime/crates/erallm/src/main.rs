@@ -143,7 +143,10 @@ fn run_serve(cmd: &ServeCmd) -> Result<()> {
     let dir = cmd.load.checkpoint_dir()?;
     let defaults = GenerationDefaults::read(&dir)?;
     let (driver, tokenizer) = open_driver_and_tokenizer(&cmd.load, false)?;
-    let max_model_len = usize::try_from(cmd.load.max_seq).context("--max-seq must be >= 0")?;
+    let max_model_len = match driver.max_context() {
+        Some(ctx) => ctx,
+        None => usize::try_from(cmd.load.max_seq).context("--max-seq must be >= 0")?,
+    };
     let state = ServerState::new(driver, tokenizer)
         .with_generation_defaults(defaults)
         .with_max_model_len(max_model_len);

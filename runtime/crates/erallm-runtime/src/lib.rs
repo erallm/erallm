@@ -79,6 +79,8 @@ mod checkpoint_review_tests;
 #[cfg(test)]
 mod checkpoint_tests;
 #[cfg(test)]
+mod context_tests;
+#[cfg(test)]
 mod speculative_replay_tests;
 #[cfg(test)]
 mod speculative_sampling_tests;

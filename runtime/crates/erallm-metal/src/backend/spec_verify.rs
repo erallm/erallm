@@ -580,6 +580,7 @@ where
 }
 
 /// Standard `M = 1` two-CB decode step (`cb_a` + CPU `gather` + `cb_b`), draining BOTH CBs (B1).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_standard_decode(
     model: &crate::run::Model,
     hist: &mut Vec<u32>,
@@ -587,17 +588,17 @@ pub(crate) fn run_standard_decode(
     last_token: u32,
     mode: StepMode,
     vocab: usize,
+    max_context: usize,
     sink: &mut CbSink<'_>,
 ) -> Result<StepOutput> {
     let consume_pos = *next_pos;
     let out_pos = consume_pos + 1;
-    if out_pos + 1 > crate::eng::nslot() || out_pos > crate::eng::tmax() {
-        return Err(RuntimeError::Runtime(format!(
-            "decode position {out_pos} exceeds Metal context limit (tmax={}, nslot={})",
-            crate::eng::tmax(),
-            crate::eng::nslot()
-        )));
-    }
+    super::guards::check_decode_context_fits(
+        consume_pos,
+        consume_pos,
+        max_context,
+        crate::eng::nslot(),
+    )?;
     if model.layers[0].ple.is_some() {
         return Err(RuntimeError::Runtime(
             "MetalStepDevice cb_a / eng::gather overlap requires layer 0 without PLE".into(),
@@ -633,5 +634,71 @@ pub(crate) fn run_standard_decode(
         StepOutput::Logits(lg)
     };
     *next_pos = out_pos;
+    Ok(out)
+}
+
+/// Serial `w = 1` fallback on an `Mtp2Only` session (Logits or context ceiling), keeping `ctl`
+/// parity aligned with `k_gdn_step_m2` and marking MTP for lazy re-seeding.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_mtp2_serial(
+    model: &crate::run::Model,
+    bufs: &MetalSpecBuffers,
+    state: &mut MxDcState,
+    last_token: u32,
+    mode: StepMode,
+    vocab: usize,
+    max_context: usize,
+    sink: &mut CbSink<'_>,
+) -> Result<StepOutput> {
+    let (c_val, pos_val) = (state.c, state.pos);
+    super::guards::check_decode_context_fits(c_val, pos_val, max_context, crate::eng::nslot())?;
+    check_layer0_no_ple(model)?;
+    let greedy = mode == StepMode::Greedy;
+    if !greedy {
+        let _ = checked_f32_slice(&model.s.lg, vocab, "Mtp2 serial s.lg")?;
+    }
+    crate::run::put(&model.s.toks, pos_val, &[last_token]);
+    state.hist.push(last_token);
+    let res = run_trunk_cbs(
+        model,
+        &state.hist,
+        c_val,
+        pos_val,
+        1,
+        false,
+        sink,
+        |eb, en| {
+            if greedy {
+                if let Some(l) = &model.lmh {
+                    l.encode(eb, &model.s.mixed, 0, &bufs.sp, 0);
+                } else {
+                    en.logits(&model.s, &model.hd);
+                    en.argmax(&model.s, pos_val + 1);
+                }
+            } else {
+                en.logits(&model.s, &model.hd);
+            }
+        },
+    );
+    if let Err(err) = res {
+        state.hist.truncate(pos_val);
+        return Err(err);
+    }
+    let out = if greedy {
+        let tok = if model.lmh.is_some() {
+            read_u32_at(&bufs.sp, 0)?
+        } else {
+            read_u32_at(&model.s.toks, pos_val + 1)?
+        };
+        crate::ple::validate_token(tok, vocab, "MetalStepDevice Mtp2 serial")
+            .map_err(RuntimeError::Runtime)?;
+        StepOutput::Tokens(vec![tok])
+    } else {
+        StepOutput::Logits(checked_f32_slice(&model.s.lg, vocab, "Mtp2 serial s.lg")?.to_vec())
+    };
+    model.s.set_ctl(c_val + 1, pos_val + 1, true);
+    (state.c, state.pos) = (c_val + 1, pos_val + 1);
+    state.clear_cached_drafts();
+    state.mtp_seed = MtpSeedState::NeedsLayerAndDraft;
     Ok(out)
 }
