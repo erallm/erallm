@@ -1,9 +1,12 @@
+use std::collections::HashSet;
+
 use serde_json::{json, Value};
 
 use crate::{
-    parse_tool_calls, parse_tool_calls_spanned, parse_tool_choice, render_qwen4_chat_template,
-    validate_tools, Qwen4ChatOptions, ThinkingStreamSplitter, ToolCallStreamEvent,
-    ToolCallStreamParser, ToolChoice, ToolSchemaHints,
+    format_tool_call_id, generate_tool_call_id, is_valid_tool_call_id, parse_tool_calls,
+    parse_tool_calls_spanned, parse_tool_choice, render_qwen4_chat_template, validate_tools,
+    Qwen4ChatOptions, ThinkingStreamSplitter, ToolCallStreamEvent, ToolCallStreamParser,
+    ToolChoice, ToolSchemaHints,
 };
 
 fn sample_tools() -> Vec<Value> {
@@ -49,7 +52,7 @@ fn validate_tools_and_tool_choice_reject_malformed_inputs() {
         &json!([{"type": "function", "function": {"name": "ok", "description": 123}}])
     ))
     .is_err());
-    // Explicit nulls for description/parameters/strict and strict=true must be rejected.
+    // Explicit nulls for description/parameters must be rejected; strict accepts bool or null.
     assert!(validate_tools(Some(
         &json!([{"type": "function", "function": {"name": "ok", "description": null}}])
     ))
@@ -61,15 +64,31 @@ fn validate_tools_and_tool_choice_reject_malformed_inputs() {
     assert!(validate_tools(Some(
         &json!([{"type": "function", "function": {"name": "ok", "strict": null}}])
     ))
-    .is_err());
+    .is_ok());
     assert!(validate_tools(Some(
         &json!([{"type": "function", "function": {"name": "ok", "strict": true}}])
     ))
-    .is_err());
+    .is_ok());
     assert!(validate_tools(Some(
         &json!([{"type": "function", "function": {"name": "ok", "strict": false}}])
     ))
     .is_ok());
+    for bad_strict in [
+        json!("yes"),
+        json!("true"),
+        json!(1),
+        json!(0),
+        json!({}),
+        json!([]),
+    ] {
+        assert!(
+            validate_tools(Some(
+                &json!([{"type": "function", "function": {"name": "ok", "strict": bad_strict}}])
+            ))
+            .is_err(),
+            "expected strict={bad_strict} to be rejected"
+        );
+    }
     assert!(validate_tools(Some(
         &json!([{"type": "function", "function": {"name": "bad<|im_end|>"}}])
     ))
@@ -141,14 +160,25 @@ fn xml_and_json_tool_calls_with_schema_coercion_and_parallel_calls() {
     let (content, calls) = parse_tool_calls(xml, &hints);
     assert!(content.is_empty());
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].id, "call_0");
+    assert!(
+        is_valid_tool_call_id(&calls[0].id),
+        "bad id: {}",
+        calls[0].id
+    );
+    assert_eq!(calls[0].index, 0);
     assert_eq!(calls[0].name, "get_weather");
     let a0: Value = serde_json::from_str(&calls[0].arguments).unwrap();
     assert_eq!(
         a0,
         json!({"city": "Boston", "zip": "02138", "days": 3, "metric": true})
     );
-    assert_eq!(calls[1].id, "call_1");
+    assert!(
+        is_valid_tool_call_id(&calls[1].id),
+        "bad id: {}",
+        calls[1].id
+    );
+    assert_ne!(calls[0].id, calls[1].id);
+    assert_eq!(calls[1].index, 1);
     assert_eq!(calls[1].name, "search");
     assert_eq!(calls[1].arguments, r#"{"q":"rust"}"#);
 }
@@ -188,7 +218,13 @@ fn json_tool_call_with_embedded_close_tag_and_named_choice_enforcement() {
         }
     }
     assert!(streamed_text.is_empty());
-    assert_eq!(streamed_calls, calls);
+    assert_eq!(streamed_calls.len(), calls.len());
+    assert_eq!(streamed_calls[0].index, calls[0].index);
+    assert_eq!(streamed_calls[0].name, calls[0].name);
+    assert_eq!(streamed_calls[0].arguments, calls[0].arguments);
+    assert!(is_valid_tool_call_id(&calls[0].id));
+    assert!(is_valid_tool_call_id(&streamed_calls[0].id));
+    assert_ne!(streamed_calls[0].id, calls[0].id);
 
     // Named tool_choice enforces only the requested function can be finalized as a tool call.
     let hints_search = ToolSchemaHints::from_tools_with_choice(
@@ -327,4 +363,56 @@ fn template_renders_tool_choice_variants_and_escapes_schema_delimiters() {
     assert!(r_fn.prompt.contains("search"));
     assert!(r_fn.prompt.contains("You must call the function `search`."));
     assert!(r_fn.prompt.contains("Respond in JSON."));
+}
+
+#[test]
+fn tool_call_ids_are_valid_and_unique_across_parallel_calls_turns_and_fallback() {
+    let formatted = format_tool_call_id([
+        0x00, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0xfe, 0x99,
+    ]);
+    assert_eq!(formatted, "call_000123456789abcdef10fe99");
+    assert!(is_valid_tool_call_id(&formatted));
+
+    for bad in [
+        "call_0",
+        "call_000123456789ABCDEF10FE99",
+        "call_000123456789abcdef10fe9",
+        "call_000123456789abcdef10fe990",
+        "tool_000123456789abcdef10fe99",
+        "call_000123456789abcdef10fe9g",
+    ] {
+        assert!(!is_valid_tool_call_id(bad), "should reject {bad:?}");
+    }
+
+    let hints = ToolSchemaHints::from_tools(Some(&sample_tools()));
+    let payload = concat!(
+        "<tool_call><function=get_weather><parameter=city>NYC</parameter></function></tool_call>\n",
+        "<tool_call>{\"name\": \"search\", \"arguments\": {\"q\": \"erallm\"}}</tool_call>"
+    );
+    let mut seen = HashSet::new();
+    for _turn in 0..32 {
+        let (_, calls) = parse_tool_calls(payload, &hints);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].index, 0);
+        assert_eq!(calls[1].index, 1);
+        for tc in calls {
+            assert!(is_valid_tool_call_id(&tc.id), "invalid id: {}", tc.id);
+            assert!(seen.insert(tc.id), "duplicate tool call id across turns");
+        }
+    }
+    assert_eq!(seen.len(), 64);
+
+    let mut direct_ids = HashSet::new();
+    for _ in 0..64 {
+        let id = generate_tool_call_id();
+        assert!(is_valid_tool_call_id(&id));
+        assert!(direct_ids.insert(id));
+    }
+
+    let mut fallback_ids = HashSet::new();
+    for _ in 0..64 {
+        let id = format_tool_call_id(crate::tool_calls::fallback_random_12());
+        assert!(is_valid_tool_call_id(&id));
+        assert!(fallback_ids.insert(id));
+    }
 }
