@@ -331,6 +331,7 @@ pub struct BenchCmd {
     pub prompt_file: Option<PathBuf>,
     pub gen_len: usize,
     pub reps: usize,
+    pub prefix_cache: bool,
     pub json: bool,
 }
 
@@ -615,6 +616,7 @@ fn parse_bench(args: &[String]) -> Result<Command> {
     let mut prompt_file: Option<PathBuf> = None;
     let mut gen_len: usize = 128;
     let mut reps: usize = 3;
+    let mut prefix_cache = false;
     let mut json = false;
 
     let mut i = 0;
@@ -636,6 +638,7 @@ fn parse_bench(args: &[String]) -> Result<Command> {
                 }
                 "--gen-len" => gen_len = parse_next(args, &mut i, "--gen-len")?,
                 "--reps" => reps = parse_next(args, &mut i, "--reps")?,
+                "--prefix-cache" => prefix_cache = bool_flag(arg)?,
                 "--json" => json = bool_flag(arg)?,
                 other => bail!("bench: unknown argument '{other}'"),
             }
@@ -658,6 +661,7 @@ fn parse_bench(args: &[String]) -> Result<Command> {
         prompt_file,
         gen_len,
         reps,
+        prefix_cache,
         json,
     }))
 }

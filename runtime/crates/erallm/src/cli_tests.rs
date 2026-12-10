@@ -420,3 +420,16 @@ fn help_and_version_topics() {
         assert_eq!(parse_args(&v(&[s])).unwrap(), Command::Version);
     }
 }
+
+#[test]
+fn bench_prefix_cache_defaults_off_and_accepts_opt_in() {
+    assert!(erallm_runtime::BackendLoadSpec::new("m").prefix_cache);
+    let Command::Bench(def) = parse_args(&v(&["bench", "m"])).unwrap() else {
+        panic!("expected Bench");
+    };
+    assert!(!def.prefix_cache);
+    let Command::Bench(on) = parse_args(&v(&["bench", "m", "--prefix-cache"])).unwrap() else {
+        panic!("expected Bench");
+    };
+    assert!(on.prefix_cache);
+}

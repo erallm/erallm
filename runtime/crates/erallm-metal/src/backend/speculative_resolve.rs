@@ -13,8 +13,11 @@ use super::spec_runtime::MetalSpecEnvConfig;
 pub(crate) fn resolve_metal_speculative(
     spec: &BackendLoadSpec,
     checkpoint: &CheckpointConfig,
-    env_cfg: MetalSpecEnvConfig,
+    mut env_cfg: MetalSpecEnvConfig,
 ) -> Result<ResolvedSpeculativeConfig> {
+    if !spec.prefix_cache {
+        env_cfg.enable_prefix_cache = false;
+    }
     resolve_speculative(
         spec.speculative,
         spec.num_speculative_tokens,

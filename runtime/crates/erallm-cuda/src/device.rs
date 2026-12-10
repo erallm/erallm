@@ -606,8 +606,11 @@ impl CudaStepDevice {
 
         let frt1_cache_path = spec.checkpoint_dir.join("stq_lmh_frt1_v2.bin");
         let view_bufs = OwnedBundleViewBuffers::build(&bundle, cuda_cfg, Some(&frt1_cache_path))?;
-        let spec_env = SpecEnvConfig::from_env(&CUDA_SPEC_ENV_NAMES)
+        let mut spec_env = SpecEnvConfig::from_env(&CUDA_SPEC_ENV_NAMES)
             .expect("CUDA_SPEC_ENV_NAMES uses non-strict width parsing");
+        if !spec.prefix_cache {
+            spec_env.enable_prefix_cache = false;
+        }
         let spec_cfg = resolve_speculative(
             spec.speculative,
             spec.num_speculative_tokens,

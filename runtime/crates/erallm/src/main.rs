@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 use cli::{
     non_loopback_no_key_warning, parse_args_os, resolve_allowed_hosts, BenchCmd, CheckCmd, Command,
-    LoadArgs, RunCmd, ServeCmd, DEPRECATION_DEFAULT_HELLO_PROMPT,
+    RunCmd, ServeCmd, DEPRECATION_DEFAULT_HELLO_PROMPT,
 };
 
 fn main() -> Result<()> {
@@ -147,14 +147,6 @@ fn open_driver_and_tokenizer_with_spec(
 
     let driver = Arc::new(catalog.open(resolved_id, &spec)?);
     Ok((driver, tokenizer))
-}
-
-fn open_driver_and_tokenizer(
-    load: &LoadArgs,
-    repeating_mock: bool,
-) -> Result<(Arc<GenerationDriver>, Arc<BpeTokenizer>)> {
-    let spec = load.to_load_spec()?;
-    open_driver_and_tokenizer_with_spec(&load.backend, spec, repeating_mock)
 }
 
 fn run_serve(cmd: &ServeCmd) -> Result<()> {
@@ -409,7 +401,9 @@ fn run_bench(cmd: &BenchCmd) -> Result<()> {
     if cmd.reps == 0 {
         bail!("--reps must be >= 1");
     }
-    let (driver, tokenizer) = open_driver_and_tokenizer(&cmd.load, true)?;
+    let mut spec = cmd.load.to_load_spec()?;
+    spec.prefix_cache = cmd.prefix_cache;
+    let (driver, tokenizer) = open_driver_and_tokenizer_with_spec(&cmd.load.backend, spec, true)?;
     let file_tokens = match &cmd.prompt_file {
         Some(path) => {
             let text = std::fs::read_to_string(path)

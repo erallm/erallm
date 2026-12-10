@@ -13,6 +13,7 @@ BENCH OPTIONS:
   --prompt-file <path>      UTF-8 text file tokenized and cycled to --prompt-len
   --gen-len <n>             Tokens to generate per repetition (default: 128)
   --reps <n>                Repetitions (default: 3)
+  --prefix-cache            Enable prompt prefix cache across reps (default: off for uncached prefill)
   --json                    Emit one compact NDJSON object per repetition to stdout
 
 LOAD OPTIONS:

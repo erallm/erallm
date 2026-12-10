@@ -1,7 +1,7 @@
 //! Unit tests for the `erallm` binary entrypoint.
 
 use super::*;
-use crate::cli::{parse_args, HelpTopic, DEPRECATION_DEFAULT_HELLO_PROMPT};
+use crate::cli::{parse_args, HelpTopic, LoadArgs, DEPRECATION_DEFAULT_HELLO_PROMPT};
 use erallm_runtime::SpeculativeMode;
 
 fn vec_s(items: &[&str]) -> Vec<String> {
@@ -135,6 +135,7 @@ fn check_self_test_and_mock_run_execute_0gpu() {
         prompt_file: None,
         gen_len: 4,
         reps: 2,
+        prefix_cache: false,
         json: false,
     })
     .expect("0-gpu mock bench");
@@ -144,6 +145,7 @@ fn check_self_test_and_mock_run_execute_0gpu() {
         prompt_file: None,
         gen_len: 4,
         reps: 2,
+        prefix_cache: true,
         json: true,
     })
     .expect("0-gpu mock bench json");
