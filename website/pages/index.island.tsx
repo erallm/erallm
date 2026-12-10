@@ -100,7 +100,7 @@ export default function Home() {
                 Prebuilt binaries (macOS Metal, Linux <code>-nocuda</code>) and <code>SHA256SUMS.txt</code> are on{" "}
                 <a href={RELEASE_URL}>GitHub Releases</a>. Packages: <a href={CRATES_URL}>crates.io</a>,{" "}
                 <a href={PYPI_URL}>PyPI</a> (<code>erallm-eval</code> is published separately). Checkpoints:{" "}
-                <a href={HF_COLLECTION}>HuggingFace</a>. Running a Hub repository ID directly with <code>erallm run</code> is planned.
+                <a href={HF_COLLECTION}>HuggingFace</a>. <code>erallm</code> also resolves <code>&lt;org&gt;/&lt;repo&gt;[:rev]</code> references from the local HF Hub cache or via <code>hf</code> on <code>PATH</code> (pass <code>--offline</code> for cache-only).
               </p>
             </div>
             <div className="panel">
