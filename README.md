@@ -18,7 +18,7 @@
   <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/pill-license-dark.svg"><img alt="License: Apache-2.0" src="docs/assets/readme/pill-license-light.svg" height="36"></picture></a>
 </p>
 
-<p align="center"><sub>v0.1.2 · <a href="https://crates.io/crates/erallm">crates.io</a> · <a href="https://pypi.org/project/erallm/">PyPI</a> · <a href="https://github.com/erallm/erallm/releases/tag/v0.1.2">prebuilt binaries</a> · task accuracy (EvalScope 1.15.1) pending · <a href="https://github.com/erallm/erallm/actions/workflows/ci.yml">CI</a></sub></p>
+<p align="center"><sub>v0.1.3 · <a href="https://crates.io/crates/erallm">crates.io</a> · <a href="https://pypi.org/project/erallm/">PyPI</a> · <a href="https://github.com/erallm/erallm/releases/tag/v0.1.3">prebuilt binaries</a> · task accuracy (EvalScope 1.15.1) pending · <a href="https://github.com/erallm/erallm/actions/workflows/ci.yml">CI</a></sub></p>
 
 <table>
   <tr>
@@ -52,7 +52,7 @@
 ## Quickstart
 
 ```bash
-cargo install --locked erallm                              # macOS, Metal on by default (or download v0.1.2 binaries)
+cargo install --locked erallm                              # macOS, Metal on by default (or download v0.1.3 binaries)
 # cargo install --locked erallm --features cuda            # Linux, NVIDIA CUDA (default sm_89; set CUDA_ARCH=sm_XX)
 # uv pip install erallm                                    # Python quantizer + format contract (erallm-format + erallm-quant)
 
@@ -61,7 +61,7 @@ erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --prompt "Hello"
 erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 ```
 
-Use `--backend cuda` on Linux (prebuilt `v0.1.2` tarballs on [Releases](https://github.com/erallm/erallm/releases/tag/v0.1.2) ship macOS Metal and 0-GPU Linux `-nocuda` binaries). `serve` exposes `/v1/chat/completions`, `/v1/completions`, and `/v1/models` (SDK and editor setup: [docs/clients.md](docs/clients.md)). Requires Rust `1.98.1` to build from source; no GPU is needed to verify the conformance vector: [docs/quickstart.md](docs/quickstart.md).
+Use `--backend cuda` on Linux (prebuilt `v0.1.3` tarballs on [Releases](https://github.com/erallm/erallm/releases/tag/v0.1.3) ship macOS Metal and 0-GPU Linux `-nocuda` binaries). `serve` exposes `/v1/chat/completions`, `/v1/completions`, and `/v1/models` (SDK and editor setup: [docs/clients.md](docs/clients.md)). Requires Rust `1.98.1` to build from source; no GPU is needed to verify the conformance vector: [docs/quickstart.md](docs/quickstart.md).
 
 **Context length:** when `--max-model-len` is omitted, CUDA defaults to `8192` tokens (preserving 24 GB VRAM headroom) and Metal defaults to `32768` tokens. Pass `--max-model-len <N>` explicitly on `run`, `serve`, or `bench` to override the context window on either backend. `erallm` also resolves `<org>/<repo>[:rev]` references from the local Hugging Face Hub cache or via `hf` on `PATH` (pass `--offline` for cache-only).
 
@@ -158,7 +158,7 @@ Supported environment variables: `ERALLM_CUDA_LIB_DIR` (build), `ERALLM_QUANT_SI
 | Native v1 format, conformance vectors, `erallm-quant` cutover, lossless `4.2bpw` / `3.3bpw` exports | Done |
 | Runtime cutover: `run`, `serve`, `bench`, `check` on CUDA and Metal | Done |
 | Public launch v0.1.0: GitHub, erallm.dev, Hugging Face checkpoints | Done |
-| `crates.io` / `PyPI` packages & `v0.1.2` prebuilt binaries | Done |
+| `crates.io` / `PyPI` packages & `v0.1.3` prebuilt binaries | Done |
 | Task accuracy (EvalScope 1.15.1), Apple M4 Max final-export re-benchmark | Pending |
 
 More in [ROADMAP.md](ROADMAP.md).
