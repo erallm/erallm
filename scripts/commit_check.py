@@ -53,6 +53,7 @@ ALLOWED_SCOPES = frozenset(
 )
 
 MAX_HEADER_LEN = 100
+MAX_BOT_HEADER_LEN = 200
 HEADER_RE = re.compile(
     r"^(?P<type>[a-z]+)(?:\((?P<scope>[a-z0-9-]+)\))?(?P<breaking>!)?:\s(?P<summary>.+)$"
 )
@@ -139,15 +140,18 @@ def scan_privacy(text: str, label: str) -> list[str]:
     return errors
 
 
-def validate_header(header: str, *, allow_merge: bool = False, label: str = "header") -> list[str]:
+def validate_header(
+    header: str, *, allow_merge: bool = False, label: str = "header", author: str = ""
+) -> list[str]:
     errors: list[str] = []
     line = header.strip()
     if not line:
         return [f"{label}: empty commit subject"]
     if allow_merge and (line.startswith("Merge ") or line.startswith('Revert "')):
         return scan_privacy(line, label)
-    if len(line) > MAX_HEADER_LEN:
-        errors.append(f"{label}: length {len(line)} exceeds max {MAX_HEADER_LEN} chars")
+    max_len = MAX_BOT_HEADER_LEN if author in BOT_AUTHORS else MAX_HEADER_LEN
+    if len(line) > max_len:
+        errors.append(f"{label}: length {len(line)} exceeds max {max_len} chars")
     m = HEADER_RE.match(line)
     if not m:
         types = "|".join(sorted(ALLOWED_TYPES))
@@ -180,14 +184,14 @@ def validate_header(header: str, *, allow_merge: bool = False, label: str = "hea
 
 
 def validate_commit_message(
-    raw: str, *, allow_merge: bool = True, label: str = "commit-msg"
+    raw: str, *, allow_merge: bool = True, label: str = "commit-msg", author: str = ""
 ) -> list[str]:
     lines = [ln for ln in raw.splitlines() if not ln.startswith("#")]
     while lines and not lines[0].strip():
         lines.pop(0)
     if not lines:
         return [f"{label}: commit message is empty"]
-    errors = validate_header(lines[0], allow_merge=allow_merge, label=label)
+    errors = validate_header(lines[0], allow_merge=allow_merge, label=label, author=author)
     if len(lines) > 1 and lines[1].strip():
         errors.append(f"{label}: second line must be blank between subject and body")
     errors.extend(scan_privacy("\n".join(lines[1:]), f"{label} body"))
@@ -218,7 +222,7 @@ def validate_pr_body(raw: str, *, author: str = "") -> list[str]:
 
 def validate_git_range(rev_range: str) -> list[str]:
     proc = subprocess.run(
-        ["git", "log", "--format=%H%x1f%B%x1e", rev_range],
+        ["git", "log", "--format=%H%x1f%an%x1f%B%x1e", rev_range],
         capture_output=True,
         text=True,
         check=False,
@@ -228,10 +232,14 @@ def validate_git_range(rev_range: str) -> list[str]:
     errors: list[str] = []
     for entry in proc.stdout.split("\x1e"):
         entry = entry.strip()
-        if not entry or "\x1f" not in entry:
+        if not entry or entry.count("\x1f") < 2:
             continue
-        sha, body = entry.split("\x1f", 1)
-        errors.extend(validate_commit_message(body, allow_merge=True, label=f"commit {sha[:8]}"))
+        sha, author, body = entry.split("\x1f", 2)
+        errors.extend(
+            validate_commit_message(
+                body, allow_merge=True, label=f"commit {sha[:8]}", author=author.strip()
+            )
+        )
     return errors
 
 
@@ -261,10 +269,14 @@ def run_self_test() -> int:
         errs = validate_header(h)
         assert errs, f"expected invalid header `{h}` to be rejected"
 
+    bot_sha_header = "build(deps): bump dtolnay/rust-toolchain from " + "a" * 40 + " to " + "b" * 40
+    assert not validate_header(bot_sha_header, author="dependabot[bot]")
+    assert validate_header(bot_sha_header, author="alice")
+
     assert not validate_pr_body("## Summary\n\nFix bounds check on empty manifest.\n")
     assert validate_pr_body("## Summary\n\n<!-- placeholder only -->\n- [ ] item\n")
     assert not validate_pr_body("", author="dependabot[bot]")
-    print("[commit-check] ok: self-test passed (5 valid, 8 invalid headers, 3 PR body checks)")
+    print("[commit-check] ok: self-test passed (5 valid, 8 invalid, 2 bot-len, 3 PR body checks)")
     return 0
 
 
@@ -289,7 +301,9 @@ def main(argv: list[str] | None = None) -> int:
         errors.extend(validate_commit_message(args.msg_file.read_text(encoding="utf-8")))
     if args.title is not None:
         ran = True
-        errors.extend(validate_header(args.title, allow_merge=False, label="pr-title"))
+        errors.extend(
+            validate_header(args.title, allow_merge=False, label="pr-title", author=args.author)
+        )
     if args.pr_body_file is not None:
         ran = True
         errors.extend(
