@@ -146,7 +146,7 @@ RTX 4090: final exported checkpoints, mean of 2 warm runs, 128 generated tokens,
 | `eval/` | Python `erallm-eval` | Evaluation protocol and paired-bootstrap statistics skeleton |
 | `website/` | Void + React, static | Source of [erallm.dev](https://erallm.dev) |
 
-Supported environment variables: `ERALLM_CUDA_LIB_DIR` (build), `ERALLM_QUANT_SITE` (python), `ERALLM_PYTHON` and `ERALLM_TEST_ASSETS` (test). Any other `ERALLM_*` variable is an unstable internal knob.
+Supported environment variables: `ERALLM_API_KEY` (runtime auth), `ERALLM_CUDA_LIB_DIR` (build), `ERALLM_QUANT_SITE` (python), `ERALLM_PYTHON` and `ERALLM_TEST_ASSETS` (test). Any other `ERALLM_*` variable is an unstable internal knob.
 
 </details>
 

@@ -113,6 +113,10 @@ total="${#UNITS[@]}"
 pids=()
 active=0
 fail=0
+use_wait_n=0
+if (( ${BASH_VERSINFO[0]:-0} > 4 || (${BASH_VERSINFO[0]:-0} == 4 && ${BASH_VERSINFO[1]:-0} >= 3) )); then
+    use_wait_n=1
+fi
 
 for idx in "${!UNITS[@]}"; do
     u="${UNITS[$idx]}"
@@ -124,19 +128,34 @@ for idx in "${!UNITS[@]}"; do
     pids+=("$!")
     active=$((active + 1))
     if (( active >= NVCC_JOBS )); then
-        if ! wait "${pids[0]}"; then
-            fail=1
+        if (( use_wait_n )); then
+            if ! wait -n; then
+                fail=1
+            fi
+        else
+            if ! wait "${pids[0]}"; then
+                fail=1
+            fi
+            pids=("${pids[@]:1}")
         fi
-        pids=("${pids[@]:1}")
         active=$((active - 1))
     fi
 done
 
-for pid in "${pids[@]}"; do
-    if ! wait "${pid}"; then
-        fail=1
-    fi
-done
+if (( use_wait_n )); then
+    while (( active > 0 )); do
+        if ! wait -n; then
+            fail=1
+        fi
+        active=$((active - 1))
+    done
+else
+    for pid in "${pids[@]}"; do
+        if ! wait "${pid}"; then
+            fail=1
+        fi
+    done
+fi
 
 : > "${PTXAS_LOG}"
 for u in "${UNITS[@]}"; do

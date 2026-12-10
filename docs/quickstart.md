@@ -81,7 +81,7 @@ erallm run: backend=mock prompt=67 completion=8 prefill=0.0000s (...) decode=0.0
 ```
 
 Not what you got?
-- If you pass a HuggingFace repo ID such as `erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw` directly, `erallm` exits non-zero and prints the exact `hf download` command to fetch it locally first.
+- If you pass a Hugging Face repo ID such as `erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw` directly, `erallm` checks the local HF Hub cache or invokes `hf` on `PATH` unless `--offline` (or `HF_HUB_OFFLINE=1`) is set; if neither cache nor `hf` is available, it exits non-zero with the exact `hf download` command.
 
 ## 4. Query the OpenAI-compatible HTTP server
 
@@ -149,4 +149,4 @@ Steps 1 to 4 verified that your local `erallm` binary enforces the `erallm-check
 
 - Read the checkpoint format contract: [format/FORMAT.md](../format/FORMAT.md)
 - Run the full 0-GPU contributor verification suite (`./scripts/check.sh full`): [CONTRIBUTING.md](../CONTRIBUTING.md)
-- Review hardware measurements and reproduction boundaries: [README.md](../README.md#measured-results)
+- Review hardware measurements and reproduction boundaries: [README.md](../README.md#pick-a-checkpoint) and [erallm.dev](https://erallm.dev/#results)
