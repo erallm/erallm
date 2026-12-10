@@ -5,7 +5,8 @@
 //! behavior or performance and may be renamed or removed without notice.
 
 /// Supported `ERALLM_*` variables (no warning; mirrors `README.md`).
-pub const SUPPORTED_ENV: [&str; 4] = [
+pub const SUPPORTED_ENV: [&str; 5] = [
+    "ERALLM_API_KEY",
     "ERALLM_CUDA_LIB_DIR",
     "ERALLM_QUANT_SITE",
     "ERALLM_PYTHON",
@@ -57,6 +58,7 @@ mod tests {
     fn warns_only_for_unstable_knobs() {
         let lines = knob_warnings([
             "PATH",
+            "ERALLM_API_KEY",
             "ERALLM_CUDA_LIB_DIR",
             "ERALLM_QUANT_SITE",
             "ERALLM_PYTHON",

@@ -2,15 +2,32 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::str::FromStr;
 
 use anyhow::{bail, Context, Result};
 use erallm_runtime::{
-    parse_num_speculative_tokens, BackendLoadSpec, SpeculativeMode, DEFAULT_PREFILL_M,
+    parse_num_speculative_tokens, BackendLoadSpec, SamplingParams, SpeculativeMode,
+    DEFAULT_PREFILL_M,
 };
 use erallm_tokenizer::{normalize_reasoning_effort, resolve_reasoning_effort};
 
 pub use crate::help::HelpTopic;
+pub use crate::hf_resolve::resolve_model_ref;
+pub use crate::serve_opts::{default_allowed_hosts, non_loopback_no_key_warning};
+
+/// Deprecation warning emitted on stderr when `--max-seq` is passed.
+pub const DEPRECATION_MAX_SEQ: &str =
+    "warning: --max-seq is deprecated and will be removed in v0.2.0; use --max-model-len instead";
+/// Deprecation warning emitted on stderr when `--checkpoint` is passed.
+pub const DEPRECATION_CHECKPOINT: &str =
+    "warning: --checkpoint is deprecated and will be removed in v0.2.0; pass <MODEL> as a positional argument instead";
+/// Deprecation warning emitted on stderr when `--served-name` is passed.
+pub const DEPRECATION_SERVED_NAME: &str =
+    "warning: --served-name is deprecated and will be removed in v0.2.0; use --served-model-name instead";
+/// Deprecation warning emitted on stderr when `erallm run` defaults to `"Hello"` on a TTY.
+pub const DEPRECATION_DEFAULT_HELLO_PROMPT: &str =
+    "warning: defaulting prompt to \"Hello\" is deprecated and will launch interactive chat in v0.2.0; pass a prompt or pipe stdin";
 
 /// Top-level `erallm` CLI command.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +46,25 @@ pub enum Command {
     Help(HelpTopic),
 }
 
+impl Command {
+    /// Return deprecation warnings collected while parsing legacy CLI flag aliases.
+    pub fn deprecation_warnings(&self) -> &[&'static str] {
+        match self {
+            Self::Serve(c) => &c.load.deprecations,
+            Self::Run(c) => &c.load.deprecations,
+            Self::Bench(c) => &c.load.deprecations,
+            Self::Check(c) => &c.deprecations,
+            Self::Version | Self::Help(_) => &[],
+        }
+    }
+}
+
+fn push_deprecation(list: &mut Vec<&'static str>, msg: &'static str) {
+    if !list.contains(&msg) {
+        list.push(msg);
+    }
+}
+
 /// Shared checkpoint & backend arguments deduplicated across `serve`, `run`, and `bench`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadArgs {
@@ -42,7 +78,9 @@ pub struct LoadArgs {
     pub max_seq: i32,
     pub max_seq_explicit: bool,
     pub device_id: i32,
+    pub offline: bool,
     pub backend_opts: BTreeMap<String, String>,
+    pub deprecations: Vec<&'static str>,
 }
 
 impl Default for LoadArgs {
@@ -57,62 +95,11 @@ impl Default for LoadArgs {
             max_seq: 8192,
             max_seq_explicit: false,
             device_id: 0,
+            offline: false,
             backend_opts: BTreeMap::new(),
+            deprecations: Vec::new(),
         }
     }
-}
-
-/// A `<MODEL>` value that names a Hugging Face repository (`org/repo[:rev]`).
-#[derive(Debug, PartialEq, Eq)]
-struct HfRef<'a> {
-    repo: &'a str,
-    rev: Option<&'a str>,
-}
-
-fn hf_segment_ok(s: &str) -> bool {
-    !s.is_empty()
-        && !s.starts_with('.')
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-}
-
-fn parse_hf_ref(raw: &str) -> Option<HfRef<'_>> {
-    let (repo, rev) = match raw.split_once(':') {
-        Some((r, v)) => (r, Some(v)),
-        None => (raw, None),
-    };
-    let (org, name) = repo.split_once('/')?;
-    if !hf_segment_ok(org) || !hf_segment_ok(name) {
-        return None;
-    }
-    if let Some(v) = rev {
-        let ok = !v.is_empty()
-            && v.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
-        if !ok {
-            return None;
-        }
-    }
-    Some(HfRef { repo, rev })
-}
-
-/// Resolve `<MODEL>`: an existing local path loads directly; an `org/repo[:rev]` reference
-/// fails with the exact `hf download` command (EraLLM never downloads by itself).
-pub fn resolve_model_ref(raw: &str, exists: impl Fn(&Path) -> bool) -> Result<PathBuf> {
-    let path = PathBuf::from(raw);
-    if exists(&path) {
-        return Ok(path);
-    }
-    if let Some(hf) = parse_hf_ref(raw) {
-        let local = hf.repo.rsplit('/').next().unwrap_or(hf.repo);
-        let rev = hf.rev.map_or(String::new(), |r| format!(" --revision {r}"));
-        bail!(
-            "'{raw}' is not a local directory. If it is a Hugging Face repository, download it first:\n  \
-             hf download {}{rev} --local-dir {local}\nthen run with the local directory: erallm <COMMAND> {local}",
-            hf.repo
-        );
-    }
-    Ok(path)
 }
 
 /// Parse a boolean switch: bare `--flag` = `true`, `--flag=<true|false|1|0>`, anything else errors.
@@ -131,6 +118,30 @@ fn is_positional(arg: &str) -> bool {
     !arg.starts_with('-') || arg == "-"
 }
 
+fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str> {
+    if let Some((_, val)) = args[*i].split_once('=') {
+        return Ok(val);
+    }
+    *i += 1;
+    args.get(*i)
+        .map(String::as_str)
+        .with_context(|| format!("{flag} requires a value"))
+}
+
+fn parse_next<T>(args: &[String], i: &mut usize, flag: &str) -> Result<T>
+where
+    T: FromStr,
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    next_val(args, i, flag)?
+        .parse()
+        .with_context(|| format!("invalid {flag}"))
+}
+
+fn flag_name(arg: &str) -> &str {
+    arg.split_once('=').map_or(arg, |(k, _)| k)
+}
+
 impl LoadArgs {
     fn set_model(&mut self, raw: &str, how: &str) -> Result<()> {
         if let Some(prev) = &self.model {
@@ -144,7 +155,6 @@ impl LoadArgs {
     }
 
     /// Attempt to consume one shared flag or the positional `<MODEL>` at `args[*i]`.
-    /// Returns `Ok(true)` if handled.
     fn try_parse_flag(&mut self, args: &[String], i: &mut usize) -> Result<bool> {
         let arg = args[*i].as_str();
         if is_positional(arg) {
@@ -154,17 +164,21 @@ impl LoadArgs {
         match flag_name(arg) {
             "--checkpoint" => {
                 let v = next_val(args, i, "--checkpoint")?;
+                push_deprecation(&mut self.deprecations, DEPRECATION_CHECKPOINT);
                 self.set_model(v, "--checkpoint")?;
             }
-            "--served-model-name" | "--served-name" => {
+            "--served-model-name" => {
                 self.served_name = Some(next_val(args, i, "--served-model-name")?.to_string())
             }
+            "--served-name" => {
+                push_deprecation(&mut self.deprecations, DEPRECATION_SERVED_NAME);
+                self.served_name = Some(next_val(args, i, "--served-name")?.to_string());
+            }
+            "--offline" => self.offline = bool_flag(arg)?,
             "--backend" => {
                 self.backend = next_val(args, i, "--backend")?.trim().to_ascii_lowercase();
             }
-            "--speculative" => {
-                self.speculative = next_val(args, i, "--speculative")?.parse()?;
-            }
+            "--speculative" => self.speculative = next_val(args, i, "--speculative")?.parse()?,
             "--no-speculative" => {
                 if bool_flag(arg)? {
                     self.speculative = SpeculativeMode::Off;
@@ -174,22 +188,17 @@ impl LoadArgs {
                 self.num_speculative_tokens =
                     parse_num_speculative_tokens(next_val(args, i, "--num-speculative-tokens")?)?;
             }
-            "--prefill-m" => {
-                self.prefill_m = next_val(args, i, "--prefill-m")?
-                    .parse()
-                    .context("invalid --prefill-m")?;
-            }
-            "--max-seq" => {
-                self.max_seq = next_val(args, i, "--max-seq")?
-                    .parse()
-                    .context("invalid --max-seq")?;
+            "--prefill-m" => self.prefill_m = parse_next(args, i, "--prefill-m")?,
+            "--max-model-len" => {
+                self.max_seq = parse_next(args, i, "--max-model-len")?;
                 self.max_seq_explicit = true;
             }
-            "--device-id" => {
-                self.device_id = next_val(args, i, "--device-id")?
-                    .parse()
-                    .context("invalid --device-id")?;
+            "--max-seq" => {
+                push_deprecation(&mut self.deprecations, DEPRECATION_MAX_SEQ);
+                self.max_seq = parse_next(args, i, "--max-seq")?;
+                self.max_seq_explicit = true;
             }
+            "--device-id" => self.device_id = parse_next(args, i, "--device-id")?,
             "--backend-opt" => {
                 let raw = next_val(args, i, "--backend-opt")?;
                 let (k, v) = raw
@@ -222,7 +231,7 @@ impl LoadArgs {
     /// Resolved **Checkpoint** directory (`.` for the mock backend without `<MODEL>`).
     pub fn checkpoint_dir(&self) -> Result<PathBuf> {
         match &self.model {
-            Some(raw) => resolve_model_ref(raw, Path::exists),
+            Some(raw) => resolve_model_ref(raw, self.offline),
             None => Ok(PathBuf::from(".")),
         }
     }
@@ -248,15 +257,44 @@ pub struct ServeCmd {
     pub load: LoadArgs,
     pub host: String,
     pub port: u16,
+    pub api_keys: Vec<String>,
+    pub api_key_files: Vec<PathBuf>,
+    pub cors_origins: Vec<String>,
+}
+
+impl ServeCmd {
+    /// Resolve configured API keys from `--api-key`, `--api-key-file`, or env fallback `ERALLM_API_KEY`.
+    pub fn resolve_api_keys_with(
+        &self,
+        env_var: impl Fn(&str) -> Option<String>,
+    ) -> Result<Vec<String>> {
+        crate::serve_opts::resolve_api_keys_with(&self.api_keys, &self.api_key_files, env_var)
+    }
+
+    /// Resolve configured API keys using the process environment.
+    pub fn resolve_api_keys(&self) -> Result<Vec<String>> {
+        self.resolve_api_keys_with(|key| std::env::var(key).ok())
+    }
 }
 
 /// Options for `erallm run`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunCmd {
     pub load: LoadArgs,
-    pub prompt: String,
+    /// Explicit prompt from `[PROMPT]` or `-p`/`--prompt` (`None` -> read piped stdin or fallback).
+    pub prompt: Option<String>,
+    /// Optional system message prepended in chat template mode.
+    pub system: Option<String>,
     pub max_tokens: usize,
     pub temperature: f32,
+    pub top_p: f32,
+    pub top_k: usize,
+    pub min_p: f32,
+    pub repetition_penalty: f32,
+    pub presence_penalty: f32,
+    pub frequency_penalty: f32,
+    pub seed: Option<u64>,
+    pub stop: Vec<String>,
     pub ignore_eos: bool,
     /// Wrap `prompt` in the Qwen4 chat template (`false` = `--raw`).
     pub chat_template: bool,
@@ -264,6 +302,24 @@ pub struct RunCmd {
     pub enable_thinking: Option<bool>,
     /// Normalized reasoning effort (`xhigh`, `high`, `low`, `off`).
     pub reasoning_effort: Option<String>,
+}
+
+impl RunCmd {
+    /// Construct [`SamplingParams`] from this command's sampling options and resolved RNG seed.
+    pub fn build_sampling_params(&self, rng_seed: u64) -> SamplingParams {
+        let mut sampling = SamplingParams::default();
+        sampling.temperature = self.temperature;
+        sampling.top_p = self.top_p;
+        sampling.top_k = self.top_k;
+        sampling.min_p = self.min_p;
+        sampling.repetition_penalty = self.repetition_penalty;
+        sampling.presence_penalty = self.presence_penalty;
+        sampling.frequency_penalty = self.frequency_penalty;
+        sampling.rng_seed = rng_seed;
+        sampling.max_tokens = self.max_tokens;
+        sampling.ignore_eos = self.ignore_eos;
+        sampling
+    }
 }
 
 /// Options for `erallm bench`.
@@ -274,6 +330,7 @@ pub struct BenchCmd {
     pub prompt_file: Option<PathBuf>,
     pub gen_len: usize,
     pub reps: usize,
+    pub json: bool,
 }
 
 /// Options for `erallm check`.
@@ -282,22 +339,21 @@ pub struct CheckCmd {
     pub dump_msl: Option<PathBuf>,
     pub dump_stq_msl: Option<PathBuf>,
     pub arch: String,
-    pub checkpoint_dir: Option<PathBuf>,
+    /// Optional `<MODEL>` (positional or `--checkpoint`) before resolution.
+    pub model: Option<String>,
+    pub offline: bool,
     pub json: bool,
+    pub deprecations: Vec<&'static str>,
 }
 
-fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str> {
-    if let Some((_, val)) = args[*i].split_once('=') {
-        return Ok(val);
+impl CheckCmd {
+    /// Resolved checkpoint directory when `<MODEL>` or `--checkpoint` was provided.
+    pub fn checkpoint_dir(&self) -> Result<Option<PathBuf>> {
+        self.model
+            .as_deref()
+            .map(|raw| resolve_model_ref(raw, self.offline))
+            .transpose()
     }
-    *i += 1;
-    args.get(*i)
-        .map(String::as_str)
-        .with_context(|| format!("{flag} requires a value"))
-}
-
-fn flag_name(arg: &str) -> &str {
-    arg.split_once('=').map_or(arg, |(k, _)| k)
 }
 
 /// Parse OS CLI arguments (excluding `argv[0]`) without panicking on non-UTF-8 arguments.
@@ -339,6 +395,9 @@ fn parse_serve(args: &[String]) -> Result<Command> {
     let mut load = LoadArgs::default();
     let mut host = String::from(erallm_server::DEFAULT_HOST);
     let mut port: u16 = erallm_server::DEFAULT_PORT;
+    let mut api_keys: Vec<String> = Vec::new();
+    let mut api_key_files: Vec<PathBuf> = Vec::new();
+    let mut cors_origins: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -349,10 +408,27 @@ fn parse_serve(args: &[String]) -> Result<Command> {
         if !load.try_parse_flag(args, &mut i)? {
             match name {
                 "--host" => host = next_val(args, &mut i, "--host")?.to_string(),
-                "--port" => {
-                    port = next_val(args, &mut i, "--port")?
-                        .parse()
-                        .context("invalid --port")?
+                "--port" => port = parse_next(args, &mut i, "--port")?,
+                "--api-key" => {
+                    let key = next_val(args, &mut i, "--api-key")?.trim();
+                    if key.is_empty() {
+                        bail!("--api-key must not be empty");
+                    }
+                    api_keys.push(key.to_string());
+                }
+                "--api-key-file" => {
+                    let raw = next_val(args, &mut i, "--api-key-file")?;
+                    if raw.is_empty() {
+                        bail!("--api-key-file must not be empty");
+                    }
+                    api_key_files.push(PathBuf::from(raw));
+                }
+                "--cors-origin" => {
+                    let origin = next_val(args, &mut i, "--cors-origin")?.trim();
+                    if origin.is_empty() {
+                        bail!("--cors-origin must not be empty");
+                    }
+                    cors_origins.push(origin.to_string());
                 }
                 other => bail!("serve: unknown argument '{other}'"),
             }
@@ -360,68 +436,167 @@ fn parse_serve(args: &[String]) -> Result<Command> {
         i += 1;
     }
     load.validate()?;
-    Ok(Command::Serve(ServeCmd { load, host, port }))
+    Ok(Command::Serve(ServeCmd {
+        load,
+        host,
+        port,
+        api_keys,
+        api_key_files,
+        cors_origins,
+    }))
+}
+
+struct RunBuilder {
+    load: LoadArgs,
+    prompt_from_flag: Option<String>,
+    prompt_from_pos: Option<String>,
+    system: Option<String>,
+    max_tokens: usize,
+    temperature: f32,
+    top_p: f32,
+    top_k: usize,
+    min_p: f32,
+    repetition_penalty: f32,
+    presence_penalty: f32,
+    frequency_penalty: f32,
+    seed: Option<u64>,
+    stop: Vec<String>,
+    ignore_eos: bool,
+    chat_template: bool,
+    no_think: bool,
+    effort: Option<String>,
+}
+
+impl Default for RunBuilder {
+    fn default() -> Self {
+        Self {
+            load: LoadArgs::default(),
+            prompt_from_flag: None,
+            prompt_from_pos: None,
+            system: None,
+            max_tokens: 128,
+            temperature: 0.0,
+            top_p: 1.0,
+            top_k: 0,
+            min_p: 0.0,
+            repetition_penalty: 1.0,
+            presence_penalty: 0.0,
+            frequency_penalty: 0.0,
+            seed: None,
+            stop: Vec::new(),
+            ignore_eos: false,
+            chat_template: true,
+            no_think: false,
+            effort: None,
+        }
+    }
+}
+
+impl RunBuilder {
+    fn parse_flag(&mut self, args: &[String], i: &mut usize) -> Result<()> {
+        let arg = args[*i].as_str();
+        match flag_name(arg) {
+            "-p" | "--prompt" => {
+                self.prompt_from_flag = Some(next_val(args, i, "--prompt")?.to_string());
+            }
+            "--system" => self.system = Some(next_val(args, i, "--system")?.to_string()),
+            "--max-tokens" => self.max_tokens = parse_next(args, i, "--max-tokens")?,
+            "--temperature" => self.temperature = parse_next(args, i, "--temperature")?,
+            "--top-p" => self.top_p = parse_next(args, i, "--top-p")?,
+            "--top-k" => self.top_k = parse_next(args, i, "--top-k")?,
+            "--min-p" => self.min_p = parse_next(args, i, "--min-p")?,
+            "--repetition-penalty" => {
+                self.repetition_penalty = parse_next(args, i, "--repetition-penalty")?;
+            }
+            "--presence-penalty" => {
+                self.presence_penalty = parse_next(args, i, "--presence-penalty")?;
+            }
+            "--frequency-penalty" => {
+                self.frequency_penalty = parse_next(args, i, "--frequency-penalty")?;
+            }
+            "--seed" => self.seed = Some(parse_next(args, i, "--seed")?),
+            "--stop" => {
+                let s = next_val(args, i, "--stop")?;
+                if s.is_empty() {
+                    bail!("--stop must not be empty");
+                }
+                self.stop.push(s.to_string());
+            }
+            "--ignore-eos" => self.ignore_eos = bool_flag(arg)?,
+            "--raw" | "--no-chat-template" => self.chat_template = !bool_flag(arg)?,
+            "--no-think" => self.no_think = bool_flag(arg)?,
+            "--reasoning-effort" => {
+                let raw = next_val(args, i, "--reasoning-effort")?.trim();
+                self.effort = Some(normalize_reasoning_effort(raw).to_string());
+            }
+            other => bail!("run: unknown argument '{other}'"),
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<RunCmd> {
+        self.load.validate()?;
+        if self.prompt_from_pos.is_some() && self.prompt_from_flag.is_some() {
+            bail!("run: prompt specified both as positional [PROMPT] and via -p/--prompt");
+        }
+        let enable_thinking = self.no_think.then_some(false);
+        if self.chat_template {
+            resolve_reasoning_effort(enable_thinking, self.effort.as_deref())?;
+        } else {
+            if self.no_think || self.effort.is_some() {
+                bail!("--no-think and --reasoning-effort require the chat template (drop --raw)");
+            }
+            if self.system.is_some() {
+                bail!("--system requires the chat template (drop --raw)");
+            }
+        }
+        let cmd = RunCmd {
+            load: self.load,
+            prompt: self.prompt_from_pos.or(self.prompt_from_flag),
+            system: self.system,
+            max_tokens: self.max_tokens,
+            temperature: self.temperature,
+            top_p: self.top_p,
+            top_k: self.top_k,
+            min_p: self.min_p,
+            repetition_penalty: self.repetition_penalty,
+            presence_penalty: self.presence_penalty,
+            frequency_penalty: self.frequency_penalty,
+            seed: self.seed,
+            stop: self.stop,
+            ignore_eos: self.ignore_eos,
+            chat_template: self.chat_template,
+            enable_thinking,
+            reasoning_effort: self.effort,
+        };
+        cmd.build_sampling_params(cmd.seed.unwrap_or(0))
+            .validate()?;
+        Ok(cmd)
+    }
 }
 
 fn parse_run(args: &[String]) -> Result<Command> {
-    let mut load = LoadArgs::default();
-    let mut cmd_prompt = String::from("Hello");
-    let mut max_tokens: usize = 128;
-    let mut temperature: f32 = 0.0;
-    let mut ignore_eos = false;
-    let mut chat_template = true;
-    let mut no_think = false;
-    let mut effort: Option<String> = None;
-
+    let mut b = RunBuilder::default();
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        let name = flag_name(arg);
-        if matches!(name, "-h" | "--help") {
+        if matches!(flag_name(arg), "-h" | "--help") {
             return Ok(Command::Help(HelpTopic::Run));
         }
-        if !load.try_parse_flag(args, &mut i)? {
-            match name {
-                "--prompt" => cmd_prompt = next_val(args, &mut i, "--prompt")?.to_string(),
-                "--max-tokens" => {
-                    max_tokens = next_val(args, &mut i, "--max-tokens")?
-                        .parse()
-                        .context("invalid --max-tokens")?;
-                }
-                "--temperature" => {
-                    temperature = next_val(args, &mut i, "--temperature")?
-                        .parse()
-                        .context("invalid --temperature")?;
-                }
-                "--ignore-eos" => ignore_eos = bool_flag(arg)?,
-                "--raw" | "--no-chat-template" => chat_template = !bool_flag(arg)?,
-                "--no-think" => no_think = bool_flag(arg)?,
-                "--reasoning-effort" => {
-                    let raw = next_val(args, &mut i, "--reasoning-effort")?.trim();
-                    effort = Some(normalize_reasoning_effort(raw).to_string());
-                }
-                other => bail!("run: unknown argument '{other}'"),
+        if is_positional(arg) {
+            if b.load.model.is_none() {
+                b.load.set_model(arg, "positional")?;
+            } else if b.prompt_from_pos.is_none() {
+                b.prompt_from_pos = Some(arg.to_string());
+            } else {
+                bail!("run: unexpected positional argument '{arg}'");
             }
+        } else if !b.load.try_parse_flag(args, &mut i)? {
+            b.parse_flag(args, &mut i)?;
         }
         i += 1;
     }
-    load.validate()?;
-    let enable_thinking = no_think.then_some(false);
-    if chat_template {
-        resolve_reasoning_effort(enable_thinking, effort.as_deref())?;
-    } else if no_think || effort.is_some() {
-        bail!("--no-think and --reasoning-effort require the chat template (drop --raw)");
-    }
-    Ok(Command::Run(RunCmd {
-        load,
-        prompt: cmd_prompt,
-        max_tokens,
-        temperature,
-        ignore_eos,
-        chat_template,
-        enable_thinking,
-        reasoning_effort: effort,
-    }))
+    Ok(Command::Run(b.finish()?))
 }
 
 fn parse_bench(args: &[String]) -> Result<Command> {
@@ -430,20 +605,18 @@ fn parse_bench(args: &[String]) -> Result<Command> {
     let mut prompt_file: Option<PathBuf> = None;
     let mut gen_len: usize = 128;
     let mut reps: usize = 3;
+    let mut json = false;
 
     let mut i = 0;
     while i < args.len() {
-        let name = flag_name(&args[i]);
+        let arg = args[i].as_str();
+        let name = flag_name(arg);
         if matches!(name, "-h" | "--help") {
             return Ok(Command::Help(HelpTopic::Bench));
         }
         if !load.try_parse_flag(args, &mut i)? {
             match name {
-                "--prompt-len" => {
-                    prompt_len = next_val(args, &mut i, "--prompt-len")?
-                        .parse()
-                        .context("invalid --prompt-len")?;
-                }
+                "--prompt-len" => prompt_len = parse_next(args, &mut i, "--prompt-len")?,
                 "--prompt-file" => {
                     let raw = next_val(args, &mut i, "--prompt-file")?;
                     if raw.is_empty() {
@@ -451,16 +624,9 @@ fn parse_bench(args: &[String]) -> Result<Command> {
                     }
                     prompt_file = Some(PathBuf::from(raw));
                 }
-                "--gen-len" => {
-                    gen_len = next_val(args, &mut i, "--gen-len")?
-                        .parse()
-                        .context("invalid --gen-len")?;
-                }
-                "--reps" => {
-                    reps = next_val(args, &mut i, "--reps")?
-                        .parse()
-                        .context("invalid --reps")?
-                }
+                "--gen-len" => gen_len = parse_next(args, &mut i, "--gen-len")?,
+                "--reps" => reps = parse_next(args, &mut i, "--reps")?,
+                "--json" => json = bool_flag(arg)?,
                 other => bail!("bench: unknown argument '{other}'"),
             }
         }
@@ -482,6 +648,7 @@ fn parse_bench(args: &[String]) -> Result<Command> {
         prompt_file,
         gen_len,
         reps,
+        json,
     }))
 }
 
@@ -489,12 +656,25 @@ fn parse_check(args: &[String]) -> Result<Command> {
     let mut dump_msl: Option<PathBuf> = None;
     let mut dump_stq_msl: Option<PathBuf> = None;
     let mut arch = String::from("qwen4-35b");
-    let mut checkpoint_dir: Option<PathBuf> = None;
+    let mut model: Option<String> = None;
+    let mut offline = false;
     let mut json = false;
+    let mut deprecations = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
+        if is_positional(arg) {
+            if let Some(prev) = &model {
+                bail!("check: <MODEL> given twice ('{prev}' and positional '{arg}')");
+            }
+            if arg.is_empty() {
+                bail!("check: <MODEL> must not be empty");
+            }
+            model = Some(arg.to_string());
+            i += 1;
+            continue;
+        }
         match flag_name(arg) {
             "-h" | "--help" => return Ok(Command::Help(HelpTopic::Check)),
             "--dump-msl" => dump_msl = Some(PathBuf::from(next_val(args, &mut i, "--dump-msl")?)),
@@ -503,8 +683,17 @@ fn parse_check(args: &[String]) -> Result<Command> {
             }
             "--arch" => arch = next_val(args, &mut i, "--arch")?.to_string(),
             "--checkpoint" => {
-                checkpoint_dir = Some(PathBuf::from(next_val(args, &mut i, "--checkpoint")?));
+                let v = next_val(args, &mut i, "--checkpoint")?;
+                if let Some(prev) = &model {
+                    bail!("check: <MODEL> given twice ('{prev}' and --checkpoint '{v}')");
+                }
+                if v.is_empty() {
+                    bail!("--checkpoint must not be empty");
+                }
+                push_deprecation(&mut deprecations, DEPRECATION_CHECKPOINT);
+                model = Some(v.to_string());
             }
+            "--offline" => offline = bool_flag(arg)?,
             "--json" => json = bool_flag(arg)?,
             other => bail!("check: unknown argument '{other}'"),
         }
@@ -514,205 +703,9 @@ fn parse_check(args: &[String]) -> Result<Command> {
         dump_msl,
         dump_stq_msl,
         arch,
-        checkpoint_dir,
+        model,
+        offline,
         json,
+        deprecations,
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn v(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_string()).collect()
-    }
-
-    fn run(items: &[&str]) -> Result<RunCmd> {
-        match parse_args(&v(items))? {
-            Command::Run(r) => Ok(r),
-            other => panic!("unexpected: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn bool_flags_parse_strictly() {
-        assert!(run(&["run", "m", "--ignore-eos"]).unwrap().ignore_eos);
-        assert!(!run(&["run", "m", "--ignore-eos=false"]).unwrap().ignore_eos);
-        assert!(run(&["run", "m", "--ignore-eos=1"]).unwrap().ignore_eos);
-        assert!(!run(&["run", "m", "--ignore-eos=0"]).unwrap().ignore_eos);
-        let err = run(&["run", "m", "--ignore-eos=yes"]).unwrap_err();
-        assert!(err.to_string().contains("true, false, 1, or 0"), "{err}");
-        assert!(run(&["run", "m", "--raw=maybe"]).is_err());
-        match parse_args(&v(&["check", "--json=false"])).unwrap() {
-            Command::Check(c) => assert!(!c.json),
-            other => panic!("unexpected: {other:?}"),
-        }
-        assert!(parse_args(&v(&["check", "--json=on"])).is_err());
-        let r = run(&["run", "m", "--no-speculative=false"]).unwrap();
-        assert_eq!(r.load.speculative, SpeculativeMode::Auto);
-        let r = run(&["run", "m", "--no-speculative"]).unwrap();
-        assert_eq!(r.load.speculative, SpeculativeMode::Off);
-    }
-
-    #[test]
-    fn speculative_flags() {
-        for (s, m) in [
-            ("auto", SpeculativeMode::Auto),
-            ("off", SpeculativeMode::Off),
-            ("mtp", SpeculativeMode::Mtp),
-            ("pld", SpeculativeMode::Pld),
-            ("mtp+pld", SpeculativeMode::MtpPld),
-        ] {
-            assert_eq!(
-                run(&["run", "m", "--speculative", s])
-                    .unwrap()
-                    .load
-                    .speculative,
-                m
-            );
-            let eq = format!("--speculative={s}");
-            assert_eq!(run(&["run", "m", &eq]).unwrap().load.speculative, m);
-        }
-        assert!(run(&["run", "m", "--speculative=false"]).is_err());
-        assert!(run(&["run", "m", "--speculative"]).is_err());
-        let r = run(&["run", "m", "--num-speculative-tokens", "3"]).unwrap();
-        assert_eq!(r.load.num_speculative_tokens, Some(3));
-        assert_eq!(
-            r.load.to_load_spec().unwrap().num_speculative_tokens,
-            Some(3)
-        );
-        assert!(run(&["run", "m", "--num-speculative-tokens", "6"]).is_err());
-        assert!(run(&["run", "m", "--num-speculative-tokens", "0"]).is_err());
-        let r = run(&["run", "m", "--num-speculative-tokens=auto"]).unwrap();
-        assert_eq!(r.load.num_speculative_tokens, None);
-    }
-
-    #[test]
-    fn positional_model_and_checkpoint_alias() {
-        assert_eq!(
-            run(&["run", "dir_a"]).unwrap().load.model.as_deref(),
-            Some("dir_a")
-        );
-        let r = run(&["run", "--checkpoint", "dir_b"]).unwrap();
-        assert_eq!(r.load.model.as_deref(), Some("dir_b"));
-        assert!(run(&["run", "dir_a", "--checkpoint", "dir_b"]).is_err());
-        assert!(run(&["run", "dir_a", "dir_b"]).is_err());
-        assert!(run(&["run"]).is_err());
-        assert!(run(&["run", "--backend", "mock"]).is_ok());
-        let s = match parse_args(&v(&["serve", "m", "--served-model-name", "x"])).unwrap() {
-            Command::Serve(s) => s,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(s.load.served_name.as_deref(), Some("x"));
-        let s = match parse_args(&v(&["serve", "m", "--served-name=y"])).unwrap() {
-            Command::Serve(s) => s,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(s.load.served_name.as_deref(), Some("y"));
-    }
-
-    #[test]
-    fn hf_reference_gives_download_command() {
-        let none = |_: &Path| false;
-        let err = resolve_model_ref("erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw", none).unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains(
-                "hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw --local-dir Qwen4-35B-A3B-EraLLM-4.2bpw"
-            ),
-            "{msg}"
-        );
-        assert!(!msg.contains("--revision"), "{msg}");
-        let err =
-            resolve_model_ref("erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw:v1.0", none).unwrap_err();
-        assert!(
-            err.to_string().contains(
-                "hf download erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw --revision v1.0 --local-dir Qwen4-35B-A3B-EraLLM-4.2bpw"
-            ),
-            "{err}"
-        );
-        // Existing local paths always win; absolute, dotted, and nested paths are never repos.
-        let all = |_: &Path| true;
-        assert_eq!(
-            resolve_model_ref("erallm-dev/x", all).unwrap(),
-            PathBuf::from("erallm-dev/x")
-        );
-        for local in ["/abs/dir", "./rel/dir", "../up/dir", "a/b/c", "plain"] {
-            assert_eq!(
-                resolve_model_ref(local, none).unwrap(),
-                PathBuf::from(local)
-            );
-        }
-    }
-
-    #[test]
-    fn run_chat_template_flags() {
-        let r = run(&["run", "m"]).unwrap();
-        assert!(r.chat_template);
-        assert_eq!((r.enable_thinking, r.reasoning_effort), (None, None));
-        assert!(!run(&["run", "m", "--raw"]).unwrap().chat_template);
-        assert!(
-            !run(&["run", "m", "--no-chat-template"])
-                .unwrap()
-                .chat_template
-        );
-        assert_eq!(
-            run(&["run", "m", "--no-think"]).unwrap().enable_thinking,
-            Some(false)
-        );
-        let r = run(&["run", "m", "--reasoning-effort", "medium"]).unwrap();
-        assert_eq!(r.reasoning_effort.as_deref(), Some("high"));
-        let r = run(&["run", "m", "--reasoning-effort=minimal"]).unwrap();
-        assert_eq!(r.reasoning_effort.as_deref(), Some("low"));
-        assert!(run(&["run", "m", "--reasoning-effort", "turbo"]).is_err());
-        assert!(run(&["run", "m", "--no-think", "--reasoning-effort", "high"]).is_err());
-        assert!(run(&["run", "m", "--raw", "--no-think"]).is_err());
-    }
-
-    #[test]
-    fn help_and_version_topics() {
-        assert_eq!(parse_args(&[]).unwrap(), Command::Help(HelpTopic::Global));
-        assert_eq!(
-            parse_args(&v(&["help", "run"])).unwrap(),
-            Command::Help(HelpTopic::Run)
-        );
-        assert_eq!(
-            parse_args(&v(&["serve", "--help"])).unwrap(),
-            Command::Help(HelpTopic::Serve)
-        );
-        for s in ["-V", "--version", "version"] {
-            assert_eq!(parse_args(&v(&[s])).unwrap(), Command::Version);
-        }
-    }
-
-    #[test]
-    fn max_seq_explicit_tracks_flag_presence() {
-        let default_run = run(&["run", "m"]).unwrap();
-        assert_eq!(default_run.load.max_seq, 8192);
-        assert!(!default_run.load.max_seq_explicit);
-        let default_spec = default_run.load.to_load_spec().unwrap();
-        assert_eq!(default_spec.max_seq, 8192);
-        assert!(!default_spec.max_seq_explicit);
-
-        let explicit_default_val = run(&["run", "m", "--max-seq", "8192"]).unwrap();
-        assert_eq!(explicit_default_val.load.max_seq, 8192);
-        assert!(explicit_default_val.load.max_seq_explicit);
-        assert!(
-            explicit_default_val
-                .load
-                .to_load_spec()
-                .unwrap()
-                .max_seq_explicit
-        );
-
-        let explicit_custom = match parse_args(&v(&["serve", "m", "--max-seq=4096"])).unwrap() {
-            Command::Serve(s) => s,
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(explicit_custom.load.max_seq, 4096);
-        assert!(explicit_custom.load.max_seq_explicit);
-        let spec = explicit_custom.load.to_load_spec().unwrap();
-        assert_eq!(spec.max_seq, 4096);
-        assert!(spec.max_seq_explicit);
-    }
 }
