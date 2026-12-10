@@ -39,7 +39,7 @@ export const hfRepoUrl = (rate: string) => `https://huggingface.co/${HF_ORG}/${c
 export const HF_COLLECTION = "https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589";
 export const REPO = "https://github.com/erallm/erallm";
 /** Current published release tag across GitHub Releases, crates.io and PyPI. */
-export const VERSION = "v0.1.1";
+export const VERSION = "v0.1.2";
 export const RELEASE_URL = `${REPO}/releases/tag/${VERSION}`;
 export const CRATES_URL = "https://crates.io/crates/erallm";
 export const PYPI_URL = "https://pypi.org/project/erallm/";

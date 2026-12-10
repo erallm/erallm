@@ -1,4 +1,4 @@
-import { EVALSCOPE, REPO, SHOW_EVALSCOPE_PANEL, evalscope, evalscopeSystems, m4MaxRatios, rtx4090Rows } from "../data/metrics";
+import { EVALSCOPE, REPO, SHOW_EVALSCOPE_PANEL, VERSION, evalscope, evalscopeSystems, m4MaxRatios, rtx4090Rows } from "../data/metrics";
 
 const fmt = (v: number | null) => (v == null ? "n/a" : v.toFixed(1));
 
@@ -100,7 +100,7 @@ const steps: { s: string; state: StepState; label: string; t: string; d: string 
   { s: "Phase 2", state: "done", label: "done", t: "Quantizer", d: "erallm-quant cutover, 0-diff against the frozen exports on both rates." },
   { s: "Phase 1", state: "done", label: "done", t: "Runtime", d: "erallm run, serve, bench and check on CUDA and Metal, reading native v1 checkpoints." },
   { s: "Measure", state: "planned", label: "pending", t: "EvalScope and M4 Max", d: "EvalScope 1.15.1 on both exports and three baselines, M4 Max re-benchmark on the final checkpoints." },
-  { s: "Launch", state: "done", label: "v0.1.1 live", t: "Public release", d: "GitHub Releases (macOS Metal and Linux binaries), crates.io, PyPI and verified HuggingFace checkpoints (4.2bpw, 3.3bpw)." },
+  { s: "Launch", state: "done", label: `${VERSION} live`, t: "Public release", d: "GitHub Releases (macOS Metal and Linux binaries), crates.io, PyPI and verified HuggingFace checkpoints (4.2bpw, 3.3bpw)." },
 ];
 
 // One block per benchmark: BF16 measured, EraLLM rows reserved until the run lands. Same visual language as the M4 Max
