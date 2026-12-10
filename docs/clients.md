@@ -12,9 +12,9 @@ erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 
 - **Base URL:** `http://127.0.0.1:8080/v1`
 - **Model ID:** the checkpoint directory name by default (`Qwen4-35B-A3B-EraLLM-4.2bpw`), or whatever you pass to `--served-model-name`. Query `GET /v1/models` to confirm.
-- **API key:** local `erallm serve` has auth disabled by default (clients accept any placeholder string such as `"not-needed"`). To require credentials (accepting both `Authorization: Bearer <key>` and `x-api-key: <key>`), configure `--api-key`, `--api-key-file`, or `ERALLM_API_KEY` (available starting in the upcoming `v0.1.3` server release).
-- **Context length:** CUDA defaults to `8192`; Metal defaults to `32768`. Pass `--max-seq <N>` (or `--max-model-len <N>` in `v0.1.3+`) explicitly when coding agents need larger prompts (as VRAM or unified memory allows).
-- **Structured outputs and `strict: true`:** `response_format` with `json_object` and non-strict `json_schema` applies syntactic JSON object masking. `response_format.json_schema.strict: true` returns HTTP 400 until full schema-constrained decoding lands in `v0.2.0`; `tools[].function.strict: true` is accepted in `v0.1.3+` for SDK compatibility without grammar-level argument enforcement yet.
+- **API key:** local `erallm serve` has auth disabled by default (clients accept any placeholder string such as `"not-needed"`). To require credentials (accepting both `Authorization: Bearer <key>` and `x-api-key: <key>`), configure `--api-key`, `--api-key-file`, or `ERALLM_API_KEY`.
+- **Context length:** CUDA defaults to `8192`; Metal defaults to `32768`. Pass `--max-model-len <N>` explicitly when coding agents need larger prompts (as VRAM or unified memory allows).
+- **Structured outputs and `strict: true`:** `response_format` with `json_object` and non-strict `json_schema` applies syntactic JSON object masking. `response_format.json_schema.strict: true` returns HTTP 400 until full schema-constrained decoding lands in `v0.2.0`; `tools[].function.strict: true` is accepted for SDK compatibility without grammar-level argument enforcement yet.
 
 ## 2. OpenAI Python SDK
 
@@ -76,7 +76,7 @@ console.log(response.choices[0].message.content);
 
 In **Admin Panel -> Settings -> Connections -> OpenAI API**:
 
-- **URL:** `http://127.0.0.1:8080/v1` (if Open WebUI runs inside Docker, use `http://host.docker.internal:8080/v1` and start `erallm serve` bound to the Docker bridge or behind a local reverse proxy; avoid binding unauthenticated `0.0.0.0` on untrusted networks)
+- **URL:** `http://127.0.0.1:8080/v1` (if Open WebUI runs inside Docker, use `http://host.docker.internal:8080/v1`, pass `--allowed-host host.docker.internal` to `erallm serve` when bound to loopback, or place an authenticating reverse proxy in front; avoid binding unauthenticated `0.0.0.0` on untrusted networks)
 - **Key:** `not-needed`
 
 Open WebUI auto-discovers the served model ID from `GET /v1/models`.
@@ -90,7 +90,7 @@ Open Cline **Settings -> API Provider**:
 - **API Key:** `not-needed`
 - **Model ID:** `Qwen4-35B-A3B-EraLLM-4.2bpw` (must match `/v1/models` or `--served-model-name`)
 
-Cline sends large system prompts and workspace context. On CUDA, start `erallm serve` with a higher `--max-seq` (for example `--max-seq 16384` or `32768`, depending on available VRAM) so prompts do not exceed the default `8192` token window.
+Cline sends large system prompts and workspace context. On CUDA, start `erallm serve` with a higher `--max-model-len` (for example `--max-model-len 16384` or `32768`, depending on available VRAM) so prompts do not exceed the default `8192` token window.
 
 ## 6. Continue (VS Code / JetBrains)
 
@@ -113,6 +113,6 @@ models:
 
 | Client | Current status | Notes |
 |---|---|---|
-| **Cursor** | Requires HTTPS tunnel + auth proxy | Cursor routes custom OpenAI base URLs through Cursor's cloud backend rather than directly from `127.0.0.1`. To connect Cursor, place `erallm serve` behind a public HTTPS tunnel (such as Cloudflare Tunnel, Tailscale Funnel, or ngrok) with an authenticating reverse proxy enforcing a secret Bearer token. Never expose an unauthenticated `erallm serve` port to the public internet. |
+| **Cursor** | Requires HTTPS tunnel + auth | Cursor routes custom OpenAI base URLs through Cursor's cloud backend rather than directly from `127.0.0.1`. To connect Cursor, place `erallm serve` behind a public HTTPS tunnel (such as Cloudflare Tunnel, Tailscale Funnel, or ngrok) with `--api-key` enabled and either pass `--allowed-host <tunnel-hostname>` or configure the proxy to rewrite `Host` to `127.0.0.1`. Never expose an unauthenticated `erallm serve` port to the public internet. |
 | **Codex CLI** (`/v1/responses`) | On roadmap | `erallm serve` currently implements `/v1/chat/completions`, `/v1/completions`, `/v1/models`, and `/health`. Native OpenAI Responses API (`/v1/responses`) support is planned. |
 | **Claude Code** (`/v1/messages`) | On roadmap | Native Anthropic Messages API (`/v1/messages` and `/v1/messages/count_tokens`) compatibility is planned. |

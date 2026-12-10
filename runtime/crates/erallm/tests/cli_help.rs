@@ -144,10 +144,13 @@ fn check_positional_and_deprecated_checkpoint_keep_json_stdout_clean() {
         .expect("spawn erallm check --checkpoint <dir> --json");
     assert!(leg.status.success(), "{leg:?}");
     let leg_json: serde_json::Value =
-        serde_json::from_slice(&leg.stdout).expect("clean json stdout with deprecation on stderr");
+        serde_json::from_slice(&leg.stdout).expect("clean json stdout");
     assert_eq!(leg_json["status"], "ok");
     let leg_err = String::from_utf8_lossy(&leg.stderr);
-    assert!(leg_err.contains("--checkpoint is deprecated"), "{leg_err}");
+    assert!(
+        !leg_err.contains("deprecated"),
+        "erallm check --checkpoint stays supported per RELEASES.md, got: {leg_err}"
+    );
 }
 
 #[test]

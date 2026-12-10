@@ -16,7 +16,7 @@ EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR
 
 - `erallm` CLI subcommands, flags, exit codes, and machine-readable `--json` output schema (`erallm check --json`).
 - `erallm-server` OpenAI-compatible HTTP endpoints (`/v1/models`, `/v1/chat/completions`, `/v1/completions`, `/health`), request/response fields, and sampling defaults.
-- Documented environment variables (`ERALLM_CUDA_LIB_DIR`, `ERALLM_QUANT_SITE`, `ERALLM_PYTHON`, `ERALLM_TEST_ASSETS`).
+- Documented environment variables (`ERALLM_API_KEY`, `ERALLM_CUDA_LIB_DIR`, `ERALLM_QUANT_SITE`, `ERALLM_PYTHON`, `ERALLM_TEST_ASSETS`).
 - `erallm-quant` CLI interface and `public_presets.json` schema.
 - Public Python symbols exported in top-level `__all__` of `erallm_format`, `erallm_quant`, and `erallm_eval`.
 - Public Rust items re-exported from the crate roots of `erallm-format` and `erallm-runtime`.
@@ -24,7 +24,7 @@ EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR
 
 **Not covered (explicit exclusions):**
 
-- Undocumented environment variables, including any `ERALLM_*` variable outside the documented 4-variable allowlist and transitional legacy debug knobs.
+- Undocumented environment variables, including any `ERALLM_*` variable outside the documented 5-variable allowlist and transitional legacy debug knobs.
 - Human-readable progress messages, warning prose, or timing formatting written to stdout/stderr.
 - Non-public Rust modules, crates not re-exported as stable public APIs, and private Python helpers (underscore-prefixed or absent from `__all__`).
 - Behavior explicitly documented as a bug or a security defect.
@@ -32,7 +32,7 @@ EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR
 **Opt-in unstable:**
 
 - `--backend-opt <K=V>` backend-specific overrides.
-- Any undocumented `ERALLM_*` variable outside the allowlist (`ERALLM_CUDA_LIB_DIR`, `ERALLM_QUANT_SITE`, `ERALLM_PYTHON`, `ERALLM_TEST_ASSETS`) or transitional legacy debug knob checked by `runtime/crates/erallm/src/env_knobs.rs` (emits `warning: unstable dev knob <NAME> is set` to stderr at CLI startup).
+- Any undocumented `ERALLM_*` variable outside the allowlist (`ERALLM_API_KEY`, `ERALLM_CUDA_LIB_DIR`, `ERALLM_QUANT_SITE`, `ERALLM_PYTHON`, `ERALLM_TEST_ASSETS`) or transitional legacy debug knob checked by `runtime/crates/erallm/src/env_knobs.rs` (emits `warning: unstable dev knob <NAME> is set` to stderr at CLI startup).
 
 A changed default on a covered surface counts as breaking even when signatures do not change and always receives a `CHANGELOG.md` entry. If a break ships accidentally in a patch release, we fix forward with a new patch restoring compatibility rather than re-tagging.
 

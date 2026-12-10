@@ -54,7 +54,7 @@ ARGUMENTS:
 
 const LOAD_OPTIONS: &str = "\
 LOAD OPTIONS:
-  --checkpoint <dir>        Deprecated alias for <MODEL> (removed in v0.2.0)
+  --checkpoint <dir>        Deprecated alias for <MODEL> (see RELEASES.md)
   --offline                 Do not download Hugging Face models; use local cache only
   --backend <id>            auto (default) | metal | cuda | mock
   --backend-opt <K=V>       Repeatable backend-specific option
@@ -66,7 +66,7 @@ LOAD OPTIONS:
   --num-speculative-tokens <n>
                             auto (default) or 1..=5 draft tokens per step
   --prefill-m <1..=256>     Prefill chunk size (default: 256)
-  --max-model-len <n>       Maximum context length in tokens (default: 8192; deprecated alias: --max-seq)
+  --max-model-len <n>       Maximum context length in tokens (default: 8192 CUDA / 32768 Metal; deprecated alias: --max-seq)
   --device-id <n>           Accelerator device ordinal (default: 0)
 ";
 
@@ -93,6 +93,7 @@ SERVE OPTIONS:
   --api-key <key>           API key for Bearer / x-api-key auth (repeatable; env: ERALLM_API_KEY)
   --api-key-file <path>     File of newline-separated API keys (comments `#` and blanks ignored)
   --cors-origin <origin>    Allowed CORS Origin header value (repeatable; default: *)
+  --allowed-host <host>     Extra allowed Host header value for reverse proxies/Docker (repeatable; `*` disables check)
 ";
 
 const RUN: &str = "\
@@ -114,7 +115,7 @@ RUN OPTIONS:
   --repetition-penalty <r>  Multiplicative repetition penalty > 0 (default: 1.0)
   --presence-penalty <p>    Additive presence penalty in [-2, 2] (default: 0.0)
   --frequency-penalty <f>   Additive frequency penalty in [-2, 2] (default: 0.0)
-  --seed <u64>              Deterministic RNG seed (omitted draws a fresh seed)
+  --seed <u64>              Deterministic RNG seed (0.1.x default: fixed seed; unseeded random planned for v0.2.0)
   --stop <string>           Stop sequence (repeatable)
   --ignore-eos              Keep generating past end-of-sequence tokens
   --raw                     Feed prompt verbatim, without the chat template
@@ -150,7 +151,7 @@ ARGUMENTS:
   <MODEL>                   Optional Checkpoint directory or Hugging Face reference to validate (0 GPU)
 
 CHECK OPTIONS:
-  --checkpoint <dir>        Deprecated alias for <MODEL> (removed in v0.2.0)
+  --checkpoint <dir>        Alias for <MODEL> (supported alongside positional <MODEL>)
   --offline                 Do not download Hugging Face models; use local cache only
   --json                    Emit a single machine-readable JSON object
   --dump-msl <dir>          Export parameterized Metal audit shaders (0 GPU)

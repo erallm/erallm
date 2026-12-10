@@ -63,10 +63,10 @@ erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 
 Use `--backend cuda` on Linux (prebuilt `v0.1.2` tarballs on [Releases](https://github.com/erallm/erallm/releases/tag/v0.1.2) ship macOS Metal and 0-GPU Linux `-nocuda` binaries). `serve` exposes `/v1/chat/completions`, `/v1/completions`, and `/v1/models` (SDK and editor setup: [docs/clients.md](docs/clients.md)). Requires Rust `1.98.1` to build from source; no GPU is needed to verify the conformance vector: [docs/quickstart.md](docs/quickstart.md).
 
-**Context length:** when `--max-seq` is omitted, CUDA defaults to `8192` tokens (preserving 24 GB VRAM headroom) and Metal defaults to `32768` tokens. Pass `--max-seq <N>` explicitly on `run`, `serve`, or `bench` to override the context window on either backend.
+**Context length:** when `--max-model-len` is omitted, CUDA defaults to `8192` tokens (preserving 24 GB VRAM headroom) and Metal defaults to `32768` tokens. Pass `--max-model-len <N>` explicitly on `run`, `serve`, or `bench` to override the context window on either backend. `erallm` also resolves `<org>/<repo>[:rev]` references from the local Hugging Face Hub cache or via `hf` on `PATH` (pass `--offline` for cache-only).
 
 ```bash planned
-erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw   # direct Hub shorthand, planned
+erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw   # native built-in Hub download without `hf` CLI, planned
 ```
 
 <a href="https://erallm.dev/#results"><img alt="Disk footprint split into GPU-resident weights and PLE table, and mean KL divergence by domain" src="docs/assets/footprint-and-fidelity.webp" width="100%"></a>

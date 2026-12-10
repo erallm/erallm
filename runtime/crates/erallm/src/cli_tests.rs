@@ -8,10 +8,11 @@ use anyhow::Result;
 use erallm_runtime::{fixtures, SpeculativeMode};
 
 use crate::cli::{
-    default_allowed_hosts, non_loopback_no_key_warning, parse_args, Command, HelpTopic, RunCmd,
-    ServeCmd, DEPRECATION_CHECKPOINT, DEPRECATION_MAX_SEQ, DEPRECATION_SERVED_NAME,
+    non_loopback_no_key_warning, parse_args, Command, HelpTopic, RunCmd, ServeCmd,
+    DEPRECATION_CHECKPOINT, DEPRECATION_MAX_SEQ, DEPRECATION_SERVED_NAME,
 };
 use crate::hf_resolve::resolve_model_ref_offline_only;
+use crate::serve_opts::default_allowed_hosts;
 use crate::serve_opts::{is_loopback_host, load_api_key_file};
 
 fn v(items: &[&str]) -> Vec<String> {
@@ -312,7 +313,8 @@ fn check_positional_model_and_bench_json_flag() {
     match parse_args(&v(&["check", "--checkpoint", "legacy_ckpt"])).unwrap() {
         Command::Check(c) => {
             assert_eq!(c.model.as_deref(), Some("legacy_ckpt"));
-            assert_eq!(c.deprecations, vec![DEPRECATION_CHECKPOINT]);
+            // `erallm check --checkpoint` stays supported per RELEASES.md (no deprecation).
+            assert!(c.deprecations.is_empty());
         }
         other => panic!("unexpected: {other:?}"),
     }
