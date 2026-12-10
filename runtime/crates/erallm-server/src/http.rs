@@ -18,10 +18,11 @@ pub const MAX_HEADER_COUNT: usize = 128;
 /// Maximum allowed total HTTP header bytes per request (returns 431 on overflow).
 pub const MAX_TOTAL_HEADER_BYTES: usize = 65536;
 
-const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// Default maximum allowed HTTP request body size in bytes (64 MiB; returns 413 on overflow).
+pub const DEFAULT_MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const INITIAL_BODY_CAP_BYTES: usize = 64 * 1024;
 const MAX_CHUNK_LINE_BYTES: usize = 1024;
-const CORS_ALLOW_HEADERS: &str = "Content-Type, Authorization, x-api-key";
+const CORS_ALLOW_HEADERS: &str = "Content-Type, Authorization, x-api-key, X-Request-Id";
 
 /// Parsed HTTP/1.1 request.
 pub struct HttpRequest {
@@ -331,7 +332,10 @@ pub(crate) fn read_exact_incremental<R: Read>(
     Ok(())
 }
 
-fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, HttpParseError> {
+fn read_chunked_body<R: BufRead>(
+    reader: &mut R,
+    max_body_bytes: usize,
+) -> Result<Vec<u8>, HttpParseError> {
     let mut body = Vec::new();
     loop {
         let sz_line = match read_bounded_line(reader, MAX_CHUNK_LINE_BYTES)? {
@@ -386,10 +390,10 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, HttpParseErr
             }
             break;
         }
-        if body.len().saturating_add(sz) > MAX_BODY_BYTES {
-            return Err(HttpParseError::payload_too_large(
-                "chunked request body exceeds 64 MiB limit",
-            ));
+        if body.len().saturating_add(sz) > max_body_bytes {
+            return Err(HttpParseError::payload_too_large(format!(
+                "chunked request body exceeds {max_body_bytes} byte limit"
+            )));
         }
         read_exact_incremental(reader, &mut body, sz, "read chunk body")?;
         let mut crlf = [0u8; 2];
@@ -418,6 +422,7 @@ pub(crate) struct PendingBody {
 pub(crate) fn read_http_head_checked(
     stream: &mut TcpStream,
     deadline: Instant,
+    max_body_bytes: usize,
 ) -> Result<Option<(HttpRequest, PendingBody)>, HttpParseError> {
     let cloned = stream
         .try_clone()
@@ -447,10 +452,10 @@ pub(crate) fn read_http_head_checked(
     let parsed = read_headers(&mut reader)?;
     if !parsed.chunked {
         if let Some(len) = parsed.content_length {
-            if len > MAX_BODY_BYTES {
-                return Err(HttpParseError::payload_too_large(
-                    "request body exceeds 64 MiB limit",
-                ));
+            if len > max_body_bytes {
+                return Err(HttpParseError::payload_too_large(format!(
+                    "request body exceeds {max_body_bytes} byte limit"
+                )));
             }
         }
     }
@@ -474,13 +479,14 @@ pub(crate) fn read_http_head_checked(
 pub(crate) fn read_http_body_checked(
     stream: &mut TcpStream,
     mut pending: PendingBody,
+    max_body_bytes: usize,
 ) -> Result<Vec<u8>, HttpParseError> {
     if pending.expect_continue {
         let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         let _ = stream.flush();
     }
     if pending.chunked {
-        read_chunked_body(&mut pending.reader)
+        read_chunked_body(&mut pending.reader, max_body_bytes)
     } else if let Some(len) = pending.content_length {
         if len > 0 {
             let mut buf = Vec::new();
@@ -499,11 +505,12 @@ pub(crate) fn read_http_body_checked(
 pub fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let Some((mut req, pending)) =
-        read_http_head_checked(stream, deadline).map_err(|e| e.message)?
+        read_http_head_checked(stream, deadline, DEFAULT_MAX_BODY_BYTES).map_err(|e| e.message)?
     else {
         return Ok(None);
     };
-    req.body = read_http_body_checked(stream, pending).map_err(|e| e.message)?;
+    req.body =
+        read_http_body_checked(stream, pending, DEFAULT_MAX_BODY_BYTES).map_err(|e| e.message)?;
     Ok(Some(req))
 }
 
@@ -533,7 +540,7 @@ pub fn error_json(
 
 /// Write a CORS preflight `204 No Content` response (wildcard origin).
 pub fn write_cors_preflight<W: Write>(stream: &mut W) {
-    write_cors_preflight_with_cors(stream, &CorsHeaders::Wildcard);
+    write_cors_preflight_with_cors(stream, &CorsHeaders::wildcard());
 }
 
 pub(crate) fn write_cors_preflight_with_cors<W: Write>(stream: &mut W, cors: &CorsHeaders) {
@@ -551,7 +558,14 @@ pub(crate) fn write_cors_preflight_with_cors<W: Write>(stream: &mut W, cors: &Co
 
 /// Write a complete JSON HTTP response (wildcard CORS header).
 pub fn write_json_response<W: Write>(stream: &mut W, status: u16, reason: &str, payload: &Value) {
-    write_json_response_with_headers(stream, status, reason, payload, &CorsHeaders::Wildcard, &[]);
+    write_json_response_with_headers(
+        stream,
+        status,
+        reason,
+        payload,
+        &CorsHeaders::wildcard(),
+        &[],
+    );
 }
 
 pub(crate) fn write_json_response_with_cors<W: Write>(
@@ -600,7 +614,7 @@ fn default_error_type(status: u16) -> &'static str {
 
 /// Write an OpenAI-formatted JSON error response (wildcard CORS header).
 pub fn write_error<W: Write>(stream: &mut W, status: u16, reason: &str, msg: &str) {
-    write_error_with_cors(stream, status, reason, msg, &CorsHeaders::Wildcard);
+    write_error_with_cors(stream, status, reason, msg, &CorsHeaders::wildcard());
 }
 
 pub(crate) fn write_error_with_cors<W: Write>(
@@ -646,7 +660,7 @@ pub(crate) fn write_openai_error<W: Write>(
 
 /// Write SSE HTTP headers (`text/event-stream`, wildcard CORS header).
 pub fn write_sse_headers<W: Write>(stream: &mut W) -> io::Result<()> {
-    write_sse_headers_with_cors(stream, &CorsHeaders::Wildcard)
+    write_sse_headers_with_cors(stream, &CorsHeaders::wildcard())
 }
 
 pub(crate) fn write_sse_headers_with_cors<W: Write>(

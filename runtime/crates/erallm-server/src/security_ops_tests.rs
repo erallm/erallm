@@ -649,3 +649,95 @@ fn bind_tcp_listener_accepts_ipv4_and_bracketed_or_bare_ipv6() {
         }
     }
 }
+
+#[test]
+fn x_request_id_echoes_valid_generates_on_missing_or_unsafe_and_covers_sse_and_errors() {
+    let state = make_state("reqid-mock", "ok<|im_end|>");
+
+    // 1. Missing X-Request-Id -> generated `req_<24_lowercase_hex>` + CORS expose header.
+    let (st, hdr, _) = send_raw_once(&state, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(st, 200);
+    let gen_id = header_value(&hdr, "x-request-id").expect("generated x-request-id");
+    let hex = gen_id.strip_prefix("req_").expect("req_ prefix");
+    assert_eq!(hex.len(), 24, "unexpected generated id: {gen_id}");
+    assert!(hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    assert_eq!(
+        header_value(&hdr, "access-control-expose-headers"),
+        Some("X-Request-Id")
+    );
+
+    // 2. Valid client X-Request-Id echoed verbatim on JSON, SSE, preflight, and 404.
+    let (st, hdr, _) = send_raw_once(
+        &state,
+        "GET /v1/models HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: trace-abc_123.9\r\n\r\n",
+    );
+    assert_eq!(st, 200);
+    assert_eq!(header_value(&hdr, "x-request-id"), Some("trace-abc_123.9"));
+
+    let (st, hdr, _) = send_raw_once(
+        &state,
+        "OPTIONS /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: pre-1\r\n\r\n",
+    );
+    assert_eq!(st, 204);
+    assert_eq!(header_value(&hdr, "x-request-id"), Some("pre-1"));
+    assert!(header_value(&hdr, "access-control-allow-headers")
+        .unwrap_or("")
+        .contains("X-Request-Id"));
+
+    let sse_body = json!({"prompt": "hi", "max_tokens": 1, "stream": true}).to_string();
+    let sse_req = format!(
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: sse-42\r\nContent-Length: {}\r\n\r\n{sse_body}",
+        sse_body.len()
+    );
+    let (st, hdr, _) = send_raw_once(&state, &sse_req);
+    assert_eq!(st, 200);
+    assert_eq!(header_value(&hdr, "x-request-id"), Some("sse-42"));
+
+    // 3. Unsafe / overlong client X-Request-Id replaced with a fresh generated ID.
+    let overlong = "a".repeat(crate::security::MAX_REQUEST_ID_BYTES + 1);
+    for bad in ["bad id with spaces", overlong.as_str()] {
+        let req = format!("GET /nope HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: {bad}\r\n\r\n");
+        let (st, hdr, _) = send_raw_once(&state, &req);
+        assert_eq!(st, 404);
+        let id = header_value(&hdr, "x-request-id").expect("fallback x-request-id");
+        assert!(id.starts_with("req_"), "expected regenerated id, got {id}");
+    }
+}
+
+#[test]
+fn configurable_max_body_bytes_rejects_content_length_and_chunked_with_413() {
+    let state = make_state("bodycap-mock", "ok<|im_end|>").with_max_body_bytes(64);
+    assert_eq!(state.max_body_bytes(), 64);
+
+    // Content-Length > 64 -> 413 Payload Too Large with X-Request-Id.
+    let big = "x".repeat(65);
+    let req_cl = format!(
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{big}",
+        big.len()
+    );
+    let (st, hdr, body) = send_raw_once(&state, &req_cl);
+    assert_eq!(st, 413);
+    assert!(header_value(&hdr, "x-request-id")
+        .unwrap_or("")
+        .starts_with("req_"));
+    assert!(body.contains("64 byte limit"), "{body}");
+
+    // Chunked body > 64 -> 413 Payload Too Large.
+    let req_ch = format!(
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{big}\r\n0\r\n\r\n",
+        big.len()
+    );
+    let (st, _, body) = send_raw_once(&state, &req_ch);
+    assert_eq!(st, 413);
+    assert!(body.contains("64 byte limit"), "{body}");
+
+    // Content-Length <= 64 succeeds.
+    let small = json!({"prompt": "hi", "max_tokens": 1}).to_string();
+    assert!(small.len() <= 64);
+    let req_ok = format!(
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{small}",
+        small.len()
+    );
+    let (st, _, _) = send_raw_once(&state, &req_ok);
+    assert_eq!(st, 200);
+}

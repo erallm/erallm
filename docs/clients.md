@@ -15,6 +15,7 @@ erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 - **API key:** local `erallm serve` has auth disabled by default (clients accept any placeholder string such as `"not-needed"`). To require credentials (accepting both `Authorization: Bearer <key>` and `x-api-key: <key>`), configure `--api-key`, `--api-key-file`, or `ERALLM_API_KEY`.
 - **Context length:** CUDA defaults to `8192`; Metal defaults to `32768`. Pass `--max-model-len <N>` explicitly when coding agents need larger prompts (as VRAM or unified memory allows).
 - **Structured outputs and `strict: true`:** `response_format` with `json_object` and non-strict `json_schema` applies syntactic JSON object masking. `response_format.json_schema.strict: true` returns HTTP 400 until full schema-constrained decoding lands in `v0.2.0`; `tools[].function.strict: true` is accepted for SDK compatibility without grammar-level argument enforcement yet.
+- **Request tracing & body limit:** every HTTP and SSE response includes an `X-Request-Id` header (echoing a validated client-supplied header up to 128 visible ASCII bytes, or generating `req_<24_hex>`), exposed via `Access-Control-Expose-Headers`. The request body cap defaults to 64 MiB and can be adjusted with `--max-body-bytes <N>`.
 
 ## 2. OpenAI Python SDK
 

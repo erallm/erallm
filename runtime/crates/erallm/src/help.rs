@@ -94,6 +94,7 @@ SERVE OPTIONS:
   --api-key-file <path>     File of newline-separated API keys (comments `#` and blanks ignored)
   --cors-origin <origin>    Allowed CORS Origin header value (repeatable; default: *)
   --allowed-host <host>     Extra allowed Host header value for reverse proxies/Docker (repeatable; `*` disables check)
+  --max-body-bytes <n>      Maximum HTTP request body size in bytes (default: 67108864)
 ";
 
 const RUN: &str = "\
