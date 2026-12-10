@@ -7,6 +7,15 @@ All notable changes to EraLLM public interfaces, defaults, and format contracts 
 ## [Unreleased]
 
 
+
+## [0.1.3] - 2026-12-10
+
+### Added
+- `format,quant,eval,docs`: Add `erallm-quant presets`, `erallm-format verify|inspect`, `erallm-eval bootstrap`, `erallm-quant[cuda]` extra, `docs/clients.md`, and `v0.2.0` deprecation notices while clarifying `pip install erallm` tooling boundaries.
+
+### Fixed
+- `runtime,security`: Fix `--backend auto` silent mock fallback, align Metal/CUDA context limits with HTTP 400 `context_length_exceeded`, reject non-text multimodal parts, accept `tools[].function.strict` and 7-level `reasoning_effort`, randomize `tool_calls[].id`, and add `erallm` CLI/server alignment (`--api-key`, `--cors-origin`, loopback `Host` header DNS-rebinding allowlist with `--allowed-host` override, 64-connection HTTP 503 cap, 408 absolute request-read deadline, bounded headers, 30s graceful shutdown, `/v1/models/{id}`, `usage` details, `timings`, `run` sampling/stdin, HF cache/download auto-resolution, `bench --json`, `check <MODEL>`).
+
 ## [0.1.2] - 2026-12-10
 
 ### Added

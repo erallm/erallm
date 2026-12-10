@@ -1,6 +1,6 @@
 [project]
 name = "erallm-workspace"
-version = "0.1.2"
+version = "0.1.3"
 description = "EraLLM: Frontier Quantization & Multi-Platform Native Runtime (Python workspace root)"
 readme = "README.md"
 license = { text = "Apache-2.0" }
