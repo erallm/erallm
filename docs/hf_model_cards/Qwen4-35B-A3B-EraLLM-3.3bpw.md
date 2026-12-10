@@ -45,7 +45,7 @@ tags:
 
 ## Quickstart
 
-Install `erallm` `v0.1.3` from [crates.io](https://crates.io/crates/erallm) (or download prebuilt macOS Metal / Linux `-nocuda` binaries from [GitHub Releases](https://github.com/erallm/erallm/releases/tag/v0.1.3)):
+Install `erallm` `v0.1.4` from [crates.io](https://crates.io/crates/erallm) (or download prebuilt macOS Metal / Linux `-nocuda` binaries from [GitHub Releases](https://github.com/erallm/erallm/releases/tag/v0.1.4)):
 
 ```bash
 cargo install --locked erallm --features cuda   # Linux NVIDIA CUDA (default sm_89; set CUDA_ARCH=sm_XX)

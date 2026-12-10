@@ -1,6 +1,6 @@
 # Contributing to EraLLM
 
-EraLLM is a volunteer-maintained open-source project (`v0.1.3`, Apache-2.0). We welcome code, tests, documentation, issue reproduction and triage, and independent hardware measurement reports. All participation is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).
+EraLLM is a volunteer-maintained open-source project (`v0.1.4`, Apache-2.0). We welcome code, tests, documentation, issue reproduction and triage, and independent hardware measurement reports. All participation is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Quick conventions (read before creating a branch)
 
