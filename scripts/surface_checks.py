@@ -28,7 +28,7 @@ from commit_check import PUBLIC_CODENAME_RE
 LOCK_REL = "docs/contract/commands.lock"
 SHELL_LANGS = frozenset({"bash", "sh", "shell", "console"})
 REGISTERED_BINARIES = frozenset({"erallm"})
-KNOWN_BINARIES = frozenset({"erallm", "erallm-quant", "erallm-eval"})
+KNOWN_BINARIES = frozenset({"erallm", "erallm-format", "erallm-quant", "erallm-eval"})
 SHELL_SPLIT_TOKENS = frozenset({"&&", "||", ";", "|", "&", "\n"})
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 

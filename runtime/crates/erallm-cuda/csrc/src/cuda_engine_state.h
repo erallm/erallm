@@ -379,6 +379,11 @@ class DeviceBuf {
 
   void upload(VramTracker* tracker, const T* host_src, size_t count, bool is_weight = true,
               ErrPolicy policy = ErrPolicy::Clear) {
+    upload_bytes(tracker, host_src, count, is_weight, policy);
+  }
+
+  void upload_bytes(VramTracker* tracker, const void* host_src, size_t count, bool is_weight = true,
+                    ErrPolicy policy = ErrPolicy::Clear) {
     alloc(tracker, count, is_weight, policy);
     if (count > 0u) w6chk::device_upload(CudaRtApi{}, ptr_, host_src, count * sizeof(T), policy);
   }

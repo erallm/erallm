@@ -20,6 +20,7 @@ pub fn on() -> bool {
         .unwrap_or(true)
 }
 
+#[cfg(test)]
 mod chk;
 mod mma16;
 mod mma8;
@@ -33,7 +34,6 @@ mod tests_wave6c_r1;
 mod tests_wave6e3;
 pub mod wave6_hc;
 pub mod wave6_hc_cfg;
-pub use chk::chk;
 pub use mma16::{msl, msl_for};
 pub use mma8::{msl_mma8, msl_mma8_for};
 pub(crate) use wave6_hc_cfg::{w6c_mtp_gate, w6c_open_check, w6c_open_gate, w6c_preflight_stq};

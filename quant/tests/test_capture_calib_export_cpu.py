@@ -103,6 +103,16 @@ def test_calib_zero_leakage_and_public_kld_decontamination(tmp_path: Path) -> No
             infra, max_seqs=7, public_kld_npz=empty_kld, allowed_read_roots=(infra, tmp_path)
         )
 
+    # Full decontamination exhausting all windows under select_all=True (max_seqs=-1) fails closed
+    with np.load(infra / "calib4x_ml_ids.npz") as z:
+        all_kld_arrays = {k: z[k].copy() for k in z.files}
+    full_kld = tmp_path / "full_kld.npz"
+    np.savez(full_kld, **cast(Any, all_kld_arrays))
+    with pytest.raises(RuntimeError, match="Clean calibration pool exhausted"):
+        calib.select_calib_sequences_domain_ordered(
+            infra, max_seqs=-1, public_kld_npz=full_kld, allowed_read_roots=(infra, tmp_path)
+        )
+
 
 def test_capture_safetensors_ple_hash_and_bf16_roundtrip(tmp_path: Path) -> None:
     vals = np.array([-3.5, -0.125, 0.0, 1.25, 42.0], dtype=np.float32)
@@ -190,7 +200,29 @@ def test_export_packing_ple_header_tokenizer_and_sharded_writer(tmp_path: Path) 
     info = w.finalize()
     assert info["n_shards"] == 1
     assert not (out_dir / "model.safetensors.index.json").exists()
-    assert (out_dir / "model-00001-of-00001.safetensors").is_file()
+    shard0 = out_dir / "model-00001-of-00001.safetensors"
+    assert shard0.is_file()
+    v1_bytes = shard0.read_bytes()
+
+    # Overwriting existing shards uses hardlink backup (with copy2 fallback on OSError) and rolls back cleanly.
+    w_fail = export.ShardedSafetensorsWriter(
+        out_dir, max_shard_gb=1.0, allowed_write_roots=(tmp_path,)
+    )
+    w_fail.add_group({"a": export.tensor_entry(np.ones((4, 4), dtype=np.float32), "F32")})
+    with (
+        mock.patch.object(os, "replace", side_effect=OSError("disk full")),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        w_fail.finalize()
+    assert shard0.read_bytes() == v1_bytes
+
+    w_ok = export.ShardedSafetensorsWriter(
+        out_dir, max_shard_gb=1.0, allowed_write_roots=(tmp_path,)
+    )
+    w_ok.add_group({"a": export.tensor_entry(np.ones((4, 4), dtype=np.float32), "F32")})
+    with mock.patch.object(os, "link", side_effect=OSError("EXDEV")):
+        w_ok.finalize()
+    assert shard0.read_bytes() != v1_bytes
 
 
 def test_driver_site_lock_busy_vram_admission_and_scoped_env(tmp_path: Path) -> None:
@@ -313,6 +345,30 @@ def test_q4ples1_table_validates_header_before_metadata_read(tmp_path: Path) -> 
     trunc_p.write_bytes(hdr_and_meta[: seq.PLE_BIN_HEADER_BYTES])
     with pytest.raises(ValueError, match="file size mismatch"):
         seq.Q4Ples1Table(trunc_p, allowed_read_roots=(tmp_path,))
+
+    # Mismatched trellis-w15 pair on head 1..15 must fail closed instead of silently decoding with head 0 LUT.
+    _, alt_mult, alt_mask = seq.trellis_w15_pair_for_bpp(3.0)
+    het_pairs = pairs_16.copy()
+    het_pairs[1] = (alt_mult, alt_mask)
+    het_hdr = export.pack_ple_bin_header(
+        512,
+        n_rows,
+        4,
+        het_pairs,
+        np.zeros((16, 128), dtype=np.uint8),
+        np.ones((16,), dtype=np.float32),
+        np.full((16,), -6.0, dtype=np.float32),
+        np.full((16,), 0.05, dtype=np.float32),
+    )
+    het_p = tmp_path / "het_ple.bin"
+    het_p.write_bytes(het_hdr + bytes(n_rows * 64 + n_rows))
+    with pytest.raises(AssertionError, match="trellis-w15 pair mismatch"):
+        seq.Q4Ples1Table(
+            het_p,
+            head_sizes=[1] * 16,
+            head_offsets=list(range(16)),
+            allowed_read_roots=(tmp_path,),
+        )
 
 
 def test_init_seq_state_closes_q_reader_on_mid_init_failure(tmp_path: Path) -> None:

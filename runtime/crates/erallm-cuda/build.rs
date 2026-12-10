@@ -64,17 +64,27 @@ fn main() {
         );
     }
 
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let target_subdir = if target_arch == "aarch64" {
+        "targets/sbsa-linux/lib"
+    } else {
+        "targets/x86_64-linux/lib"
+    };
+
     if let Ok(cuda_home) = env::var("CUDA_HOME").or_else(|_| env::var("CUDA_PATH")) {
         println!("cargo:rustc-link-search=native={cuda_home}/lib64");
-        let target_lib = PathBuf::from(&cuda_home).join("targets/x86_64-linux/lib");
+        let target_lib = PathBuf::from(&cuda_home).join(target_subdir);
         if target_lib.is_dir() {
             println!("cargo:rustc-link-search=native={}", target_lib.display());
         }
     } else {
+        let opt_target = format!("/opt/cuda/{target_subdir}");
+        let local_target = format!("/usr/local/cuda/{target_subdir}");
         for dir in [
             "/usr/local/cuda/lib64",
+            local_target.as_str(),
             "/opt/cuda/lib64",
-            "/opt/cuda/targets/x86_64-linux/lib",
+            opt_target.as_str(),
         ] {
             if PathBuf::from(dir).is_dir() {
                 println!("cargo:rustc-link-search=native={dir}");
@@ -85,8 +95,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=erallm_cuda");
     println!("cargo:rustc-link-lib=dylib=cudart");
     println!("cargo:rustc-link-lib=dylib=cublas");
-    #[cfg(target_os = "linux")]
-    {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo:rustc-link-lib=dylib=stdc++");
         println!("cargo:rustc-link-lib=dylib=pthread");
         println!("cargo:rustc-link-lib=dylib=dl");

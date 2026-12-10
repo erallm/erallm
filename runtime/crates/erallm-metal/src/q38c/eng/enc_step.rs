@@ -1,16 +1,8 @@
 use super::*;
 
 impl<'a> Enc<'a> {
-    pub(super) fn step_x(
-        &self,
-        s: &Scr,
-        ly: &Layer,
-        st: St,
-        pos: usize,
-        bx: Option<(&Bat, &[usize])>,
-        bmx: Option<&BatM>,
-    ) {
-        // Guarantee decode, batched decode (`step_b` B=8), and batched MTP (`step_m` B*M=8) never select M2 `*_pf` kernels.
+    pub(super) fn step_x(&self, s: &Scr, ly: &Layer, st: St, pos: usize) {
+        // Guarantee decode never selects M2 `*_pf` kernels.
         let _no_pf = self.enter_prefill(false);
         let mcfg = crate::model_cfg::global_cfg();
         let (d, h, hc) = (mcfg.d, mcfg.h(), mcfg.hc);
@@ -40,17 +32,7 @@ impl<'a> Enc<'a> {
         {
             eprintln!("warning: position {} beyond {QSA_KEYS} keys: dense attention (the model's QSA top-{QSA_KEYS} indexer is not implemented)", pos + st.m - 1);
         }
-        assert!(
-            st.m >= 1
-                && st.m
-                    <= if bx.is_some() || bmx.is_some() {
-                        mscr()
-                    } else {
-                        MMAX
-                    }
-                && (st.m == 1 || self.k.fuse)
-        );
-        let coff = (4 * CTLW * st.c) as u64; // bmtp: control block c of every request's own ctl
+        assert!(st.m >= 1 && st.m <= MMAX && (st.m == 1 || self.k.fuse));
         let mt = st.m;
         let ctl = (&*s.ctl, (4 * CTLW * st.c) as u64);
         if !self.lock.get() {
@@ -69,83 +51,31 @@ impl<'a> Enc<'a> {
         }
         let a: &BufferRef = &ly.a;
         if let Some(p) = &ly.ple {
-            if let Some(bm) = bmx {
-                for (r, q) in bm.req.iter().enumerate() {
-                    if r > 0 {
-                        self.par_next();
-                    }
-                    self.ple_emb(
-                        (&q.stage, 0),
-                        (&s.emb, (4 * d * r * bm.m) as u64),
-                        (&q.ctl, coff),
-                        bm.m,
-                    );
-                }
-                self.ple_kv(s, a, p, ctl, mt);
-                for (r, q) in bm.req.iter().enumerate() {
-                    if r > 0 {
-                        self.par_next();
-                    }
-                    let o = r * bm.m;
-                    self.run2(
-                        "k_ple",
-                        &[
-                            (&s.h, (4 * h * o) as u64),
-                            (&s.proj, (4 * ple_kv_n * o) as u64),
-                            (a, p.nk),
-                            (a, p.nq),
-                            (a, p.nc),
-                            (a, p.cw),
-                            (&q.ring, 0),
-                            (&q.ctl, coff),
-                        ],
-                        hc,
-                        bm.m,
-                        1024,
-                    );
-                }
-            } else if let Some((bt, ps)) = bx {
-                for (t, &pt) in ps.iter().enumerate() {
-                    if t > 0 {
-                        self.par_next();
-                    }
-                    self.ple_emb(
-                        (&bt.stage, bt.stage_off(t)),
-                        (&s.emb, (4 * d * t) as u64),
-                        (&s.ctl, (4 * CTLW * pt) as u64),
-                        1,
-                    );
-                }
-                self.ple_kv(s, a, p, ctl, mt);
-                for (t, &pt) in ps.iter().enumerate() {
-                    if t > 0 {
-                        self.par_next();
-                    }
-                    self.run2(
-                        "k_ple",
-                        &[
-                            (&s.h, (4 * h * t) as u64),
-                            (&s.proj, (4 * ple_kv_n * t) as u64),
-                            (a, p.nk),
-                            (a, p.nq),
-                            (a, p.nc),
-                            (a, p.cw),
-                            (&bt.ring, bt.ring_off(t)),
-                            (&s.ctl, (4 * CTLW * pt) as u64),
-                        ],
-                        hc,
-                        1,
-                        1024,
-                    );
-                }
-            } else {
-                self.ple_emb((&s.stage, 0), (&s.emb, 0), ctl, mt);
-                self.ple_kv(s, a, p, ctl, mt);
-                self.run2(
-                    "k_ple",
+            self.ple_emb((&s.stage, 0), (&s.emb, 0), ctl, mt);
+            self.ple_kv(s, a, p, ctl, mt);
+            self.run2(
+                "k_ple",
+                &[
+                    (&s.h, 0),
+                    (&s.proj, 0),
+                    (a, p.nk),
+                    (a, p.nq),
+                    (a, p.nc),
+                    (a, p.cw),
+                    (&s.ring, 0),
+                    ctl,
+                ],
+                hc,
+                mt.min(3),
+                1024,
+            );
+            if mt > 3 {
+                self.run2_t(
+                    3,
+                    "k_ple_w2",
                     &[
-                        (&s.h, 0),
-                        (&s.proj, 0),
+                        (&s.h, (4 * h * 3) as u64),
+                        (&s.proj, (4 * ple_kv_n * 3) as u64),
                         (a, p.nk),
                         (a, p.nq),
                         (a, p.nc),
@@ -154,31 +84,12 @@ impl<'a> Enc<'a> {
                         ctl,
                     ],
                     hc,
-                    mt.min(3),
+                    mt - 3,
                     1024,
                 );
-                if mt > 3 {
-                    self.run2_t(
-                        3,
-                        "k_ple_w2",
-                        &[
-                            (&s.h, (4 * h * 3) as u64),
-                            (&s.proj, (4 * ple_kv_n * 3) as u64),
-                            (a, p.nk),
-                            (a, p.nq),
-                            (a, p.nc),
-                            (a, p.cw),
-                            (&s.ring, 0),
-                            ctl,
-                        ],
-                        hc,
-                        mt - 3,
-                        1024,
-                    );
-                }
             }
         }
-        let w6h_on = s.w6h.is_some() && mt <= MMAX && bx.is_none() && bmx.is_none();
+        let w6h_on = s.w6h.is_some() && mt <= MMAX;
         let w6h_masked = self.ian.get() != 0;
         if w6h_on {
             self.w6h_hc(s, a, &ly.ha, ctl, w6h_masked, mt);
@@ -186,8 +97,8 @@ impl<'a> Enc<'a> {
             self.hc(s, a, &ly.ha, true, mt);
         }
         let hc_write_done = match &ly.mix {
-            Mix::Gdn { .. } => self.step_x_gdn(s, ly, st, pos, bx, bmx),
-            Mix::Attn { .. } => self.step_x_attn(s, ly, st, pos, bx, bmx),
+            Mix::Gdn { .. } => self.step_x_gdn(s, ly, st, pos),
+            Mix::Attn { .. } => self.step_x_attn(s, ly, st, pos),
         };
         if !hc_write_done {
             if ly.stq_gdn.is_some() || ly.stq_attn.is_some() {
@@ -580,20 +491,7 @@ impl<'a> Enc<'a> {
         {
             self.run2("k_topk", &[(&s.rs, 0), (&s.eid, 0), (&s.ew, 0)], 1, mt, 512);
         }
-        if let Some((bt, _)) = bx {
-            if let Some(lg) = &bt.eidlog {
-                let n = (mt * topk) as u32;
-                self.run_u32(
-                    "k_cp32",
-                    &[(&s.eid, 0), (lg, (ly.idx * mt * 4 * topk) as u64)],
-                    (2, n),
-                    &[],
-                    1,
-                    256,
-                );
-            }
-        }
-        if self.step_x_moe_fast(s, ly, st, bx, bmx, w6h_sact_done) {
+        if self.step_x_moe_fast(s, ly, st, w6h_sact_done) {
             return;
         }
         self.step_x_moe_legacy(s, ly, st);

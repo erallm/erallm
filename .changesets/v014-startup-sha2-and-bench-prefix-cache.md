@@ -1,6 +1,6 @@
 ---
 bump: patch
-area: format,runtime,docs
+scopes: [format, runtime, docs]
 category: changed
 ---
 

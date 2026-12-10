@@ -382,3 +382,88 @@ fn hf_cli_delegation_verifies_manifest_and_returns_snapshot() {
 
     fixtures::cleanup(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn materialize_hf_snapshot_handles_nested_subdirs_and_rejects_symlink_dirs() {
+    use std::os::unix::fs::symlink;
+
+    let root = fixtures::scratch_dir("hf_resolve_nested_subdirs");
+    let hub = root.join("hub");
+    let repo_dir = hub.join("models--erallm-dev--nested-model");
+    let blobs = repo_dir.join("blobs");
+    let snap = repo_dir.join("snapshots").join("cafebabe1234");
+    fs::create_dir_all(&blobs).unwrap();
+    fs::create_dir_all(snap.join("shards").join("deep")).unwrap();
+
+    // Case 1: regular manifest.json + nested symlink shard (must detect nested symlink and
+    // materialize both top-level regular files and nested symlinks/regular files).
+    fs::write(
+        snap.join("manifest.json"),
+        b"{\"format\":\"erallm-checkpoint\"}",
+    )
+    .unwrap();
+    let blob_shard = blobs.join("shard_blob_sha");
+    fs::write(&blob_shard, b"nested-shard-bytes").unwrap();
+    symlink(
+        "../../../../blobs/shard_blob_sha",
+        snap.join("shards")
+            .join("deep")
+            .join("model-00001.safetensors"),
+    )
+    .unwrap();
+    fs::write(snap.join("shards").join("notes.txt"), b"regular-nested").unwrap();
+
+    let mat = materialize_hf_snapshot(&snap).unwrap();
+    assert_ne!(mat, snap);
+    let mat_shard = mat
+        .join("shards")
+        .join("deep")
+        .join("model-00001.safetensors");
+    assert!(fs::symlink_metadata(&mat_shard)
+        .unwrap()
+        .file_type()
+        .is_file());
+    assert_eq!(fs::read(&mat_shard).unwrap(), b"nested-shard-bytes");
+    assert_eq!(
+        fs::read(mat.join("shards").join("notes.txt")).unwrap(),
+        b"regular-nested"
+    );
+
+    // Case 2: symlinked directory pointing inside blobs/ must be rejected (not a regular file).
+    let blob_dir = blobs.join("subdir_inside_blobs");
+    fs::create_dir_all(&blob_dir).unwrap();
+    symlink(
+        "../../../blobs/subdir_inside_blobs",
+        snap.join("shards").join("bad_dir"),
+    )
+    .unwrap();
+    let err = materialize_hf_snapshot(&snap).unwrap_err();
+    assert!(
+        err.to_string().contains("does not point to a regular file"),
+        "{err}"
+    );
+    fs::remove_file(snap.join("shards").join("bad_dir")).unwrap();
+
+    // Case 3: nested symlink escaping blobs/ must be rejected fail-closed.
+    let outside = root.join("outside.bin");
+    fs::write(&outside, b"secret").unwrap();
+    symlink(&outside, snap.join("shards").join("escape.bin")).unwrap();
+    let err = materialize_hf_snapshot(&snap).unwrap_err();
+    assert!(
+        err.to_string().contains("outside repository blobs/"),
+        "{err}"
+    );
+    fs::remove_file(snap.join("shards").join("escape.bin")).unwrap();
+
+    // Case 4: nesting deeper than MAX_SNAPSHOT_DEPTH must fail closed.
+    let mut too_deep = snap.join("shards");
+    for i in 0..17 {
+        too_deep = too_deep.join(format!("d{i}"));
+    }
+    fs::create_dir_all(&too_deep).unwrap();
+    let err = materialize_hf_snapshot(&snap).unwrap_err();
+    assert!(err.to_string().contains("maximum nesting depth"), "{err}");
+
+    fixtures::cleanup(&root);
+}

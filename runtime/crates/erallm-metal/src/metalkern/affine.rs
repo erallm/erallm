@@ -85,12 +85,16 @@ pub fn body_name(a: Aff, k: usize, m: usize, o: &AOpts) -> String {
     )
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn msl_body(a: Aff, k: usize, m: usize, o: &AOpts) -> String {
     let r = o.rows;
     let qb = a.row_qbytes(k);
-    assert!(qb % 16 == 0, "row bytes {qb} not a multiple of 16");
+    assert!(qb.is_multiple_of(16), "row bytes {qb} not a multiple of 16");
     let wpc = a.wpc();
-    assert!(o.gs % wpc == 0 && k % o.gs == 0, "group size");
+    assert!(
+        o.gs.is_multiple_of(wpc) && k.is_multiple_of(o.gs),
+        "group size"
+    );
     let cpg = o.gs / wpc;
     let ng = k / o.gs;
     let nch = qb / 16;
@@ -139,8 +143,7 @@ pub fn msl_body(a: Aff, k: usize, m: usize, o: &AOpts) -> String {
             sx = format!("({sx} + X{t}_{v}{sfx})");
         }
         l(format!(
-            "    {{ float4 st_ = {sx}; {}XT{t}{sfx} = (st_.x + st_.y) + (st_.z + st_.w); }}",
-            if decl { "" } else { "" }
+            "    {{ float4 st_ = {sx}; XT{t}{sfx} = (st_.x + st_.y) + (st_.z + st_.w); }}"
         ));
     };
     for u in 0..xu {
@@ -270,54 +273,6 @@ pub fn bodies_source(fmts: &[Aff], ks: &[usize], ms: &[usize], o: &AOpts) -> Str
         }
     }
     s
-}
-
-/// host-side packing helper (tests / synthetic benchmarks): MLX tensors (q packed little-endian as MLX stores it,
-/// s and b as bf16 bits, [rows][K/gs]) -> this layout. Same transform as q38c's layout.rs.
-pub fn pack(
-    a: Aff,
-    rows: usize,
-    k: usize,
-    gs: usize,
-    q_mlx: &[u8],
-    s: &[u16],
-    b: &[u16],
-) -> (Vec<u8>, Vec<u32>) {
-    assert_eq!(q_mlx.len(), rows * a.row_qbytes(k));
-    let mut qs = q_mlx.to_vec();
-    if a == Aff::A4 {
-        for w in qs.chunks_exact_mut(4) {
-            let u = u32::from_le_bytes(w.try_into().unwrap());
-            let (mut lo, mut hi) = (0u32, 0u32);
-            for j in 0..4 {
-                lo |= ((u >> (4 * j)) & 0xf) << (8 * j);
-                hi |= ((u >> (4 * (j + 4))) & 0xf) << (8 * j);
-            }
-            w.copy_from_slice(&(lo | (hi << 4)).to_le_bytes());
-        }
-    }
-    let ng = rows * k / gs;
-    assert!(s.len() == ng && b.len() == ng);
-    (
-        qs,
-        (0..ng).map(|g| s[g] as u32 | (b[g] as u32) << 16).collect(),
-    )
-}
-
-/// MLX element value q[row][e] from the MLX packing (for references)
-pub fn q_mlx(a: Aff, k: usize, q: &[u8], row: usize, e: usize) -> u32 {
-    let rb = a.row_qbytes(k);
-    match a {
-        Aff::A8 => q[row * rb + e] as u32,
-        Aff::A4 => {
-            let byte = q[row * rb + e / 2];
-            if e % 2 == 0 {
-                (byte & 15) as u32
-            } else {
-                (byte >> 4) as u32
-            }
-        }
-    }
 }
 
 #[cfg(test)]

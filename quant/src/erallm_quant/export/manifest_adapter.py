@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -576,7 +577,8 @@ def collect_aux_containers(
         head_dim=hdr.head_dim,
         sha256=file_sha256(ple_real),
     )
-    validate_q4ples1_file(ple_real, spec)
+    # Validate header/CRC/metadata without re-hashing the multi-GB file just hashed above.
+    validate_q4ples1_file(ple_real, replace(spec, sha256=None))
     return {"ple": spec}
 
 

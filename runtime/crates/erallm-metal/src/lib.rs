@@ -22,45 +22,9 @@ pub use backend::{
 // Metal kernel math and MSL emitters stay untouched.
 
 #[cfg(target_os = "macos")]
-#[allow(
-    dead_code,
-    unexpected_cfgs,
-    unused_assignments,
-    unused_imports,
-    unused_mut,
-    unused_parens,
-    unused_qualifications,
-    unused_variables,
-    nonstandard_style,
-    rust_2018_idioms,
-    clippy::all,
-    clippy::large_enum_variant,
-    clippy::manual_while_let_some,
-    clippy::needless_collect,
-    clippy::redundant_clone,
-    clippy::too_many_lines
-)]
 mod metalkern;
 
 #[cfg(target_os = "macos")]
-#[allow(
-    dead_code,
-    unexpected_cfgs,
-    unused_assignments,
-    unused_imports,
-    unused_mut,
-    unused_parens,
-    unused_qualifications,
-    unused_variables,
-    nonstandard_style,
-    rust_2018_idioms,
-    clippy::all,
-    clippy::large_enum_variant,
-    clippy::manual_while_let_some,
-    clippy::needless_collect,
-    clippy::redundant_clone,
-    clippy::too_many_lines
-)]
 mod lmh38;
 
 #[cfg(target_os = "macos")]

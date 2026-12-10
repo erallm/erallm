@@ -440,73 +440,7 @@ impl<'a> Enc<'a> {
     /// one step of layer `ly`: st.m tokens at positions ctl[st.c].pos + t (`pos` = that position, host-known in the
     /// M = 1 drivers; used only for the context-limit check and the megakernel)
     pub fn step(&self, s: &Scr, ly: &Layer, st: St, pos: usize) {
-        self.step_x(s, ly, st, pos, None, None)
-    }
-    /// q38c bmtp: one batched MTP verify step of layer `ly`: request r's M tokens = rows r M .. r M + M - 1, its control block
-    /// c of its own ctl (pos = the common upper bound of the requests' positions)
-    pub fn step_m(&self, s: &Scr, ly: &Layer, bm: &BatM, c: usize, pos: usize) {
-        self.step_x(s, ly, St { m: bm.b * bm.m, c }, pos, None, Some(bm))
-    }
-    /// embeddings of the B x M tokens toks_r[ctl_r[c].pos + j] -> h rows r M + j
-    pub fn embed_m(&self, s: &Scr, hd: &Head, bm: &BatM, c: usize) {
-        let cfg = crate::model_cfg::global_cfg();
-        let h = cfg.h();
-        for (r, q) in bm.req.iter().enumerate() {
-            if r > 0 {
-                self.par_next();
-            }
-            self.run2(
-                "k_embed",
-                &[
-                    (&hd.a, hd.emb_w),
-                    (&hd.a, hd.emb_s),
-                    (&hd.a, hd.emb_b),
-                    (&q.toks, 0),
-                    (&s.h, (4 * h * r * bm.m) as u64),
-                    (&q.ctl, (4 * CTLW * c) as u64),
-                ],
-                cfg.d / 256,
-                bm.m,
-                256,
-            );
-        }
-    }
-    /// q38c bgen: one batched step of layer `ly`: token t = request t's M = 1 token at position ps[t] (st.c unused;
-    /// `pos` = max ps). Stateless kernels run once for the B tokens; embed / PLE / GDN step / attention per token with
-    /// request t's state (bit-identical per token to its single-stream M = 1 step)
-    pub fn step_b(&self, s: &Scr, ly: &Layer, bt: &Bat, ps: &[usize]) {
-        self.step_x(
-            s,
-            ly,
-            St { m: ps.len(), c: 0 },
-            *ps.iter().max().unwrap(),
-            Some((bt, ps)),
-            None,
-        )
-    }
-    /// embeddings of the B requests' current tokens -> h + t * H
-    pub fn embed_b(&self, s: &Scr, hd: &Head, bt: &Bat, ps: &[usize]) {
-        let cfg = crate::model_cfg::global_cfg();
-        let h = cfg.h();
-        for (t, &p) in ps.iter().enumerate() {
-            if t > 0 {
-                self.par_next();
-            }
-            self.run2(
-                "k_embed",
-                &[
-                    (&hd.a, hd.emb_w),
-                    (&hd.a, hd.emb_s),
-                    (&hd.a, hd.emb_b),
-                    (&bt.toks, bt.tok_off(t)),
-                    (&s.h, (4 * h * t) as u64),
-                    (&s.ctl, (4 * CTLW * p) as u64),
-                ],
-                cfg.d / 256,
-                1,
-                256,
-            );
-        }
+        self.step_x(s, ly, st, pos)
     }
     /// Wave 6I-1 / 6J-1 HC2 prefill tail (`mt >= 64`, runs immediately after `k_hc_w6_wr_norm`):
     /// fused zero-switch A8 SMAT `k_hc_down_smat_w6i` (NB=2, MB=4, FP32 -> SiLU -> `m_h16`) ->
@@ -584,22 +518,5 @@ impl<'a> Enc<'a> {
                 MTLSize::new(128, 1, 1),
             );
         }
-    }
-    /// Q38_BMK: the B requests' attention-layer state buffers read / written through bm.tab (kv: + K / V caches)
-    pub(super) fn bm_res<'b>(&self, bm: &'b BatM, ly: &Layer, kv: bool) -> Vec<&'b ResourceRef> {
-        bm.req
-            .iter()
-            .flat_map(|q| {
-                let RSm::Attn { kc, vc, ik, ixr } = &q.lay[ly.idx] else {
-                    panic!("bmtp: layer {} state kind", ly.idx)
-                };
-                let mut v: Vec<&ResourceRef> = vec![&q.ctl, ixr, ik];
-                if kv {
-                    v.push(kc);
-                    v.push(vc);
-                }
-                v
-            })
-            .collect()
     }
 }

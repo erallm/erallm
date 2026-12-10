@@ -87,6 +87,24 @@ impl StqTensorDescriptor {
         }
         let in_tiles = k / 16;
         let out_tiles = n / 16;
+        let trellis_bytes = u64::try_from(in_tiles)
+            .ok()
+            .and_then(|a| a.checked_mul(u64::try_from(out_tiles).ok()?))
+            .and_then(|a| a.checked_mul(u64::try_from(rate_n).ok()?))
+            .and_then(|a| a.checked_mul(2))
+            .ok_or_else(|| {
+                FormatError::Contract(format!(
+                    "STQ tensor byte length overflow for k={k}, n={n}, rate_n={rate_n}"
+                ))
+            })?;
+        let suh_bytes = u64::try_from(k)
+            .ok()
+            .and_then(|v| v.checked_mul(2))
+            .ok_or_else(|| FormatError::Contract(format!("STQ suh_bytes overflow for k={k}")))?;
+        let svh_bytes = u64::try_from(n)
+            .ok()
+            .and_then(|v| v.checked_mul(2))
+            .ok_or_else(|| FormatError::Contract(format!("STQ svh_bytes overflow for n={n}")))?;
         Ok(Self {
             name: name.into(),
             k,
@@ -94,16 +112,17 @@ impl StqTensorDescriptor {
             rate_n,
             in_tiles,
             out_tiles,
-            trellis_bytes: (in_tiles * out_tiles * rate_n * 2) as u64,
-            suh_bytes: (k * 2) as u64,
-            svh_bytes: (n * 2) as u64,
+            trellis_bytes,
+            suh_bytes,
+            svh_bytes,
         })
     }
 
     /// Nominal bits-per-weight including `suh` and `svh` metadata.
     pub fn effective_bpw(&self) -> f64 {
-        let total_bits = ((self.trellis_bytes + self.suh_bytes + self.svh_bytes) * 8) as f64;
-        total_bits / ((self.k * self.n) as f64)
+        let total_bits =
+            ((self.trellis_bytes as f64) + (self.suh_bytes as f64) + (self.svh_bytes as f64)) * 8.0;
+        total_bits / ((self.k as f64) * (self.n as f64))
     }
 }
 

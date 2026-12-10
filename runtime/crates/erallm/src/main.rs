@@ -156,8 +156,6 @@ fn run_serve(cmd: &ServeCmd) -> Result<()> {
     if let Some(warning) = non_loopback_no_key_warning(&cmd.host, &api_keys) {
         eprintln!("{warning}");
     }
-    let shutdown =
-        signal::install_shutdown_flag().context("install SIGINT/SIGTERM shutdown handler")?;
 
     let spec = cmd.load.to_load_spec()?;
     let defaults = GenerationDefaults::read(&spec.checkpoint_dir)?;
@@ -182,6 +180,10 @@ fn run_serve(cmd: &ServeCmd) -> Result<()> {
     let bound_addr = listener
         .local_addr()
         .map_or_else(|_| format!("{}:{}", cmd.host, cmd.port), |a| a.to_string());
+    // Install SIGINT/SIGTERM shutdown handler after backend open and bind (before printing the
+    // listening banner) so backend initialization cannot override graceful HTTP/SSE draining.
+    let shutdown =
+        signal::install_shutdown_flag().context("install SIGINT/SIGTERM shutdown handler")?;
     eprintln!(
         "erallm serve listening on http://{bound_addr} | backend={} | model={}",
         state.backend.backend_id(),

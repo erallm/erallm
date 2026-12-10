@@ -1,6 +1,6 @@
 # Connecting Clients to `erallm serve`
 
-`erallm serve` exposes an OpenAI-compatible HTTP/SSE API on `http://127.0.0.1:8080/v1` with `/v1/chat/completions`, `/v1/completions`, `/v1/models`, and `/health`. It serves text-only requests with streaming (`stream: true`, `stream_options.include_usage`), tool definitions, and `reasoning_content` when thinking is enabled.
+`erallm serve` exposes an OpenAI-compatible HTTP/SSE API on `http://127.0.0.1:8080/v1` with `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/v1/models/{id}`, `/health`, and `/v1/health`. It serves text-only requests with streaming (`stream: true`, `stream_options.include_usage`), tool definitions, and `reasoning_content` when thinking is enabled.
 
 ## 1. Start the local server
 
@@ -114,5 +114,5 @@ models:
 | Client | Current status | Notes |
 |---|---|---|
 | **Cursor** | Requires HTTPS tunnel + auth | Cursor routes custom OpenAI base URLs through Cursor's cloud backend rather than directly from `127.0.0.1`. To connect Cursor, place `erallm serve` behind a public HTTPS tunnel (such as Cloudflare Tunnel, Tailscale Funnel, or ngrok) with `--api-key` enabled and either pass `--allowed-host <tunnel-hostname>` or configure the proxy to rewrite `Host` to `127.0.0.1`. Never expose an unauthenticated `erallm serve` port to the public internet. |
-| **Codex CLI** (`/v1/responses`) | On roadmap | `erallm serve` currently implements `/v1/chat/completions`, `/v1/completions`, `/v1/models`, and `/health`. Native OpenAI Responses API (`/v1/responses`) support is planned. |
+| **Codex CLI** (`/v1/responses`) | On roadmap | `erallm serve` currently implements `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/v1/models/{id}`, `/health`, and `/v1/health`. Native OpenAI Responses API (`/v1/responses`) support is planned. |
 | **Claude Code** (`/v1/messages`) | On roadmap | Native Anthropic Messages API (`/v1/messages` and `/v1/messages/count_tokens`) compatibility is planned. |

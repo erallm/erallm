@@ -1,7 +1,8 @@
 //! Deterministic cross-platform token sampler (`SplitMix64` + FP64 softmax + nucleus `top_p`,
 //! deterministic repetition/presence/frequency penalties, and FP64 `log_softmax` logprobs).
 
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
 
 use crate::error::{Result, RuntimeError};
 use crate::types::{SamplingParams, TokenLogprob, MAX_TOP_LOGPROBS};
@@ -117,29 +118,26 @@ pub(crate) fn compute_target_distribution(
         return Ok(TargetDistribution::PointMass(0));
     }
 
-    let mut probs = vec![0.0f64; logits.len()];
-    let mut sum_p = 0.0f64;
-    for (slot, &x) in probs.iter_mut().zip(logits.iter()) {
-        if x.is_finite() {
-            let p = (f64::from(x) * inv_t - max_scaled).exp();
-            *slot = p;
-            sum_p += p;
-        }
-    }
-    if !sum_p.is_finite() || sum_p <= 0.0 {
-        return Ok(TargetDistribution::PointMass(0));
-    }
-    let inv_sum = 1.0 / sum_p;
-    for p in &mut probs {
-        *p *= inv_sum;
-    }
-
     if top_p < 1.0 {
-        let mut active: Vec<(f64, u32)> = probs
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, &p)| (p > 0.0).then_some((p, idx as u32)))
-            .collect();
+        let mut active: Vec<(f64, u32)> = Vec::new();
+        let mut sum_p = 0.0f64;
+        for (idx, &x) in logits.iter().enumerate() {
+            if x.is_finite() {
+                let p = (f64::from(x) * inv_t - max_scaled).exp();
+                sum_p += p;
+                if p > 0.0 {
+                    active.push((p, idx as u32));
+                }
+            }
+        }
+        if !sum_p.is_finite() || sum_p <= 0.0 {
+            return Ok(TargetDistribution::PointMass(0));
+        }
+        let inv_sum = 1.0 / sum_p;
+        for (p, _) in &mut active {
+            *p *= inv_sum;
+        }
+        active.retain(|&(p, _)| p > 0.0);
         if active.is_empty() {
             return Ok(TargetDistribution::PointMass(0));
         }
@@ -160,6 +158,23 @@ pub(crate) fn compute_target_distribution(
             entries: active,
             kept_sum,
         });
+    }
+
+    let mut probs = vec![0.0f64; logits.len()];
+    let mut sum_p = 0.0f64;
+    for (slot, &x) in probs.iter_mut().zip(logits.iter()) {
+        if x.is_finite() {
+            let p = (f64::from(x) * inv_t - max_scaled).exp();
+            *slot = p;
+            sum_p += p;
+        }
+    }
+    if !sum_p.is_finite() || sum_p <= 0.0 {
+        return Ok(TargetDistribution::PointMass(0));
+    }
+    let inv_sum = 1.0 / sum_p;
+    for p in &mut probs {
+        *p *= inv_sum;
     }
 
     Ok(TargetDistribution::Full(probs))
@@ -298,6 +313,68 @@ pub fn apply_penalties_in_place(
     }
 }
 
+#[derive(Copy, Clone)]
+struct MinF32(f32);
+
+impl PartialEq for MinF32 {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0) == Ordering::Equal
+    }
+}
+
+impl Eq for MinF32 {}
+
+impl Ord for MinF32 {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.0.total_cmp(&self.0)
+    }
+}
+
+impl PartialOrd for MinF32 {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Find the `k`-th largest finite logit under `f32::total_cmp` when strictly more than `k`
+/// finite entries exist, using a bounded size-`k` min-heap (`k >= 1`).
+fn kth_largest_finite_heap(logits: &[f32], k: usize) -> Option<f32> {
+    let mut heap: BinaryHeap<MinF32> = BinaryHeap::with_capacity(k);
+    let mut finite_count = 0usize;
+    for &x in logits {
+        if !x.is_finite() {
+            continue;
+        }
+        finite_count += 1;
+        if heap.len() < k {
+            heap.push(MinF32(x));
+        } else if heap.peek().is_some_and(|top| x.total_cmp(&top.0).is_gt()) {
+            if let Some(mut top) = heap.peek_mut() {
+                *top = MinF32(x);
+            }
+        }
+    }
+    (finite_count > k).then(|| heap.peek().expect("k >= 1 and finite_count > k").0)
+}
+
+fn kth_largest_finite(logits: &[f32], k: usize) -> Option<f32> {
+    if k <= 256 && k.saturating_mul(16) < logits.len() {
+        return kth_largest_finite_heap(logits, k);
+    }
+    let mut finite = Vec::with_capacity(logits.len());
+    finite.extend(logits.iter().copied().filter(|x| x.is_finite()));
+    if finite.len() > k {
+        let idx = k - 1;
+        finite.select_nth_unstable_by(idx, |a, b| b.total_cmp(a));
+        Some(finite[idx])
+    } else {
+        None
+    }
+}
+
 /// Apply the `top_k` and `min_p` filters of `sampling` to `logits` in place by setting excluded
 /// entries to `-inf` (no-op at greedy temperature or when both filters are disabled).
 ///
@@ -326,17 +403,113 @@ pub fn apply_logit_filters_in_place(logits: &mut [f32], sampling: &SamplingParam
         }
     }
     if sampling.top_k > 0 {
-        let mut finite: Vec<f32> = logits.iter().copied().filter(|x| x.is_finite()).collect();
-        if finite.len() > sampling.top_k {
-            let k = sampling.top_k - 1;
-            finite.select_nth_unstable_by(k, |a, b| b.total_cmp(a));
-            let kth = finite[k];
+        if let Some(kth) = kth_largest_finite(logits, sampling.top_k) {
             for x in logits.iter_mut() {
                 if x.is_finite() && *x < kth {
                     *x = f32::NEG_INFINITY;
                 }
             }
         }
+    }
+}
+
+#[inline]
+fn finite_logprob(raw: f32, max_logit: f64, log_sum_exp: f64) -> f32 {
+    ((f64::from(raw) - max_logit) - log_sum_exp).clamp(f64::from(-f32::MAX), 0.0) as f32
+}
+
+/// Precomputed FP64 `log_softmax` summary (`T = 1.0`) over a pre-filter logits row so `driver.rs`
+/// can report exact pre-filter [`TokenLogprob`] after in-place `top_k`/`min_p` filtering without
+/// cloning the full vocabulary logits buffer.
+pub(crate) struct PrecomputedLogprobStats {
+    vocab_len: usize,
+    max_logit: f64,
+    log_sum_exp: f64,
+    top_logprobs: Vec<(u32, f32)>,
+}
+
+impl PrecomputedLogprobStats {
+    pub(crate) fn compute(logits: &[f32], top_k: usize) -> Result<Self> {
+        if logits.is_empty() {
+            return Err(RuntimeError::Runtime(
+                "compute_token_logprob received empty logits slice".into(),
+            ));
+        }
+        let mut max_logit = f64::NEG_INFINITY;
+        for &x in logits {
+            if x.is_finite() {
+                let xf = f64::from(x);
+                if xf > max_logit {
+                    max_logit = xf;
+                }
+            }
+        }
+        if !max_logit.is_finite() {
+            return Err(RuntimeError::Runtime(
+                "compute_token_logprob received all-nonfinite logits row".into(),
+            ));
+        }
+
+        let k = top_k.min(MAX_TOP_LOGPROBS);
+        let mut top: Vec<(f32, u32)> = Vec::with_capacity(k);
+        let mut sum_exp = 0.0f64;
+
+        for (idx, &x) in logits.iter().enumerate() {
+            if !x.is_finite() {
+                continue;
+            }
+            sum_exp += (f64::from(x) - max_logit).exp();
+            if k == 0 {
+                continue;
+            }
+            if top.len() < k || x > top[top.len() - 1].0 {
+                let id = idx as u32;
+                let pos = top.partition_point(|&(val, tid)| val > x || (val == x && tid < id));
+                if top.len() == k {
+                    top.pop();
+                }
+                top.insert(pos, (x, id));
+            }
+        }
+
+        if !sum_exp.is_finite() || sum_exp <= 0.0 {
+            return Err(RuntimeError::Runtime(
+                "compute_token_logprob produced non-positive normalization sum".into(),
+            ));
+        }
+
+        let log_sum_exp = sum_exp.ln();
+        let top_logprobs = top
+            .into_iter()
+            .map(|(val, id)| (id, finite_logprob(val, max_logit, log_sum_exp)))
+            .collect();
+
+        Ok(Self {
+            vocab_len: logits.len(),
+            max_logit,
+            log_sum_exp,
+            top_logprobs,
+        })
+    }
+
+    pub(crate) fn finish(self, chosen_token: u32, chosen_raw: f32) -> Result<TokenLogprob> {
+        let chosen_idx = chosen_token as usize;
+        if chosen_idx >= self.vocab_len {
+            return Err(RuntimeError::Runtime(format!(
+                "chosen_token {chosen_token} >= logits len {}",
+                self.vocab_len
+            )));
+        }
+        if !chosen_raw.is_finite() {
+            return Err(RuntimeError::Runtime(format!(
+                "chosen_token {chosen_token} has non-finite logit {chosen_raw}"
+            )));
+        }
+        Ok(TokenLogprob {
+            token_id: chosen_token,
+            logprob: finite_logprob(chosen_raw, self.max_logit, self.log_sum_exp),
+            top_logprobs: self.top_logprobs,
+        })
     }
 }
 
@@ -361,71 +534,7 @@ pub fn compute_token_logprob(
             logits.len()
         )));
     }
-
-    let mut max_logit = f64::NEG_INFINITY;
-    for &x in logits {
-        if x.is_finite() {
-            let xf = f64::from(x);
-            if xf > max_logit {
-                max_logit = xf;
-            }
-        }
-    }
-    if !max_logit.is_finite() {
-        return Err(RuntimeError::Runtime(
-            "compute_token_logprob received all-nonfinite logits row".into(),
-        ));
-    }
-
-    let k = top_k.min(MAX_TOP_LOGPROBS);
-    let mut top: Vec<(f32, u32)> = Vec::with_capacity(k);
-    let mut sum_exp = 0.0f64;
-
-    for (idx, &x) in logits.iter().enumerate() {
-        if !x.is_finite() {
-            continue;
-        }
-        sum_exp += (f64::from(x) - max_logit).exp();
-        if k == 0 {
-            continue;
-        }
-        if top.len() < k || x > top[top.len() - 1].0 {
-            let id = idx as u32;
-            let pos = top.partition_point(|&(val, tid)| val > x || (val == x && tid < id));
-            if top.len() == k {
-                top.pop();
-            }
-            top.insert(pos, (x, id));
-        }
-    }
-
-    if !sum_exp.is_finite() || sum_exp <= 0.0 {
-        return Err(RuntimeError::Runtime(
-            "compute_token_logprob produced non-positive normalization sum".into(),
-        ));
-    }
-
-    let chosen_raw = logits[chosen_idx];
-    if !chosen_raw.is_finite() {
-        return Err(RuntimeError::Runtime(format!(
-            "chosen_token {chosen_token} has non-finite logit {chosen_raw}"
-        )));
-    }
-    let log_sum_exp = sum_exp.ln();
-    let to_finite_lp = |raw: f32| -> f32 {
-        ((f64::from(raw) - max_logit) - log_sum_exp).clamp(f64::from(-f32::MAX), 0.0) as f32
-    };
-    let logprob = to_finite_lp(chosen_raw);
-    let top_logprobs = top
-        .into_iter()
-        .map(|(val, id)| (id, to_finite_lp(val)))
-        .collect();
-
-    Ok(TokenLogprob {
-        token_id: chosen_token,
-        logprob,
-        top_logprobs,
-    })
+    PrecomputedLogprobStats::compute(logits, top_k)?.finish(chosen_token, logits[chosen_idx])
 }
 
 #[cfg(test)]
@@ -473,6 +582,137 @@ mod logit_filter_tests {
             let mut l = orig.clone();
             apply_logit_filters_in_place(&mut l, &p);
             assert_eq!(l, orig);
+        }
+    }
+
+    fn reference_top_k_filter(logits: &mut [f32], top_k: usize) {
+        let mut finite: Vec<f32> = logits.iter().copied().filter(|x| x.is_finite()).collect();
+        if finite.len() > top_k {
+            finite.select_nth_unstable_by(top_k - 1, |a, b| b.total_cmp(a));
+            let kth = finite[top_k - 1];
+            for x in logits.iter_mut() {
+                if x.is_finite() && *x < kth {
+                    *x = f32::NEG_INFINITY;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn top_k_heap_matches_select_nth_bit_for_bit_including_signed_zero_ties_nan() {
+        let edge_cases: Vec<Vec<f32>> = vec![
+            vec![0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY],
+            vec![-0.0, 0.0, 0.0, -0.0, -0.5, 1.0, 1.0],
+            vec![f32::NAN, f32::NEG_INFINITY, 3.5],
+            (0..2048)
+                .map(|i| {
+                    if i % 97 == 0 {
+                        f32::NAN
+                    } else if i % 83 == 0 {
+                        f32::NEG_INFINITY
+                    } else {
+                        ((i * 37) % 113) as f32 * 0.25 - 10.0
+                    }
+                })
+                .collect(),
+        ];
+        for logits in &edge_cases {
+            for k in [1usize, 2, 5, 20, 64, 300] {
+                let mut ref_out = logits.clone();
+                reference_top_k_filter(&mut ref_out, k);
+                let mut fast_out = logits.clone();
+                apply_logit_filters_in_place(&mut fast_out, &params(1.0, k, 0.0));
+                assert_eq!(fast_out.len(), ref_out.len());
+                for (a, b) in fast_out.iter().zip(ref_out.iter()) {
+                    assert_eq!(
+                        a.to_bits(),
+                        b.to_bits(),
+                        "mismatch for len={} k={k}",
+                        logits.len()
+                    );
+                }
+                // Directly compare heap selector against select_nth on small edge cases too.
+                let mut finite: Vec<f32> =
+                    logits.iter().copied().filter(|x| x.is_finite()).collect();
+                let ref_kth = (finite.len() > k).then(|| {
+                    finite.select_nth_unstable_by(k - 1, |a, b| b.total_cmp(a));
+                    finite[k - 1]
+                });
+                let heap_kth = kth_largest_finite_heap(logits, k);
+                assert_eq!(
+                    heap_kth.map(f32::to_bits),
+                    ref_kth.map(f32::to_bits),
+                    "heap kth mismatch for len={} k={k}",
+                    logits.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nucleus_target_distribution_matches_full_probs_reference_bit_for_bit() {
+        let mut logits = vec![f32::NEG_INFINITY; 4096];
+        for (idx, val) in [
+            (7usize, 10.0f32),
+            (13, 10.0),
+            (42, 9.25),
+            (99, 8.0),
+            (512, -1000.0), // underflows exp() to 0.0
+            (1024, 9.25),
+            (2048, f32::NAN),
+            (3000, -700.0),
+        ] {
+            logits[idx] = val;
+        }
+        let temp = 0.8f32;
+        let top_p = 0.95f32;
+
+        // Reference implementation matching the original full-vocab `probs` buffer.
+        let inv_t = 1.0f64 / f64::from(temp);
+        let max_scaled = logits
+            .iter()
+            .filter(|x| x.is_finite())
+            .map(|&x| f64::from(x) * inv_t)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let mut probs = vec![0.0f64; logits.len()];
+        let mut sum_p = 0.0f64;
+        for (slot, &x) in probs.iter_mut().zip(logits.iter()) {
+            if x.is_finite() {
+                let p = (f64::from(x) * inv_t - max_scaled).exp();
+                *slot = p;
+                sum_p += p;
+            }
+        }
+        let inv_sum = 1.0 / sum_p;
+        for p in &mut probs {
+            *p *= inv_sum;
+        }
+        let mut ref_active: Vec<(f64, u32)> = probs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &p)| (p > 0.0).then_some((p, i as u32)))
+            .collect();
+        ref_active.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut ref_kept_sum = 0.0f64;
+        let mut keep_cnt = 0usize;
+        for (k, &(p, _)) in ref_active.iter().enumerate() {
+            if k > 0 && ref_kept_sum >= f64::from(top_p) {
+                break;
+            }
+            ref_kept_sum += p;
+            keep_cnt = k + 1;
+        }
+        ref_active.truncate(keep_cnt);
+
+        let got = compute_target_distribution(&logits, temp, top_p).unwrap();
+        let TargetDistribution::Nucleus { entries, kept_sum } = got else {
+            panic!("expected Nucleus distribution");
+        };
+        assert_eq!(kept_sum.to_bits(), ref_kept_sum.to_bits());
+        assert_eq!(entries.len(), ref_active.len());
+        for ((gp, gi), (rp, ri)) in entries.iter().zip(ref_active.iter()) {
+            assert_eq!(gi, ri);
+            assert_eq!(gp.to_bits(), rp.to_bits());
         }
     }
 }

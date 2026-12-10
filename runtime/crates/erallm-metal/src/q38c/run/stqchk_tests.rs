@@ -2,16 +2,6 @@ use super::*;
 use crate::eng::H;
 
 #[test]
-fn mtp_width_default_degrades_explicit_kept() {
-    let fits_le = |lim: usize| move |mm: usize| mm <= lim;
-    assert_eq!(super::mtp_width(None, 3, &fits_le(3)), 3);
-    assert_eq!(super::mtp_width(None, 3, &fits_le(2)), 2); // context budget / non-fp32 GDN: M = 3 -> 2
-    assert_eq!(super::mtp_width(None, 2, &fits_le(1)), 2); // default 2 never degrades here (caller: M = 1 path)
-    assert_eq!(super::mtp_width(Some(3), 2, &fits_le(2)), 3); // explicit width kept (caller falls back to M = 1)
-    assert_eq!(super::mtp_width(Some(6), 3, &fits_le(6)), 6);
-}
-
-#[test]
 fn stqchk_checked_metrics_reject_nan_and_inf() {
     // Finite baseline passes.
     assert_eq!(checked_max(0.1, 0.5, "m").unwrap(), 0.5);

@@ -157,15 +157,6 @@ pub(crate) fn serve_args_have_mtp(a: &[String]) -> bool {
     }
     false
 }
-/// MTP verify width when Q38_MTP_M is unset: 3 for `serve --mtp` (K6 GEMV m3 keeps the M = 3 verify step near the
-/// M = 1 cost), 2 elsewhere (unchanged benchmark defaults)
-pub fn mtp_m_default() -> usize {
-    if serve_mtp() {
-        3
-    } else {
-        2
-    }
-}
 /// this process decodes with MTP: the mtp* / bmtp subcommands, serve --speculative, batchgen with Q38_MTP=1, kprof with Q38_KPROF_M >= 2
 pub fn mtp_proc() -> bool {
     let cmd = std::env::args().nth(1).unwrap_or_default();

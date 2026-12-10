@@ -608,3 +608,85 @@ fn logprobs_computed_post_mask_and_pre_top_k_min_p_filters() {
     assert!(lp_m.top_logprobs.iter().all(|&(id, _)| id != 1));
     assert_eq!(lp_m.top_logprobs, expected_masked.top_logprobs);
 }
+
+#[test]
+fn precomputed_logprobs_parity_across_top_k_min_p_top_p_greedy_and_all_nonfinite() {
+    let logits = vec![
+        2.5f32,
+        1.75,
+        1.75,
+        0.25,
+        -1.0,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        0.0,
+    ];
+    let cases = [
+        ("top_k_and_top_p", 1.0f32, 0.9f32, 3usize, 0.0f32),
+        ("min_p_and_top_p", 0.8, 0.95, 0, 0.2),
+        ("top_k_min_p_top_p", 1.2, 0.85, 4, 0.1),
+        ("greedy_with_filters", 0.0, 0.9, 2, 0.5),
+    ];
+    for (tag, temperature, top_p, top_k, min_p) in cases {
+        let mock = MockStepDevice::new(tag, tiny_cfg(logits.len()), vec![], vec![])
+            .with_scripted_logits(vec![logits.clone()]);
+        let drv = GenerationDriver::new(Box::new(mock));
+        let mut events = Vec::new();
+        drv.generate_stream(
+            &GenerateRequest::new(
+                vec![0],
+                SamplingParams {
+                    temperature,
+                    top_p,
+                    top_k,
+                    min_p,
+                    rng_seed: 123,
+                    max_tokens: 1,
+                    logprobs: true,
+                    top_logprobs: 5,
+                    ..Default::default()
+                },
+            ),
+            &mut |ev| {
+                events.push(ev);
+                true
+            },
+        )
+        .unwrap();
+        let lp = events[0].logprob.as_ref().expect("logprob emitted");
+        let expected = compute_token_logprob(&logits, lp.token_id, 5).unwrap();
+        assert_eq!(lp.token_id, expected.token_id, "{tag}");
+        assert_eq!(lp.logprob.to_bits(), expected.logprob.to_bits(), "{tag}");
+        assert_eq!(lp.top_logprobs, expected.top_logprobs, "{tag}");
+    }
+
+    // All-nonfinite logits row with logprobs + active logit filter must preserve exact error.
+    let mock_nf =
+        MockStepDevice::new("all-nf", tiny_cfg(4), vec![], vec![]).with_scripted_logits(vec![
+            vec![f32::NEG_INFINITY, f32::NAN, f32::NEG_INFINITY, f32::NAN],
+        ]);
+    let drv_nf = GenerationDriver::new(Box::new(mock_nf));
+    let err = drv_nf
+        .generate_stream(
+            &GenerateRequest::new(
+                vec![0],
+                SamplingParams {
+                    temperature: 1.0,
+                    top_p: 0.95,
+                    top_k: 2,
+                    min_p: 0.1,
+                    rng_seed: 7,
+                    max_tokens: 1,
+                    logprobs: true,
+                    top_logprobs: 2,
+                    ..Default::default()
+                },
+            ),
+            &mut |_| true,
+        )
+        .expect_err("all-nonfinite logits row must fail closed");
+    assert!(
+        err.to_string().contains("all-nonfinite logits row"),
+        "{err}"
+    );
+}

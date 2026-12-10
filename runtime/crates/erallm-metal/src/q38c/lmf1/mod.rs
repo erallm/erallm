@@ -133,8 +133,13 @@ impl Lm {
     }
 }
 
-/// Read a regular FRT1 cache file without following symlinks or blocking on FIFOs.
-pub(super) fn read_cache_nofollow(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+/// Open a regular FRT1 cache file without following symlinks or blocking on FIFOs, verifying
+/// regular-file type and exact `meta.len() == expected_total` before reading its header.
+pub(super) fn open_cache_nofollow_header(
+    path: &std::path::Path,
+    expected_total: u64,
+    hdr_buf: &mut [u8],
+) -> std::io::Result<std::fs::File> {
     use std::io::{Error, ErrorKind, Read};
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -149,14 +154,68 @@ pub(super) fn read_cache_nofollow(path: &std::path::Path) -> std::io::Result<Vec
             "FRT1 cache path is not a regular file",
         ));
     }
-    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    f.read_to_end(&mut buf)?;
-    Ok(buf)
+    if meta.len() != expected_total {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!(
+                "FRT1 cache size mismatch: got {} bytes, expected {expected_total}",
+                meta.len()
+            ),
+        ));
+    }
+    f.read_exact(hdr_buf)?;
+    Ok(f)
+}
+
+/// Verify an FRT1 cache file has reached exact EOF (rejects files appended to mid-read).
+pub(super) fn ensure_cache_eof(f: &mut std::fs::File) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Read};
+
+    let mut extra = [0u8; 1];
+    if f.read(&mut extra)? != 0 {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "FRT1 cache file contains unexpected trailing bytes",
+        ));
+    }
+    Ok(())
+}
+
+/// Allocate shared Metal `p4`/`s` buffers and stream directly from `f` (zero host staging copy).
+pub(super) fn read_cache_p4_s(
+    f: &mut std::fs::File,
+    dev: &metal::Device,
+    np: usize,
+    ns: usize,
+    opt: metal::MTLResourceOptions,
+) -> std::io::Result<(metal::Buffer, metal::Buffer)> {
+    use std::io::Read;
+
+    assert!(np > 0 && ns > 0, "FRT1 cache buffer sizes must be non-zero");
+    let p4 = dev.new_buffer(np as u64, opt);
+    let s = dev.new_buffer(ns as u64, opt);
+    let p4_ptr = p4.contents() as *mut u8;
+    let s_ptr = s.contents() as *mut u8;
+    assert!(
+        !p4_ptr.is_null()
+            && !s_ptr.is_null()
+            && p4.length() as usize >= np
+            && s.length() as usize >= ns,
+        "FRT1 Metal shared buffer allocation failed or undersized"
+    );
+    // SAFETY: `p4` and `s` are freshly allocated exclusive `StorageModeShared` buffers whose
+    // non-null pointers and byte lengths (`>= np`, `>= ns`) were verified above.
+    unsafe {
+        f.read_exact(std::slice::from_raw_parts_mut(p4_ptr, np))?;
+        f.read_exact(std::slice::from_raw_parts_mut(s_ptr, ns))?;
+    }
+    Ok((p4, s))
 }
 
 /// Atomically publish an FRT1 cache file via a sibling `O_EXCL | O_NOFOLLOW` file + `sync_all` + `rename`.
+/// Accepts a slice of chunks to avoid concatenating multi-tens-of-MB payloads in host RAM.
 /// Refuses to overwrite an existing symlink or non-regular target and removes the sibling file on failure.
-pub(super) fn write_cache_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_cache_atomic(path: &std::path::Path, chunks: &[&[u8]]) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind, Write};
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -206,7 +265,9 @@ pub(super) fn write_cache_atomic(path: &std::path::Path, data: &[u8]) -> std::io
         )
     })?;
     let publish = (|| -> std::io::Result<()> {
-        file.write_all(data)?;
+        for chunk in chunks {
+            file.write_all(chunk)?;
+        }
         file.sync_all()?;
         drop(file);
         std::fs::rename(&stage_path, path)?;
@@ -255,15 +316,36 @@ mod tests {
 
     #[test]
     fn frt1_cache_atomic_write_and_nofollow_read_roundtrip() {
+        use std::io::Read;
+
         let dir = ScratchDir::new("roundtrip");
         let path = dir.0.join("stq_lmh_frt1.bin");
-        write_cache_atomic(&path, b"first-payload").unwrap();
-        assert_eq!(read_cache_nofollow(&path).unwrap(), b"first-payload");
-        write_cache_atomic(&path, b"updated-payload-bytes").unwrap();
-        assert_eq!(
-            read_cache_nofollow(&path).unwrap(),
-            b"updated-payload-bytes"
-        );
+        write_cache_atomic(&path, &[b"HDR!", b"first-", b"payload"]).unwrap();
+        let mut hdr = [0u8; 4];
+        let mut f = open_cache_nofollow_header(&path, 17, &mut hdr).unwrap();
+        assert_eq!(&hdr, b"HDR!");
+        let mut body = vec![0u8; 13];
+        f.read_exact(&mut body).unwrap();
+        assert_eq!(&body, b"first-payload");
+        ensure_cache_eof(&mut f).unwrap();
+
+        // Size mismatch rejected before reading payload.
+        let mut hdr2 = [0u8; 4];
+        assert!(open_cache_nofollow_header(&path, 16, &mut hdr2).is_err());
+        assert!(open_cache_nofollow_header(&path, 18, &mut hdr2).is_err());
+
+        // Atomic overwrite with multiple chunks leaves no leftover `.part` files.
+        write_cache_atomic(&path, &[b"updated-", b"payload-", b"bytes"]).unwrap();
+        let mut hdr3 = [0u8; 8];
+        let mut f2 = open_cache_nofollow_header(&path, 21, &mut hdr3).unwrap();
+        assert_eq!(&hdr3, b"updated-");
+        // Trailing bytes rejected when caller stops before EOF.
+        assert!(ensure_cache_eof(&mut f2).is_err());
+        let mut rest = vec![0u8; 12];
+        f2.read_exact(&mut rest).unwrap();
+        assert_eq!(&rest, b"ayload-bytes");
+        ensure_cache_eof(&mut f2).unwrap();
+
         let entries: Vec<_> = std::fs::read_dir(&dir.0)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -279,8 +361,9 @@ mod tests {
         std::fs::write(&target, b"untouched-secret").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        assert!(read_cache_nofollow(&link).is_err());
-        assert!(write_cache_atomic(&link, b"overwrite-attempt").is_err());
+        let mut hdr = [0u8; 4];
+        assert!(open_cache_nofollow_header(&link, 16, &mut hdr).is_err());
+        assert!(write_cache_atomic(&link, &[b"overwrite-attempt"]).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"untouched-secret");
         assert!(std::fs::symlink_metadata(&link)
             .unwrap()

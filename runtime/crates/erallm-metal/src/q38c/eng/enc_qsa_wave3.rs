@@ -128,7 +128,7 @@ impl<'a> Enc<'a> {
         wave3::decode_sparse_eligible(
             cx.s.w3cfg.decode_split,
             cx.ixw.is_some(),
-            cx.bx.is_none() && cx.bmx.is_none(),
+            true,
             cx.st.m,
             MMAX,
         )
@@ -141,7 +141,7 @@ impl<'a> Enc<'a> {
         wave3::decode_dense_eligible(
             cx.s.w3cfg.decode_split,
             cx.ixw.is_some(),
-            cx.bx.is_none() && cx.bmx.is_none(),
+            true,
             cx.pos,
             cx.st.m,
             MMAX,
@@ -172,7 +172,7 @@ impl<'a> Enc<'a> {
             64
         };
         let tb = [0u32, mt as u32, tt0, mask];
-        let ctl: (&BufferRef, u64) = (cx.tctl(0), co);
+        let ctl: (&BufferRef, u64) = (&*s.ctl, co);
         let ab = [
             (&*s.proj, 0u64),
             (cx.a, cx.qn),
@@ -295,7 +295,7 @@ impl<'a> Enc<'a> {
         let sp =
             wave3::qsa_decode_grid_splits(cap, crate::qsa::topk(), (0..mt).map(|t| cx.tok(t).0));
         let tb = wave3::w6h_qsa_bt(mt, tt0, self.ian.get() != 0);
-        let ctl: (&BufferRef, u64) = (cx.tctl(0), co);
+        let ctl: (&BufferRef, u64) = (&*s.ctl, co);
         let ab = [
             (&*s.proj, 0u64),
             (cx.a, cx.qn),

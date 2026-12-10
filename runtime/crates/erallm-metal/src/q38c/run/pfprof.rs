@@ -75,34 +75,6 @@ fn needed_tail(tail: Option<PfTail>) -> Option<PfTail> {
 }
 
 impl Model {
-    /// Host-only prefill profiler (`q38c pfprof`): measures exact production `generate_stream` TTFT/TPOT,
-    /// uninstrumented per-chunk `gather_m` vs GPU wall clock (classified as `dense` / `mixed` / `sparse` by
-    /// `qsa::qsa_on()` and completed-block boundary `(p + 1) / 4 > topk`), and exact per-dispatch Metal GPU
-    /// timestamp breakdown across all prefill chunks.
-    pub fn pfprof(&self, prompt: &[u32], mt: Option<&crate::mtp::Mtp>, decode_toks: usize) {
-        let p = prompt.len();
-        assert!(
-            p >= 2 && p + decode_toks * 4 + 4 <= eng::tmax(),
-            "pfprof: p={p} decode={decode_toks} exceeds tmax={}",
-            eng::tmax()
-        );
-        let end = if mt.is_some() { p - 1 } else { p };
-        let chunk_m = crate::prefill::prefill_m();
-        let (chunks, sched, _gdn_sync) = self.s.plan_prefill(0, end, chunk_m);
-        self.pfprof_e2e(prompt, mt, decode_toks, chunk_m);
-        // Legacy `prefill_prompt_range` shape: tail CB (MTP-dependent copy rule) not modeled here.
-        let p2_wall_ms = self.pfprof_wall(prompt, mt, &chunks, &sched, None).0;
-        if std::env::var("Q38_PFPROF_NO_GPU_TS")
-            .map(|v| v == "1")
-            .unwrap_or(false)
-        {
-            return;
-        }
-
-        let (raw_chunks, tick_to_ms) = self.pfprof_capture(prompt, mt, &chunks, &sched, None);
-        pfprof_report(&raw_chunks, chunks.len(), tick_to_ms, p2_wall_ms);
-    }
-
     /// Production-shaped prefill profile (Wave 6M): plans `[0, p)` exactly like
     /// `backend::spec_exec::prefill_batched_range` (main layers over all `p` rows, MTP layer over
     /// `p - 1` rows, then the same tail command buffer: GDN conv sync + final hidden-row copy), runs `walls`
@@ -140,48 +112,6 @@ impl Model {
         );
         let (raw_chunks, tick_to_ms) = self.pfprof_capture(prompt, mt, &chunks, &sched, tail);
         pfprof_report(&raw_chunks, chunks.len(), tick_to_ms, best);
-    }
-
-    /// `pfprof` pass 1: production `generate_stream` end-to-end TTFT + decode TPOT.
-    fn pfprof_e2e(
-        &self,
-        prompt: &[u32],
-        mt: Option<&crate::mtp::Mtp>,
-        decode_toks: usize,
-        chunk_m: usize,
-    ) {
-        let p = prompt.len();
-        // Pass 1: Production `generate_stream` end-to-end TTFT + decode TPOT (exact `q38c serve` path).
-        let t_req = Instant::now();
-        let mut t_first: Option<f64> = None;
-        let mut t_last: f64 = 0.0;
-        let mut n_emit = 0usize;
-        let (gen, _) = self
-            .generate_stream(mt, prompt, decode_toks.max(1), 0.0, &[], |_tok| {
-                let now = t_req.elapsed().as_secs_f64() * 1e3;
-                if t_first.is_none() {
-                    t_first = Some(now);
-                }
-                t_last = now;
-                n_emit += 1;
-                true
-            })
-            .expect("pfprof generate_stream");
-        let ttft_ms = t_first.unwrap_or(0.0);
-        let tpot_ms = if n_emit > 1 {
-            (t_last - ttft_ms) / (n_emit - 1) as f64
-        } else {
-            0.0
-        };
-        let dec_tps = if tpot_ms > 0.0 { 1e3 / tpot_ms } else { 0.0 };
-        println!(
-            "pfprof_e2e: p={p} mtp={} prefill_m={chunk_m} qsa={} decode_toks={} | TTFT={ttft_ms:.2} ms ({:.1} tok/s) | TPOT={tpot_ms:.2} ms ({dec_tps:.2} tok/s) | gen_len={}",
-            mt.is_some(),
-            crate::qsa::qsa_on(),
-            n_emit,
-            p as f64 / (ttft_ms / 1e3).max(1e-9),
-            gen.len()
-        );
     }
 
     /// `pfprof` pass 2: uninstrumented per-chunk host gather vs GPU CB wall time (plus the production tail CB when

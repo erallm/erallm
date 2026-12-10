@@ -13,7 +13,7 @@
 
 - Dense and routed expert matrices have logical weight shape `[out, in]` (`[n, k]`) and use 16x16 tiles (`in_tiles = k / 16`, `out_tiles = n / 16`) with dimensions `k` and `n` strictly positive multiples of `128`.
 - Ragged MoE layers group experts into at most `32` contiguous rate groups (`MAX_RAGGED_GROUPS = 32`).
-- Packed safetensors tensor shapes and payload sizes for a dense `[out, in]` (`[n, k]`) matrix at rate `rate_n`:
-  - `trellis` (`U16`): shape `[in_tiles, out_tiles, rate_n]` (`in_tiles * out_tiles * rate_n * 2` bytes; batched MoE groups prepend `[count]`)
-  - `suh` (`F16`): shape `[k]` (`k * 2` bytes)
-  - `svh` (`F16`): shape `[n]` (`n * 2` bytes)
+- Packed safetensors tensor shapes and payload sizes for a dense `[out, in]` (`[n, k]`) matrix at rate `rate_n` (batched MoE groups prepend `[count]` to all three tensors):
+  - `trellis` (`U16`): shape `[in_tiles, out_tiles, rate_n]` (`in_tiles * out_tiles * rate_n * 2` bytes; batched MoE: `[count, in_tiles, out_tiles, rate_n]`)
+  - `suh` (`F16`): shape `[k]` (`k * 2` bytes; batched MoE: `[count, k]`)
+  - `svh` (`F16`): shape `[n]` (`n * 2` bytes; batched MoE: `[count, n]`)

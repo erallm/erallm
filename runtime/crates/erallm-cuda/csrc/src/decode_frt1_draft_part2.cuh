@@ -358,8 +358,7 @@ void ErallmCudaEngine::init_frt1_draft_state(const erallm::BundleTensorIndex& id
     erallm::Frt1DraftState tmp;
     const uint32_t ntg_scan = (vocab_size + 255u) / 256u;
     const uint32_t ntg_hist = (vocab_size + 1023u) / 1024u;
-    tmp.p4.upload(&vram, reinterpret_cast<const uint4*>(p4_host.data()), p4_host.size() / 4u, true,
-                  pol);
+    tmp.p4.upload_bytes(&vram, p4_host.data(), p4_host.size() / 4u, true, pol);
     tmp.s_f16.upload(&vram, sc_host.data(), sc_host.size(), true, pol);
     tmp.sgn.upload(&vram, sgn_host.data(), sgn_host.size(), true, pol);
     tmp.xh.alloc(&vram, d, false, pol);

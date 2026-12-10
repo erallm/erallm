@@ -46,6 +46,8 @@ def paired_bootstrap_ratio(
     """Return `(delta_pct, ci_lo_pct, ci_hi_pct)` via paired block bootstrap."""
     if candidate.shape != reference.shape or candidate.ndim != 1 or candidate.size == 0:
         raise ValueError("candidate and reference must be non-empty 1D arrays of equal shape")
+    if isinstance(n_boot, bool) or not isinstance(n_boot, int) or n_boot < 1:
+        raise ValueError(f"n_boot must be an int >= 1, got {n_boot!r}")
     rng = np.random.default_rng(seed)
     idx = rng.integers(0, candidate.size, size=(n_boot, candidate.size))
     ratios = candidate[idx].mean(axis=1) / reference[idx].mean(axis=1)

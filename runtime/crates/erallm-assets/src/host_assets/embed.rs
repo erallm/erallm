@@ -153,7 +153,12 @@ impl EmbedHostTable {
         vocab_size: usize,
         hidden_size: usize,
     ) -> Result<Self> {
-        if vocab_size == 0 || hidden_size == 0 || weights.len() != vocab_size * hidden_size {
+        let expect = vocab_size.checked_mul(hidden_size).ok_or_else(|| {
+            FormatError::Contract(format!(
+                "EmbedHostTable BF16 shape overflow: {vocab_size}x{hidden_size}"
+            ))
+        })?;
+        if vocab_size == 0 || hidden_size == 0 || weights.len() != expect {
             return Err(FormatError::Contract(format!(
                 "EmbedHostTable BF16 shape mismatch: len={} vs {vocab_size}x{hidden_size}",
                 weights.len()
@@ -189,9 +194,19 @@ impl EmbedHostTable {
         }
         let k_words = hidden_size / vpu;
         let n_groups = hidden_size / group_size;
-        if weight_u32.len() != vocab_size * k_words
-            || scales_bf16.len() != vocab_size * n_groups
-            || biases_bf16.len() != vocab_size * n_groups
+        let expect_w = vocab_size.checked_mul(k_words).ok_or_else(|| {
+            FormatError::Contract(format!(
+                "EmbedHostTable affine weight shape overflow: {vocab_size}x{k_words}"
+            ))
+        })?;
+        let expect_g = vocab_size.checked_mul(n_groups).ok_or_else(|| {
+            FormatError::Contract(format!(
+                "EmbedHostTable affine group shape overflow: {vocab_size}x{n_groups}"
+            ))
+        })?;
+        if weight_u32.len() != expect_w
+            || scales_bf16.len() != expect_g
+            || biases_bf16.len() != expect_g
         {
             return Err(FormatError::Contract(
                 "EmbedHostTable affine buffer length mismatch".into(),
@@ -307,7 +322,12 @@ impl EmbedHostTable {
 
     /// Lookup `[token_ids.len()]` -> `[token_ids.len(), hidden_size]` BF16-rounded FP32.
     pub fn lookup_f32(&self, token_ids: &[u32], out_f32: &mut [f32]) -> Result<()> {
-        let need = token_ids.len() * self.hidden_size;
+        let need = token_ids
+            .len()
+            .checked_mul(self.hidden_size)
+            .ok_or_else(|| {
+                FormatError::Contract("EmbedHostTable::lookup_f32 output length overflow".into())
+            })?;
         if out_f32.len() < need {
             return Err(FormatError::Contract(format!(
                 "EmbedHostTable::lookup_f32 out_f32 len {} < {need}",
@@ -334,7 +354,9 @@ impl EmbedHostTable {
                 "lookup_one_hc_f32 requires hc_count > 0".into(),
             ));
         }
-        let need = hc_count * self.hidden_size;
+        let need = hc_count.checked_mul(self.hidden_size).ok_or_else(|| {
+            FormatError::Contract("lookup_one_hc_f32 output length overflow".into())
+        })?;
         if out_hc_f32.len() < need {
             return Err(FormatError::Contract(format!(
                 "lookup_one_hc_f32 out_hc_f32 len {} < {need}",

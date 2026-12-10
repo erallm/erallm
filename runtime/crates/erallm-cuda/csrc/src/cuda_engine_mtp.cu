@@ -49,12 +49,9 @@ static void upload_moe_4d_group(erallm::VramTracker& vram, LayerWeightsGpu& lw,
   const int32_t rn = static_cast<int32_t>(tv_tr.shape[3]);
   DeviceBuf<uint32_t> tr_dev;
   DeviceBuf<uint16_t> su_dev, sv_dev;
-  tr_dev.upload(&vram, reinterpret_cast<const uint32_t*>(tv_tr.data),
-                tv_tr.nbytes / sizeof(uint32_t), true);
-  su_dev.upload(&vram, reinterpret_cast<const uint16_t*>(tv_su.data),
-                tv_su.nbytes / sizeof(uint16_t), true);
-  sv_dev.upload(&vram, reinterpret_cast<const uint16_t*>(tv_sv.data),
-                tv_sv.nbytes / sizeof(uint16_t), true);
+  tr_dev.upload_bytes(&vram, tv_tr.data, tv_tr.nbytes / sizeof(uint32_t), true);
+  su_dev.upload_bytes(&vram, tv_su.data, tv_su.nbytes / sizeof(uint16_t), true);
+  sv_dev.upload_bytes(&vram, tv_sv.data, tv_sv.nbytes / sizeof(uint16_t), true);
 
   const size_t tr_per_e = tr_dev.count() / eg_cur;
   const size_t su_per_e = su_dev.count() / eg_cur;

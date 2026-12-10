@@ -16,7 +16,6 @@ import numpy as np
 from erallm_format import (
     CODEC_AFFINE,
     open_checkpoint,
-    validate_q4ples1_file,
     validate_safe_relative_file,
 )
 from erallm_quant import capture, hessian
@@ -39,11 +38,8 @@ from .ple_table import Q4Ples1Table
 
 
 def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
     with open(path, "rb") as fh:
-        for blk in iter(lambda: fh.read(1 << 22), b""):
-            h.update(blk)
-    return h.hexdigest()
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def _file_stat_sig(path: Path) -> str:
@@ -161,11 +157,9 @@ def init_seq_state(
             )
         ple_safe = validate_safe_relative_file(base_p, ple_aux.file, "aux_containers['ple'].file")
         ple_bin_p = check_read_path(ple_safe, base_roots, f"base_ckpt/{ple_aux.file}")
-        validate_q4ples1_file(ple_bin_p, ple_aux)
     elif ple_aux is not None:
         ple_safe = validate_safe_relative_file(base_p, ple_aux.file, "aux_containers['ple'].file")
         ple_bin_p = check_read_path(ple_safe, base_roots, f"base_ckpt/{ple_aux.file}")
-        validate_q4ples1_file(ple_bin_p, ple_aux)
     q_quant: dict[str, Any] = {"group_size": 64, "bits": 8, "mode": "affine"}
     shard_set: set[str] = set()
     for tname, tspec in manifest.tensors.items():
@@ -297,9 +291,14 @@ def init_seq_state(
             finally:
                 ple_tbl_q.close()
 
+        ple_sha = (
+            ple_aux.sha256
+            if (ple_aux is not None and ple_aux.sha256 is not None)
+            else (_sha256_file(ple_bin_p) if ple_bin_p is not None else None)
+        )
         sb_parts = [
             f"manifest={_sha256_file(manifest_p)[:16]}",
-            f"ple={_sha256_file(ple_bin_p)[:16]}" if ple_bin_p is not None else "ple=none",
+            f"ple={ple_sha[:16]}" if ple_sha is not None else "ple=none",
         ]
         if ov_dir is not None:
             sb_parts.append(f"sb_root={_sha256_file(ov_dir / 'root.safetensors')[:16]}")

@@ -114,11 +114,11 @@ impl<'a> Loader<'a> {
                 .unwrap_or_else(|e| panic!("stq_moe pread {fname}@{off}: {e}"));
         };
         let (tr_gu, tr_gu_b) = a.alloc(plan.trellis_gu_bytes as usize);
-        let tr_gu_ptr = tr_gu_b.as_mut_ptr();
+        let (tr_gu_ptr, tr_gu_len) = (tr_gu_b.as_mut_ptr(), tr_gu_b.len());
         let (su_gu, su_gu_b) = a.alloc(plan.suh_gu_bytes as usize);
-        let su_gu_ptr = su_gu_b.as_mut_ptr();
+        let (su_gu_ptr, su_gu_len) = (su_gu_b.as_mut_ptr(), su_gu_b.len());
         let (sv_gu, sv_gu_b) = a.alloc(plan.svh_gu_bytes as usize);
-        let sv_gu_ptr = sv_gu_b.as_mut_ptr();
+        let (sv_gu_ptr, sv_gu_len) = (sv_gu_b.as_mut_ptr(), sv_gu_b.len());
         // k_stq_egu_rag reads suh / svh as half4 (8 B) from suh_gu + suh_off (+ D for up) and svh_gu + svh_off
         // (+ 128-col block, + I for up): the pool's 256 B-aligned arena base plus offsets % 4 == 0 keep loads aligned.
         for (e, em) in plan.em_g.iter().enumerate() {
@@ -138,11 +138,11 @@ impl<'a> Loader<'a> {
             );
         }
         let (tr_dn, tr_dn_b) = a.alloc(plan.trellis_dn_bytes as usize);
-        let tr_dn_ptr = tr_dn_b.as_mut_ptr();
+        let (tr_dn_ptr, tr_dn_len) = (tr_dn_b.as_mut_ptr(), tr_dn_b.len());
         let (su_dn, su_dn_b) = a.alloc(plan.suh_dn_bytes as usize);
-        let su_dn_ptr = su_dn_b.as_mut_ptr();
+        let (su_dn_ptr, su_dn_len) = (su_dn_b.as_mut_ptr(), su_dn_b.len());
         let (sv_dn, sv_dn_b) = a.alloc(plan.svh_dn_bytes as usize);
-        let sv_dn_ptr = sv_dn_b.as_mut_ptr();
+        let (sv_dn_ptr, sv_dn_len) = (sv_dn_b.as_mut_ptr(), sv_dn_b.len());
         let (em_d, em_d_b) = a.alloc(std::mem::size_of_val(plan.em_d.as_slice()));
         unsafe {
             std::ptr::copy_nonoverlapping(
@@ -151,80 +151,21 @@ impl<'a> Loader<'a> {
                 em_d_b.len(),
             );
         }
-        for e in 0..plan.num_experts {
-            let em = plan.em_g[e];
-            let gg = &plan.groups_g[em.group_idx as usize];
-            let gu = &plan.groups_u[em.group_idx as usize];
-            let le = em.local_e as usize;
-            let tr_b = gg.in_tiles * gg.out_tiles * gg.rate_n * 2;
-            let su_b = gg.in_tiles * 16 * 2;
-            let sv_b = gg.out_tiles * 16 * 2;
-            let (td0, ud0, vd0) = (
-                (em.trellis_u16_off as usize) * 2,
-                (em.suh_off as usize) * 2,
-                (em.svh_off as usize) * 2,
-            );
-            unsafe {
-                pread(
-                    &gg.trellis_file,
-                    gg.trellis_off + (le * tr_b) as u64,
-                    std::slice::from_raw_parts_mut(tr_gu_ptr.add(td0), tr_b),
-                );
-                pread(
-                    &gu.trellis_file,
-                    gu.trellis_off + (le * tr_b) as u64,
-                    std::slice::from_raw_parts_mut(tr_gu_ptr.add(td0 + tr_b), tr_b),
-                );
-                pread(
-                    &gg.suh_file,
-                    gg.suh_off + (le * su_b) as u64,
-                    std::slice::from_raw_parts_mut(su_gu_ptr.add(ud0), su_b),
-                );
-                pread(
-                    &gu.suh_file,
-                    gu.suh_off + (le * su_b) as u64,
-                    std::slice::from_raw_parts_mut(su_gu_ptr.add(ud0 + su_b), su_b),
-                );
-                pread(
-                    &gg.svh_file,
-                    gg.svh_off + (le * sv_b) as u64,
-                    std::slice::from_raw_parts_mut(sv_gu_ptr.add(vd0), sv_b),
-                );
-                pread(
-                    &gu.svh_file,
-                    gu.svh_off + (le * sv_b) as u64,
-                    std::slice::from_raw_parts_mut(sv_gu_ptr.add(vd0 + sv_b), sv_b),
-                );
-            }
-            let ed = plan.em_d[e];
-            let gd = &plan.groups_d[ed.group_idx as usize];
-            let led = ed.local_e as usize;
-            let tr_db = gd.in_tiles * gd.out_tiles * gd.rate_n * 2;
-            let su_db = gd.in_tiles * 16 * 2;
-            let sv_db = gd.out_tiles * 16 * 2;
-            let (tdd, udd, vdd) = (
-                (ed.trellis_u16_off as usize) * 2,
-                (ed.suh_off as usize) * 2,
-                (ed.svh_off as usize) * 2,
-            );
-            unsafe {
-                pread(
-                    &gd.trellis_file,
-                    gd.trellis_off + (led * tr_db) as u64,
-                    std::slice::from_raw_parts_mut(tr_dn_ptr.add(tdd), tr_db),
-                );
-                pread(
-                    &gd.suh_file,
-                    gd.suh_off + (led * su_db) as u64,
-                    std::slice::from_raw_parts_mut(su_dn_ptr.add(udd), su_db),
-                );
-                pread(
-                    &gd.svh_file,
-                    gd.svh_off + (led * sv_db) as u64,
-                    std::slice::from_raw_parts_mut(sv_dn_ptr.add(vdd), sv_db),
-                );
-            }
-        }
+        // SAFETY: the six `Arena::alloc` calls above returned disjoint regions inside the same
+        // Metal buffer and no further `Arena::alloc` runs while these slices are live.
+        let (tr_gu_s, su_gu_s, sv_gu_s, tr_dn_s, su_dn_s, sv_dn_s) = unsafe {
+            (
+                std::slice::from_raw_parts_mut(tr_gu_ptr, tr_gu_len),
+                std::slice::from_raw_parts_mut(su_gu_ptr, su_gu_len),
+                std::slice::from_raw_parts_mut(sv_gu_ptr, sv_gu_len),
+                std::slice::from_raw_parts_mut(tr_dn_ptr, tr_dn_len),
+                std::slice::from_raw_parts_mut(su_dn_ptr, su_dn_len),
+                std::slice::from_raw_parts_mut(sv_dn_ptr, sv_dn_len),
+            )
+        };
+        coalesced_load_moe_pools(
+            plan, tr_gu_s, su_gu_s, sv_gu_s, tr_dn_s, su_dn_s, sv_dn_s, pread,
+        );
         StqPe {
             tr_gu,
             su_gu,
@@ -432,5 +373,399 @@ impl<'a> Loader<'a> {
             sg: 0,
             fr: false,
         }
+    }
+}
+
+/// Coalesced `F_NOCACHE` pread loader for ragged STQ MoE pools:
+/// - `down_proj` (`groups_d`) is contiguous on disk AND in the arena -> 3 direct `pread`s per group.
+/// - `gate_proj`/`up_proj` (`groups_g`/`groups_u`) are interleaved `[gate | up]` per expert in the arena ->
+///   read contiguous per-group chunks (<= 4 MiB reusable scratch; 1 `pread`/group for `suh`/`svh`) and scatter.
+#[allow(clippy::too_many_arguments)]
+fn coalesced_load_moe_pools<F>(
+    plan: &crate::stq::StqMoeLayerPlan,
+    tr_gu: &mut [u8],
+    su_gu: &mut [u8],
+    sv_gu: &mut [u8],
+    tr_dn: &mut [u8],
+    su_dn: &mut [u8],
+    sv_dn: &mut [u8],
+    mut pread: F,
+) where
+    F: FnMut(&str, u64, &mut [u8]),
+{
+    const MAX_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
+    let mut scratch = Vec::<u8>::new();
+
+    let mut scatter_group = |fname: &str,
+                             file_off: u64,
+                             count: usize,
+                             elem_b: usize,
+                             dst: &mut [u8],
+                             dst_base: usize,
+                             slot: usize| {
+        if count == 0 || elem_b == 0 {
+            return;
+        }
+        let chunk_e = (MAX_SCRATCH_BYTES / elem_b).clamp(1, count);
+        let mut done = 0usize;
+        while done < count {
+            let n = (count - done).min(chunk_e);
+            let bytes = n * elem_b;
+            scratch.resize(bytes, 0);
+            pread(
+                fname,
+                file_off + (done * elem_b) as u64,
+                &mut scratch[..bytes],
+            );
+            for i in 0..n {
+                let le = done + i;
+                let dst_off = dst_base + (le * 2 + slot) * elem_b;
+                dst[dst_off..dst_off + elem_b]
+                    .copy_from_slice(&scratch[i * elem_b..(i + 1) * elem_b]);
+            }
+            done += n;
+        }
+    };
+
+    // Gate/Up groups: verify exact contiguous interleaved layout against `plan.em_g`.
+    let mut e_base = 0usize;
+    for (gg, gu) in plan.groups_g.iter().zip(&plan.groups_u) {
+        assert_eq!(gg.count, gu.count, "stq_moe: gate/up group count mismatch");
+        let count = gg.count;
+        if count == 0 {
+            continue;
+        }
+        let tr_b = gg.in_tiles * gg.out_tiles * gg.rate_n * 2;
+        let su_b = gg.in_tiles * 16 * 2;
+        let sv_b = gg.out_tiles * 16 * 2;
+        let em0 = plan.em_g[e_base];
+        let (tr_base, su_base, sv_base) = (
+            (em0.trellis_u16_off as usize) * 2,
+            (em0.suh_off as usize) * 2,
+            (em0.svh_off as usize) * 2,
+        );
+        for le in 0..count {
+            let em = plan.em_g[e_base + le];
+            assert_eq!(em.group_idx, gg.group_idx);
+            assert_eq!(em.local_e as usize, le);
+            assert_eq!((em.trellis_u16_off as usize) * 2, tr_base + le * 2 * tr_b);
+            assert_eq!((em.suh_off as usize) * 2, su_base + le * 2 * su_b);
+            assert_eq!((em.svh_off as usize) * 2, sv_base + le * 2 * sv_b);
+        }
+        scatter_group(
+            &gg.trellis_file,
+            gg.trellis_off,
+            count,
+            tr_b,
+            tr_gu,
+            tr_base,
+            0,
+        );
+        scatter_group(
+            &gu.trellis_file,
+            gu.trellis_off,
+            count,
+            tr_b,
+            tr_gu,
+            tr_base,
+            1,
+        );
+        scatter_group(&gg.suh_file, gg.suh_off, count, su_b, su_gu, su_base, 0);
+        scatter_group(&gu.suh_file, gu.suh_off, count, su_b, su_gu, su_base, 1);
+        scatter_group(&gg.svh_file, gg.svh_off, count, sv_b, sv_gu, sv_base, 0);
+        scatter_group(&gu.svh_file, gu.svh_off, count, sv_b, sv_gu, sv_base, 1);
+        e_base += count;
+    }
+    assert_eq!(
+        e_base, plan.num_experts,
+        "stq_moe: gate/up expert count mismatch"
+    );
+
+    // Down groups: strictly contiguous on disk and in the arena -> 3 direct `pread`s per group.
+    let mut ed_base = 0usize;
+    for gd in &plan.groups_d {
+        let count = gd.count;
+        if count == 0 {
+            continue;
+        }
+        let tr_b = gd.in_tiles * gd.out_tiles * gd.rate_n * 2;
+        let su_b = gd.in_tiles * 16 * 2;
+        let sv_b = gd.out_tiles * 16 * 2;
+        let ed0 = plan.em_d[ed_base];
+        let (tr_base, su_base, sv_base) = (
+            (ed0.trellis_u16_off as usize) * 2,
+            (ed0.suh_off as usize) * 2,
+            (ed0.svh_off as usize) * 2,
+        );
+        for le in 0..count {
+            let ed = plan.em_d[ed_base + le];
+            assert_eq!(ed.group_idx, gd.group_idx);
+            assert_eq!(ed.local_e as usize, le);
+            assert_eq!((ed.trellis_u16_off as usize) * 2, tr_base + le * tr_b);
+            assert_eq!((ed.suh_off as usize) * 2, su_base + le * su_b);
+            assert_eq!((ed.svh_off as usize) * 2, sv_base + le * sv_b);
+        }
+        pread(
+            &gd.trellis_file,
+            gd.trellis_off,
+            &mut tr_dn[tr_base..tr_base + count * tr_b],
+        );
+        pread(
+            &gd.suh_file,
+            gd.suh_off,
+            &mut su_dn[su_base..su_base + count * su_b],
+        );
+        pread(
+            &gd.svh_file,
+            gd.svh_off,
+            &mut sv_dn[sv_base..sv_base + count * sv_b],
+        );
+        ed_base += count;
+    }
+    assert_eq!(
+        ed_base, plan.num_experts,
+        "stq_moe: down expert count mismatch"
+    );
+}
+
+#[cfg(test)]
+mod stq_moe_coalesce_tests {
+    use super::*;
+    use crate::stq::{StqExpertGroupSrc, StqExpertMeta, StqMoeLayerPlan};
+
+    #[test]
+    fn coalesced_stq_moe_loader_matches_per_expert_layout_bit_exact() {
+        // Two heterogeneous gate/up groups (3 + 5 experts, rates 3 and 4) and
+        // three heterogeneous down groups (2 + 3 + 3 experts, rates 2, 3, 4).
+        let mk_group = |gi: u16,
+                        count: usize,
+                        it: usize,
+                        ot: usize,
+                        rate_n: usize,
+                        tag: &str,
+                        base_off: u64| {
+            let tr_bytes = (count * it * ot * rate_n * 2) as u64;
+            let su_bytes = (count * it * 16 * 2) as u64;
+            StqExpertGroupSrc {
+                group_idx: gi,
+                count,
+                in_tiles: it,
+                out_tiles: ot,
+                rate_n,
+                trellis_file: format!("{tag}_g{gi}.safetensors"),
+                trellis_off: base_off,
+                suh_file: format!("{tag}_g{gi}.safetensors"),
+                suh_off: base_off + tr_bytes,
+                svh_file: format!("{tag}_g{gi}.safetensors"),
+                svh_off: base_off + tr_bytes + su_bytes,
+            }
+        };
+        let groups_g = vec![
+            mk_group(0, 3, 2, 1, 3, "gate", 64),
+            mk_group(1, 5, 2, 1, 4, "gate", 128),
+        ];
+        let groups_u = vec![
+            mk_group(0, 3, 2, 1, 3, "up", 32),
+            mk_group(1, 5, 2, 1, 4, "up", 96),
+        ];
+        let groups_d = vec![
+            mk_group(0, 2, 1, 2, 2, "down", 16),
+            mk_group(1, 3, 1, 2, 3, "down", 48),
+            mk_group(2, 3, 1, 2, 4, "down", 80),
+        ];
+
+        let mut em_g = Vec::new();
+        let (mut tr_gu_u16, mut su_gu_u16, mut sv_gu_u16) = (0u64, 0u64, 0u64);
+        for gg in &groups_g {
+            let (pt, pu, pv) = (
+                (gg.in_tiles * gg.out_tiles * gg.rate_n) as u64,
+                (gg.in_tiles * 16) as u64,
+                (gg.out_tiles * 16) as u64,
+            );
+            for le in 0..gg.count {
+                em_g.push(StqExpertMeta {
+                    rate_n: gg.rate_n as u16,
+                    group_idx: gg.group_idx,
+                    local_e: le as u16,
+                    _pad: 0,
+                    trellis_u16_off: tr_gu_u16,
+                    suh_off: su_gu_u16,
+                    svh_off: sv_gu_u16,
+                });
+                tr_gu_u16 += 2 * pt;
+                su_gu_u16 += 2 * pu;
+                sv_gu_u16 += 2 * pv;
+            }
+        }
+        let mut em_d = Vec::new();
+        let (mut tr_dn_u16, mut su_dn_u16, mut sv_dn_u16) = (0u64, 0u64, 0u64);
+        for gd in &groups_d {
+            let (pt, pu, pv) = (
+                (gd.in_tiles * gd.out_tiles * gd.rate_n) as u64,
+                (gd.in_tiles * 16) as u64,
+                (gd.out_tiles * 16) as u64,
+            );
+            for le in 0..gd.count {
+                em_d.push(StqExpertMeta {
+                    rate_n: gd.rate_n as u16,
+                    group_idx: gd.group_idx,
+                    local_e: le as u16,
+                    _pad: 0,
+                    trellis_u16_off: tr_dn_u16,
+                    suh_off: su_dn_u16,
+                    svh_off: sv_dn_u16,
+                });
+                tr_dn_u16 += pt;
+                su_dn_u16 += pu;
+                sv_dn_u16 += pv;
+            }
+        }
+        let plan = StqMoeLayerPlan {
+            layer_idx: 0,
+            is_mtp: false,
+            num_experts: 8,
+            num_groups_g: groups_g.len(),
+            num_groups_d: groups_d.len(),
+            em_g,
+            em_d,
+            trellis_gu_bytes: tr_gu_u16 * 2,
+            suh_gu_bytes: su_gu_u16 * 2,
+            svh_gu_bytes: sv_gu_u16 * 2,
+            pool_bytes_gu: 0,
+            trellis_dn_bytes: tr_dn_u16 * 2,
+            suh_dn_bytes: su_dn_u16 * 2,
+            svh_dn_bytes: sv_dn_u16 * 2,
+            pool_bytes_dn: 0,
+            groups_g,
+            groups_u,
+            groups_d,
+        };
+
+        let synth_byte = |fname: &str, off: u64| -> u8 {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for b in fname.as_bytes() {
+                h ^= u64::from(*b);
+                h = h.wrapping_mul(0x100_0000_01b3);
+            }
+            h ^= off.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            (h ^ (h >> 32)) as u8
+        };
+        let fill = |fname: &str, off: u64, dst: &mut [u8]| {
+            for (i, b) in dst.iter_mut().enumerate() {
+                *b = synth_byte(fname, off + i as u64);
+            }
+        };
+
+        let mut coal_calls = 0usize;
+        let mut c_tr_gu = vec![0u8; plan.trellis_gu_bytes as usize];
+        let mut c_su_gu = vec![0u8; plan.suh_gu_bytes as usize];
+        let mut c_sv_gu = vec![0u8; plan.svh_gu_bytes as usize];
+        let mut c_tr_dn = vec![0u8; plan.trellis_dn_bytes as usize];
+        let mut c_su_dn = vec![0u8; plan.suh_dn_bytes as usize];
+        let mut c_sv_dn = vec![0u8; plan.svh_dn_bytes as usize];
+        coalesced_load_moe_pools(
+            &plan,
+            &mut c_tr_gu,
+            &mut c_su_gu,
+            &mut c_sv_gu,
+            &mut c_tr_dn,
+            &mut c_su_dn,
+            &mut c_sv_dn,
+            |fname, off, dst| {
+                coal_calls += 1;
+                fill(fname, off, dst);
+            },
+        );
+
+        let mut r_tr_gu = vec![0u8; plan.trellis_gu_bytes as usize];
+        let mut r_su_gu = vec![0u8; plan.suh_gu_bytes as usize];
+        let mut r_sv_gu = vec![0u8; plan.svh_gu_bytes as usize];
+        let mut r_tr_dn = vec![0u8; plan.trellis_dn_bytes as usize];
+        let mut r_su_dn = vec![0u8; plan.suh_dn_bytes as usize];
+        let mut r_sv_dn = vec![0u8; plan.svh_dn_bytes as usize];
+        for e in 0..plan.num_experts {
+            let em = plan.em_g[e];
+            let gg = &plan.groups_g[em.group_idx as usize];
+            let gu = &plan.groups_u[em.group_idx as usize];
+            let le = em.local_e as usize;
+            let (tr_b, su_b, sv_b) = (
+                gg.in_tiles * gg.out_tiles * gg.rate_n * 2,
+                gg.in_tiles * 16 * 2,
+                gg.out_tiles * 16 * 2,
+            );
+            let (td0, ud0, vd0) = (
+                (em.trellis_u16_off as usize) * 2,
+                (em.suh_off as usize) * 2,
+                (em.svh_off as usize) * 2,
+            );
+            fill(
+                &gg.trellis_file,
+                gg.trellis_off + (le * tr_b) as u64,
+                &mut r_tr_gu[td0..td0 + tr_b],
+            );
+            fill(
+                &gu.trellis_file,
+                gu.trellis_off + (le * tr_b) as u64,
+                &mut r_tr_gu[td0 + tr_b..td0 + 2 * tr_b],
+            );
+            fill(
+                &gg.suh_file,
+                gg.suh_off + (le * su_b) as u64,
+                &mut r_su_gu[ud0..ud0 + su_b],
+            );
+            fill(
+                &gu.suh_file,
+                gu.suh_off + (le * su_b) as u64,
+                &mut r_su_gu[ud0 + su_b..ud0 + 2 * su_b],
+            );
+            fill(
+                &gg.svh_file,
+                gg.svh_off + (le * sv_b) as u64,
+                &mut r_sv_gu[vd0..vd0 + sv_b],
+            );
+            fill(
+                &gu.svh_file,
+                gu.svh_off + (le * sv_b) as u64,
+                &mut r_sv_gu[vd0 + sv_b..vd0 + 2 * sv_b],
+            );
+
+            let ed = plan.em_d[e];
+            let gd = &plan.groups_d[ed.group_idx as usize];
+            let led = ed.local_e as usize;
+            let (tr_db, su_db, sv_db) = (
+                gd.in_tiles * gd.out_tiles * gd.rate_n * 2,
+                gd.in_tiles * 16 * 2,
+                gd.out_tiles * 16 * 2,
+            );
+            let (tdd, udd, vdd) = (
+                (ed.trellis_u16_off as usize) * 2,
+                (ed.suh_off as usize) * 2,
+                (ed.svh_off as usize) * 2,
+            );
+            fill(
+                &gd.trellis_file,
+                gd.trellis_off + (led * tr_db) as u64,
+                &mut r_tr_dn[tdd..tdd + tr_db],
+            );
+            fill(
+                &gd.suh_file,
+                gd.suh_off + (led * su_db) as u64,
+                &mut r_su_dn[udd..udd + su_db],
+            );
+            fill(
+                &gd.svh_file,
+                gd.svh_off + (led * sv_db) as u64,
+                &mut r_sv_dn[vdd..vdd + sv_db],
+            );
+        }
+
+        assert_eq!(c_tr_gu, r_tr_gu);
+        assert_eq!(c_su_gu, r_su_gu);
+        assert_eq!(c_sv_gu, r_sv_gu);
+        assert_eq!(c_tr_dn, r_tr_dn);
+        assert_eq!(c_su_dn, r_su_dn);
+        assert_eq!(c_sv_dn, r_sv_dn);
+        // 2 gate/up groups * 6 + 3 down groups * 3 = 21 preads vs 8 * 9 = 72 per-expert preads.
+        assert_eq!(coal_calls, 21);
     }
 }

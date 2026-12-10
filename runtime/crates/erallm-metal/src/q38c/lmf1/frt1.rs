@@ -156,23 +156,31 @@ impl Frt1 {
         let h = chk(qs, sb);
         let path = format!("{}/lmh_frt1.bin", crate::run::data_dir());
         let path_ref = std::path::Path::new(&path);
-        let hdr = |b: &[u8]| validate_f1v2_header(b, V, h, D, 24 + np + ns + nf);
         let opt = MTLResourceOptions::StorageModeShared;
-        let (p4, s, fr, src) = match super::read_cache_nofollow(path_ref) {
-            Ok(b) if hdr(&b) => (
-                dev.new_buffer_with_data(b[24..24 + np].as_ptr() as *const _, np as u64, opt),
-                dev.new_buffer_with_data(
-                    b[24 + np..24 + np + ns].as_ptr() as *const _,
-                    ns as u64,
-                    opt,
-                ),
-                b[24 + np + ns..]
-                    .chunks_exact(4)
-                    .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
-                    .collect::<Vec<u32>>(),
-                "cache",
-            ),
-            _ => {
+        let expected_total = (24 + np + ns + nf) as u64;
+        let loaded = (|| -> std::io::Result<(Buffer, Buffer, Vec<u32>)> {
+            use std::io::Read;
+            let mut hdr_buf = [0u8; 24];
+            let mut f = super::open_cache_nofollow_header(path_ref, expected_total, &mut hdr_buf)?;
+            if !validate_f1v2_header(&hdr_buf, V, h, D, 24) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "FRT1 F1v2 cache header mismatch",
+                ));
+            }
+            let (p4, s) = super::read_cache_p4_s(&mut f, dev, np, ns, opt)?;
+            let mut fr_bytes = vec![0u8; nf];
+            f.read_exact(&mut fr_bytes)?;
+            super::ensure_cache_eof(&mut f)?;
+            let fr = fr_bytes
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
+            Ok((p4, s, fr))
+        })();
+        let (p4, s, fr, src) = match loaded {
+            Ok((p4, s, fr)) => (p4, s, fr, "cache"),
+            Err(_) => {
                 let (p, sc, fr) = build(qs, sb);
                 let (pb, sbb) = unsafe {
                     (
@@ -180,17 +188,18 @@ impl Frt1 {
                         std::slice::from_raw_parts(sc.as_ptr() as *const u8, ns),
                     )
                 };
-                let mut f = Vec::with_capacity(24 + np + ns + nf);
-                f.extend_from_slice(b"F1v2");
-                f.extend_from_slice(&(V as u32).to_le_bytes());
-                f.extend_from_slice(&h.to_le_bytes());
-                f.extend_from_slice(&(D as u64).to_le_bytes());
-                f.extend_from_slice(pb);
-                f.extend_from_slice(sbb);
+                let mut hdr_bytes = [0u8; 24];
+                hdr_bytes[0..4].copy_from_slice(b"F1v2");
+                hdr_bytes[4..8].copy_from_slice(&(V as u32).to_le_bytes());
+                hdr_bytes[8..16].copy_from_slice(&h.to_le_bytes());
+                hdr_bytes[16..24].copy_from_slice(&(D as u64).to_le_bytes());
+                let mut fr_bytes = Vec::with_capacity(nf);
                 for r in &fr {
-                    f.extend_from_slice(&r.to_le_bytes());
+                    fr_bytes.extend_from_slice(&r.to_le_bytes());
                 }
-                if let Err(e) = super::write_cache_atomic(path_ref, &f) {
+                if let Err(e) =
+                    super::write_cache_atomic(path_ref, &[&hdr_bytes, pb, sbb, &fr_bytes])
+                {
                     eprintln!("lmh frt1: cache not written ({e})");
                 }
                 (

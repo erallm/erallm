@@ -23,7 +23,7 @@ erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --prompt "Explain trellis
 erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 ```
 
-Pass `--backend cuda` on Linux CUDA builds.
+Pass `--backend cuda` on Linux CUDA builds. For local throughput checks, `erallm bench` disables prompt prefix caching by default to measure uncached prefill across repetitions (pass `--prefix-cache` to opt in and `--json` for NDJSON output).
 
 ## Links
 
