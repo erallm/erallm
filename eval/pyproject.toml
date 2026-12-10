@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "erallm-eval"
-version = "0.1.1"
+version = "0.1.2"
 description = "Reproducible Fidelity and Throughput evaluation protocol toolkit for EraLLM"
 readme = "README.md"
 license = "Apache-2.0"
@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "erallm-format>=0.1.1,<0.2.0",
+    "erallm-format>=0.1.2,<0.2.0",
     "numpy>=1.26",
 ]
 
