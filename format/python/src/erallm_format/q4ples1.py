@@ -100,14 +100,8 @@ def is_valid_sha256_hex(value: str) -> bool:
 
 def sha256_file(path: Path) -> str:
     """Compute SHA-256 hex digest of a file using constant-memory streaming reads."""
-    h = hashlib.sha256()
     with path.open("rb") as fh:
-        while True:
-            chunk = fh.read(65_536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def validate_safe_relative_file(directory: Path, rel: str, label: str) -> Path:

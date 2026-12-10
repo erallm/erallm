@@ -1,15 +1,7 @@
 use super::*;
 
 impl<'a> Enc<'a> {
-    pub(super) fn step_x_gdn(
-        &self,
-        s: &Scr,
-        ly: &Layer,
-        st: St,
-        pos: usize,
-        bx: Option<(&Bat, &[usize])>,
-        bmx: Option<&BatM>,
-    ) -> bool {
+    pub(super) fn step_x_gdn(&self, s: &Scr, ly: &Layer, st: St, pos: usize) -> bool {
         let mcfg = crate::model_cfg::global_cfg();
         let d = mcfg.d;
         let (gproj, gch, gvd, gvh, gvd_h) = (
@@ -19,7 +11,6 @@ impl<'a> Enc<'a> {
             mcfg.gdn_vh,
             mcfg.gdn_vd_head,
         );
-        let coff = (4 * CTLW * st.c) as u64;
         let mt = st.m;
         let ctl = (&*s.ctl, (4 * CTLW * st.c) as u64);
         let a: &BufferRef = &ly.a;
@@ -52,8 +43,7 @@ impl<'a> Enc<'a> {
                         abm.k,
                         2 * gvh
                     );
-                    let ab_done = if s.w6h.is_some() && mt <= MMAX && bx.is_none() && bmx.is_none()
-                    {
+                    let ab_done = if s.w6h.is_some() && mt <= MMAX {
                         self.w6h_gdn_qkvz(s, a, &sg, Some(abm), ctl, self.ian.get() != 0, mt)
                     } else {
                         self.stq_dense(
@@ -182,163 +172,7 @@ impl<'a> Enc<'a> {
                     (&s.y, 0),
                     ctl,
                 ];
-                if let Some(bm) = bmx {
-                    // bmtp: per request the single-stream M = 2 verify step on its own S checkpoint / final and conv windows
-                    let (v, _, r2) = self.k.gdn.as_ref().expect("bmtp: Q38_GDN f32r4 | f32r8");
-                    if bmk_on() {
-                        // Q38_BMK: k_gdn_step_m2bz (grid z = request, its state from bm.tab), = the per-request dispatches bit for bit
-                        assert!(v == "fp32", "Q38_BMK: fp32 GDN state");
-                        let kn = format!("k_gdn_step_m2bz_fp32_r{r2}");
-                        let e = self.b(&kn);
-                        e.set_compute_pipeline_state(&self.k.ps[&kn]);
-                        for (i, (b, o)) in [
-                            (&*s.proj, 0u64),
-                            (a, *cw),
-                            (a, *al),
-                            (a, *dt),
-                            (&bm.tab, (1024 * ly.idx) as u64),
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            e.set_buffer(i as u64, Some(b), *o);
-                        }
-                        e.set_buffer(10, Some(&s.y), 0);
-                        let ls = [ly.idx as u32, pos as u32, p as u32, st.c as u32];
-                        e.set_bytes(12, 16, ls.as_ptr() as *const _);
-                        let res: Vec<&ResourceRef> = bm
-                            .req
-                            .iter()
-                            .flat_map(|q| match &q.lay[ly.idx] {
-                                RSm::Gdn { sc, sf, cs } => [
-                                    sc as &ResourceRef,
-                                    sf,
-                                    &cs[0],
-                                    &cs[1],
-                                    &cs[2],
-                                    &cs[3],
-                                    &q.ctl,
-                                ],
-                                _ => panic!("bmtp: layer {} state kind", ly.idx),
-                            })
-                            .collect();
-                        e.use_resources(&res, MTLResourceUsage::Read | MTLResourceUsage::Write);
-                        e.dispatch_thread_groups(
-                            MTLSize::new((gvh * gvd_h / (4 * r2)) as u64, 1, bm.b as u64),
-                            MTLSize::new(128, 1, 1),
-                        );
-                    } else {
-                        let kn = format!("k_gdn_step_m2_{v}_r{r2}");
-                        for (r, q) in bm.req.iter().enumerate() {
-                            let RSm::Gdn {
-                                sc: qsc,
-                                sf: qsf,
-                                cs: qcs,
-                            } = &q.lay[ly.idx]
-                            else {
-                                panic!("bmtp: layer {} state kind", ly.idx)
-                            };
-                            let o = r * bm.m;
-                            let gb: [(&BufferRef, u64); 12] = [
-                                (&s.proj, (4 * gproj * o) as u64),
-                                (a, *cw),
-                                (a, *al),
-                                (a, *dt),
-                                (&qcs[2 * (1 - p)], 0),
-                                (&qcs[2 * (1 - p) + 1], 0),
-                                (&qcs[2 * p], 0),
-                                (&qcs[2 * p + 1], 0),
-                                (qsc, 0),
-                                (qsf, 0),
-                                (&s.y, (4 * gvd * o) as u64),
-                                (&q.ctl, coff),
-                            ];
-                            if r > 0 {
-                                self.par_next();
-                            }
-                            let e = self.b(&kn);
-                            e.set_compute_pipeline_state(&self.k.ps[&kn]);
-                            for (i, (b, o)) in gb.iter().enumerate() {
-                                e.set_buffer(i as u64, Some(b), *o);
-                            }
-                            let ls = [ly.idx as u32, pos as u32];
-                            e.set_bytes(12, 8, ls.as_ptr() as *const _);
-                            e.dispatch_thread_groups(
-                                g1(gvh * gvd_h / (4 * r2)),
-                                MTLSize::new(128, 1, 1),
-                            );
-                        }
-                    }
-                } else if let Some((bt, ps)) = bx {
-                    // per request: the M = 1 step (acc = 1: S_fin / cs_fin in place) on its own state, token t's proj / y rows
-                    let (v, r1, _) = self.k.gdn.as_ref().expect("bgen: Q38_GDN f32r4 | f32r8");
-                    assert!(v == "fp32", "bgen: fp32 GDN state");
-                    let g = bt.gdn[ly.idx].as_ref().expect("bgen: GDN pool");
-                    let q = bt.step.get() % 2;
-                    let (ci, co) = (&g.cs[q], &g.cs[1 - q]);
-                    if mcfg.is_125b_legacy() && bgdn_on() {
-                        // Q38_BGDN: Radar R34 k_gdn_step_b8_fp32_r4, grid z = request (slot_ids identity), one dispatch for the B tokens
-                        let kn = "k_gdn_step_b8_fp32_r4";
-                        let e = self.b(kn);
-                        e.set_compute_pipeline_state(&self.k.ps[kn]);
-                        for (i, (b, o)) in [
-                            (&*s.proj, 0),
-                            (a, *cw),
-                            (a, *al),
-                            (a, *dt),
-                            (ci, 0),
-                            (co, 0),
-                            (&g.s, 0),
-                            (&*s.y, 0),
-                            (&bt.slots, 0),
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            e.set_buffer(i as u64, Some(b), *o);
-                        }
-                        let pr = [mt as u32, ly.idx as u32, 0, 0];
-                        e.set_bytes(9, 16, pr.as_ptr() as *const _);
-                        e.dispatch_thread_groups(
-                            MTLSize::new(384, 1, mt as u64),
-                            MTLSize::new(128, 1, 1),
-                        );
-                    } else {
-                        let kn = format!("k_gdn_step_{v}_r{r1}");
-                        let (gs_b, gcs_b) = (gs_bytes(), gcs_bytes());
-                        for (t, &pt) in ps.iter().enumerate() {
-                            let (so, co_) = ((t * gs_b) as u64, (t * gcs_b) as u64);
-                            let gb: [(&BufferRef, u64); 12] = [
-                                (&s.proj, (4 * gproj * t) as u64),
-                                (a, *cw),
-                                (a, *al),
-                                (a, *dt),
-                                (ci, co_),
-                                (ci, co_),
-                                (co, co_),
-                                (co, co_),
-                                (&g.s, so),
-                                (&g.s, so),
-                                (&s.y, (4 * gvd * t) as u64),
-                                (&s.ctl, (4 * CTLW * pt) as u64),
-                            ];
-                            if t > 0 {
-                                self.par_next();
-                            }
-                            let e = self.b(&kn);
-                            e.set_compute_pipeline_state(&self.k.ps[&kn]);
-                            for (i, (b, o)) in gb.iter().enumerate() {
-                                e.set_buffer(i as u64, Some(b), *o);
-                            }
-                            let ls = [ly.idx as u32, pt as u32];
-                            e.set_bytes(12, 8, ls.as_ptr() as *const _);
-                            e.dispatch_thread_groups(
-                                g1(gvh * gvd_h / (4 * r1)),
-                                MTLSize::new(128, 1, 1),
-                            );
-                        }
-                    }
-                } else if let Some((v, r1, r2)) = &self.k.gdn {
+                if let Some((v, r1, r2)) = &self.k.gdn {
                     // layer_step = (layer, position): the Weyl dither phase (unused by fp32)
                     let mt = if self.gmx.get() > mt {
                         self.gmx.get()
@@ -411,8 +245,6 @@ impl<'a> Enc<'a> {
                 if let Some(sg) = ly.stq_gdn {
                     if s.w6h.is_some()
                         && mt <= MMAX
-                        && bx.is_none()
-                        && bmx.is_none()
                         && self.w6h_mix_out_hc_write(
                             s,
                             a,

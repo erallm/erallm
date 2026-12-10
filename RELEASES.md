@@ -14,7 +14,7 @@ EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR
 
 **Covered by this promise** (matches `AGENTS.md` Rule 7):
 
-- `erallm` CLI subcommands, flags, exit codes, and machine-readable `--json` output schema (`erallm check --json`).
+- `erallm` CLI subcommands, flags, exit codes, and machine-readable `--json` output schemas (`erallm check --json`, `erallm bench --json` NDJSON).
 - `erallm-server` OpenAI-compatible HTTP endpoints (`/v1/models`, `/v1/models/{id}`, `/v1/chat/completions`, `/v1/completions`, `/health`, `/v1/health`), request/response fields, and sampling defaults.
 - Documented environment variables (`ERALLM_API_KEY`, `ERALLM_CUDA_LIB_DIR`, `ERALLM_QUANT_SITE`, `ERALLM_PYTHON`, `ERALLM_TEST_ASSETS`).
 - `erallm-format`, `erallm-quant`, and `erallm-eval` CLI interfaces and `public_presets.json` schema.
@@ -93,7 +93,7 @@ None (`v0.1.0` is the initial public release).
 
 ## Who can cut a release
 
-Today, GitHub releases are cut by organization maintainer `@Fanzzzd` via Git tags. Version bumps and `CHANGELOG.md` entries are managed through `.changesets/*.md` fragments and `scripts/release.py` (`check`, `status`, `prepare`), which atomically synchronize `Cargo.toml` (workspace and internal crate pins), all five `pyproject.toml` files, `CITATION.cff`, `CHANGELOG.md`, `Cargo.lock`, and `uv.lock`. Tagging `vX.Y.Z` triggers `.github/workflows/release-binaries.yml`, `.github/workflows/release-rust.yml`, and `.github/workflows/release-python.yml` to build and verify 0-GPU release tarballs (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) with `SHA256SUMS.txt` and publish crates and Python wheels to crates.io and PyPI via CI OIDC Trusted Publishing (`docs/release_workflows/README.md`). Before `1.0.0`, EraLLM targets at least two release maintainers with phishing-resistant 2FA on GitHub, crates.io, and PyPI.
+Today, GitHub releases are cut by organization maintainer `@Fanzzzd` via Git tags. Version bumps and `CHANGELOG.md` entries are managed through `.changesets/*.md` fragments and `scripts/release.py` (`check`, `status`, `prepare`), which atomically synchronize `Cargo.toml` (workspace and internal crate pins), all five `pyproject.toml` files, `CITATION.cff`, `CHANGELOG.md`, `Cargo.lock`, and `uv.lock`. Tagging `vX.Y.Z` triggers `.github/workflows/release-binaries.yml`, `.github/workflows/release-rust.yml`, and `.github/workflows/release-python.yml` to build and verify release tarballs on 0-GPU CI (macOS Metal `aarch64-apple-darwin` plus 0-GPU Linux `x86_64-unknown-linux-gnu-nocuda` and `aarch64-unknown-linux-gnu-nocuda`) with `SHA256SUMS.txt` and publish crates and Python wheels to crates.io and PyPI via CI OIDC Trusted Publishing (`docs/release_workflows/README.md`). Before `1.0.0`, EraLLM targets at least two release maintainers with phishing-resistant 2FA on GitHub, crates.io, and PyPI.
 
 ## Changes to this policy
 

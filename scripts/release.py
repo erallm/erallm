@@ -27,8 +27,10 @@ from pathlib import Path
 from commit_check import ALLOWED_SCOPES, BOT_AUTHORS, scan_privacy
 
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 BUMP_LEVELS = ("none", "patch", "minor")
 CATEGORIES = ("added", "changed", "fixed", "deprecated", "removed", "security")
+FRONTMATTER_KEYS = frozenset({"bump", "category", "breaking", "scopes", "scope"})
 
 INTERNAL_CRATES = (
     "erallm-format",
@@ -39,18 +41,23 @@ INTERNAL_CRATES = (
     "erallm-cuda",
     "erallm-server",
 )
-PYPROJECT_FILES = (
-    "pyproject.toml",
-    "format/python/pyproject.toml",
-    "quant/pyproject.toml",
-    "eval/pyproject.toml",
-    "python/erallm/pyproject.toml",
+# (pyproject_rel, ((optional_extra_or_None, pkg_name), ...))
+PYPROJECT_PIN_SPECS: tuple[tuple[str, tuple[tuple[str | None, str], ...]], ...] = (
+    ("pyproject.toml", ()),
+    ("format/python/pyproject.toml", ()),
+    ("quant/pyproject.toml", ((None, "erallm-format"),)),
+    ("eval/pyproject.toml", ((None, "erallm-format"),)),
+    (
+        "python/erallm/pyproject.toml",
+        (
+            (None, "erallm-format"),
+            (None, "erallm-quant"),
+            ("torch", "erallm-quant[torch]"),
+            ("eval", "erallm-eval"),
+        ),
+    ),
 )
-FORMAT_DEPENDENT_PYPROJECTS = (
-    "quant/pyproject.toml",
-    "eval/pyproject.toml",
-    "python/erallm/pyproject.toml",
-)
+PYPROJECT_FILES = tuple(rel for rel, _ in PYPROJECT_PIN_SPECS)
 INIT_VERSION_FILES = (
     "format/python/src/erallm_format/__init__.py",
     "quant/src/erallm_quant/__init__.py",
@@ -60,14 +67,7 @@ INIT_VERSION_FILES = (
 
 CODE_TRIGGER_PREFIXES = ("format/", "quant/", "runtime/", "eval/", "python/")
 CODE_TRIGGER_FILES = frozenset(
-    {
-        "Cargo.toml",
-        "Cargo.lock",
-        "pyproject.toml",
-        "uv.lock",
-        "rust-toolchain.toml",
-        "deny.toml",
-    }
+    {"Cargo.toml", "Cargo.lock", "pyproject.toml", "uv.lock", "rust-toolchain.toml", "deny.toml"}
 )
 SKIP_LABELS = frozenset({"skip-changelog", "skip-changeset"})
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
@@ -93,15 +93,11 @@ class SemVer:
         return (self.major, self.minor, self.patch)
 
     def upper_compat_bound(self) -> str:
-        if self.major == 0:
-            return f"0.{self.minor + 1}.0"
-        return f"{self.major + 1}.0.0"
+        return f"0.{self.minor + 1}.0" if self.major == 0 else f"{self.major + 1}.0.0"
 
     def bump(self, level: str, *, breaking: bool = False) -> SemVer:
         if breaking:
-            if self.major == 0:
-                return SemVer(0, self.minor + 1, 0)
-            return SemVer(self.major + 1, 0, 0)
+            return SemVer(0, self.minor + 1, 0) if self.major == 0 else SemVer(self.major + 1, 0, 0)
         if level == "minor":
             return SemVer(self.major, self.minor + 1, 0)
         if level == "patch":
@@ -143,14 +139,13 @@ def parse_changeset_text(text: str, rel: str, path: Path) -> Changeset:
     lines = text.splitlines()
     if len(lines) < 3 or lines[0].strip() != "---":
         raise ValueError(f"{rel}: missing YAML frontmatter (`---`)")
-    end_idx = -1
-    for i in range(1, len(lines)):
-        if lines[i].strip() == "---":
-            end_idx = i
-            break
+    end_idx = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), -1)
     if end_idx == -1:
         raise ValueError(f"{rel}: unterminated YAML frontmatter (`---`)")
     meta = _parse_frontmatter_lines(lines[1:end_idx], rel)
+    unknown_keys = sorted(set(meta) - FRONTMATTER_KEYS)
+    if unknown_keys:
+        raise ValueError(f"{rel}: unknown frontmatter key(s): {', '.join(unknown_keys)}")
     bump = str(meta.get("bump", "")).strip()
     if bump not in BUMP_LEVELS:
         raise ValueError(f"{rel}: `bump` must be one of {BUMP_LEVELS}, got `{bump}`")
@@ -176,14 +171,7 @@ def parse_changeset_text(text: str, rel: str, path: Path) -> Changeset:
     priv = scan_privacy(body, rel)
     if priv:
         raise ValueError("; ".join(priv))
-    return Changeset(
-        path=path,
-        bump=bump,
-        category=category,
-        breaking=breaking_raw,
-        scopes=scopes,
-        summary=body,
-    )
+    return Changeset(path, bump, category, breaking_raw, scopes, body)
 
 
 def parse_changeset(path: Path, root: Path) -> Changeset:
@@ -237,32 +225,27 @@ def check_repo(root: Path, *, expect_tag: str | None = None) -> tuple[SemVer | N
                 f"Cargo.toml [workspace.dependencies].{crate}: version `{dep_ver}` != `{ws_ver}`"
             )
 
-    expected_pin = f"erallm-format>={ws_ver},<{ws_ver.upper_compat_bound()}"
-    for rel in PYPROJECT_FILES:
+    upper = ws_ver.upper_compat_bound()
+    for rel, pins in PYPROJECT_PIN_SPECS:
         pp_path = root / rel
         if not pp_path.is_file():
             errors.append(f"missing {rel}")
             continue
         with pp_path.open("rb") as fh:
-            pp = tomllib.load(fh)
-        ver = str(pp.get("project", {}).get("version", ""))
+            proj = tomllib.load(fh).get("project", {})
+        ver = str(proj.get("version", ""))
         if ver != str(ws_ver):
             errors.append(f"{rel}: [project].version `{ver}` != `{ws_ver}`")
-        if rel in FORMAT_DEPENDENT_PYPROJECTS:
-            deps = pp.get("project", {}).get("dependencies", [])
-            if expected_pin not in deps:
-                errors.append(f"{rel}: dependencies must include `{expected_pin}`")
-        if rel == "python/erallm/pyproject.toml":
-            upper = ws_ver.upper_compat_bound()
-            quant_pin = f"erallm-quant>={ws_ver},<{upper}"
-            if quant_pin not in pp.get("project", {}).get("dependencies", []):
-                errors.append(f"{rel}: dependencies must include `{quant_pin}`")
-            opt_deps = pp.get("project", {}).get("optional-dependencies", {})
-            for extra, pkg in (("torch", "erallm-quant[torch]"), ("eval", "erallm-eval")):
-                pin = f"{pkg}>={ws_ver},<{upper}"
-                extra_list = opt_deps.get(extra, []) if isinstance(opt_deps, dict) else []
-                if pin not in extra_list:
-                    errors.append(f"{rel}: optional-dependencies.{extra} must include `{pin}`")
+        deps = proj.get("dependencies", [])
+        opt_deps = proj.get("optional-dependencies", {})
+        for extra, pkg in pins:
+            pin = f"{pkg}>={ws_ver},<{upper}"
+            target = (
+                (opt_deps.get(extra, []) if isinstance(opt_deps, dict) else []) if extra else deps
+            )
+            if pin not in target:
+                loc = f"optional-dependencies.{extra}" if extra else "dependencies"
+                errors.append(f"{rel}: {loc} must include `{pin}`")
 
     for init_rel in INIT_VERSION_FILES:
         init_path = root / init_rel
@@ -307,10 +290,7 @@ def check_repo(root: Path, *, expect_tag: str | None = None) -> tuple[SemVer | N
 
 
 def compute_next_version(current: SemVer, changesets: list[Changeset]) -> SemVer | None:
-    if not changesets:
-        return None
-    has_breaking = any(c.breaking for c in changesets)
-    if has_breaking:
+    if any(c.breaking for c in changesets):
         return current.bump("minor", breaking=True)
     if any(c.bump == "minor" for c in changesets):
         return current.bump("minor")
@@ -326,81 +306,47 @@ def _replace_once(text: str, pattern: str, repl: str, label: str) -> str:
     return updated
 
 
+def _sub_file(path: Path, edits: list[tuple[str, str, str]]) -> None:
+    txt = path.read_text(encoding="utf-8")
+    for pat, repl, label in edits:
+        txt = _replace_once(txt, pat, repl, label)
+    path.write_text(txt, encoding="utf-8")
+
+
 def update_manifests(root: Path, new_ver: SemVer, release_date: str) -> None:
-    ver_s = str(new_ver)
-    upper_s = new_ver.upper_compat_bound()
-
-    # 1. Cargo.toml: [workspace.package].version + 7 internal crate pins
-    cargo_path = root / "Cargo.toml"
-    cargo_txt = cargo_path.read_text(encoding="utf-8")
-    cargo_txt = _replace_once(
-        cargo_txt,
-        r'(\[workspace\.package\]\nversion\s*=\s*")[^"]+(")',
-        rf"\g<1>{ver_s}\g<2>",
-        "Cargo.toml [workspace.package]",
-    )
-    for crate in INTERNAL_CRATES:
-        cargo_txt = _replace_once(
-            cargo_txt,
-            rf'^({re.escape(crate)}\s*=\s*\{{\s*version\s*=\s*")[^"]+(")',
-            rf"\g<1>{ver_s}\g<2>",
-            f"Cargo.toml {crate}",
+    ver_s, upper_s = str(new_ver), new_ver.upper_compat_bound()
+    v_repl, p_repl = rf"\g<1>{ver_s}\g<2>", rf"\g<1>{ver_s},<{upper_s}\g<2>"
+    cargo_edits = [
+        (
+            r'(\[workspace\.package\]\nversion\s*=\s*")[^"]+(")',
+            v_repl,
+            "Cargo.toml [workspace.package]",
         )
-    cargo_path.write_text(cargo_txt, encoding="utf-8")
-
-    # 2. All 5 pyproject.toml files
-    for rel in PYPROJECT_FILES:
-        pp_path = root / rel
-        txt = pp_path.read_text(encoding="utf-8")
-        txt = _replace_once(
-            txt,
-            r'^(version\s*=\s*")[^"]+(")',
-            rf"\g<1>{ver_s}\g<2>",
-            rel,
+    ]
+    for c in INTERNAL_CRATES:
+        cargo_edits.append(
+            (rf'^({re.escape(c)}\s*=\s*\{{\s*version\s*=\s*")[^"]+(")', v_repl, f"Cargo.toml {c}")
         )
-        if rel in FORMAT_DEPENDENT_PYPROJECTS:
-            txt = _replace_once(
-                txt,
-                r'("erallm-format>=)[^"]+(",)',
-                rf"\g<1>{ver_s},<{upper_s}\g<2>",
-                f"{rel} erallm-format pin",
-            )
-        if rel == "python/erallm/pyproject.toml":
-            for dep in ("erallm-quant", r"erallm-quant\[torch\]", "erallm-eval"):
-                txt = _replace_once(
-                    txt,
-                    rf'("{dep}>=)[^"]+(",)',
-                    rf"\g<1>{ver_s},<{upper_s}\g<2>",
-                    f"{rel} {dep} pin",
-                )
-        pp_path.write_text(txt, encoding="utf-8")
-
+    _sub_file(root / "Cargo.toml", cargo_edits)
+    for rel, pins in PYPROJECT_PIN_SPECS:
+        pp_edits = [(r'^(version\s*=\s*")[^"]+(")', v_repl, rel)]
+        for _extra, pkg in pins:
+            pp_edits.append((rf'("{re.escape(pkg)}>=)[^"]+(",)', p_repl, f"{rel} {pkg} pin"))
+        _sub_file(root / rel, pp_edits)
     for init_rel in INIT_VERSION_FILES:
-        init_path = root / init_rel
-        if init_path.is_file():
-            init_path.write_text(
-                _replace_once(
-                    init_path.read_text(encoding="utf-8"),
-                    r'^(__version__\s*=\s*")[^"]+(")',
-                    rf"\g<1>{ver_s}\g<2>",
-                    init_rel,
-                ),
-                encoding="utf-8",
-            )
-
-    # 3. CITATION.cff
-    cff_path = root / "CITATION.cff"
-    cff_txt = cff_path.read_text(encoding="utf-8")
-    cff_txt = _replace_once(
-        cff_txt, r'^(version:\s*")[^"]+(")', rf"\g<1>{ver_s}\g<2>", "CITATION.cff version"
+        if (root / init_rel).is_file():
+            _sub_file(root / init_rel, [(r'^(__version__\s*=\s*")[^"]+(")', v_repl, init_rel)])
+    _sub_file(
+        root / "CITATION.cff",
+        [
+            (r'^(version:\s*")[^"]+(")', v_repl, "CITATION.cff version"),
+            (
+                r'^(date-released:\s*")[^"]+(")',
+                rf"\g<1>{release_date}\g<2>",
+                "CITATION.cff date-released",
+            ),
+        ],
     )
-    cff_txt = _replace_once(
-        cff_txt,
-        r'^(date-released:\s*")[^"]+(")',
-        rf"\g<1>{release_date}\g<2>",
-        "CITATION.cff date-released",
-    )
-    cff_path.write_text(cff_txt, encoding="utf-8")
 
 
 def render_changelog_section(
@@ -408,12 +354,9 @@ def render_changelog_section(
 ) -> str:
     grouped: dict[str, list[str]] = {k: [] for k in CATEGORIES}
     for cs in changesets:
-        prefix = ""
-        if cs.breaking:
-            prefix = "**BREAKING:** "
-        if cs.scopes:
-            prefix = f"{prefix}`{','.join(cs.scopes)}`: "
-        grouped[cs.category].append(f"- {prefix}{cs.summary}")
+        brk = "**BREAKING:** " if cs.breaking else ""
+        scp = f"`{','.join(cs.scopes)}`: " if cs.scopes else ""
+        grouped[cs.category].append(f"- {brk}{scp}{cs.summary}")
 
     blocks: list[str] = [f"## [{new_ver}] - {release_date}"]
     for cat in CATEGORIES:
@@ -447,14 +390,24 @@ def update_changelog(
     return section
 
 
+def _err(msg: str, code: int = 1) -> int:
+    print(msg, file=sys.stderr)
+    return code
+
+
+def _fail_errors(errors: list[str], footer: str = "") -> int:
+    for err in errors:
+        print(f"  FAIL: {err}", file=sys.stderr)
+    if footer:
+        print(footer, file=sys.stderr)
+    return 1
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     root = Path(args.repo).resolve()
     ver, errors = check_repo(root, expect_tag=args.expect_tag)
-    for err in errors:
-        print(f"  FAIL: {err}", file=sys.stderr)
     if errors:
-        print(f"[release-check] FAIL: {len(errors)} violation(s)", file=sys.stderr)
-        return 1
+        return _fail_errors(errors, f"[release-check] FAIL: {len(errors)} violation(s)")
     cs, _ = load_changesets(root)
     print(f"[release-check] ok: lockstep version {ver}, {len(cs)} valid changeset(s)")
     return 0
@@ -464,31 +417,28 @@ def cmd_status(args: argparse.Namespace) -> int:
     root = Path(args.repo).resolve()
     ver, errors = check_repo(root)
     if errors or ver is None:
-        for err in errors:
-            print(f"  FAIL: {err}", file=sys.stderr)
-        return 1
+        return _fail_errors(errors)
     changesets, _ = load_changesets(root)
     nxt = compute_next_version(ver, changesets)
-    payload = {
-        "current_version": str(ver),
-        "next_version": str(nxt) if nxt else None,
-        "pending_changesets": [
-            {
-                "file": c.path.name,
-                "bump": c.bump,
-                "category": c.category,
-                "breaking": c.breaking,
-                "scopes": list(c.scopes),
-                "summary": c.summary,
-            }
-            for c in changesets
-        ],
-    }
     if args.json:
+        payload = {
+            "current_version": str(ver),
+            "next_version": str(nxt) if nxt else None,
+            "pending_changesets": [
+                {
+                    "file": c.path.name,
+                    "bump": c.bump,
+                    "category": c.category,
+                    "breaking": c.breaking,
+                    "scopes": list(c.scopes),
+                    "summary": c.summary,
+                }
+                for c in changesets
+            ],
+        }
         print(json.dumps(payload, indent=2))
     else:
-        print(f"Current version: {ver}")
-        print(f"Pending changesets: {len(changesets)}")
+        print(f"Current version: {ver}\nPending changesets: {len(changesets)}")
         for c in changesets:
             tag = f"{c.bump}/{c.category}" + ("/BREAKING" if c.breaking else "")
             print(f"  - {c.path.name} [{tag}]: {c.summary}")
@@ -525,14 +475,12 @@ def cmd_check_pr(args: argparse.Namespace) -> int:
         print(f"[changeset-pr] ok: exempt (author={args.author or 'n/a'}, labels={sorted(labels)})")
         return 0
     if args.changed_files:
-        changed = list(args.changed_files)
-        added_or_mod = changed
+        changed = added_or_mod = list(args.changed_files)
     elif args.base and args.head:
         changed = _changed_files_from_git(root, args.base, args.head)
-        added_or_mod = _changed_files_from_git(root, args.base, args.head, diff_filter="AM")
+        added_or_mod = _changed_files_from_git(root, args.base, args.head, diff_filter="ACMR")
     else:
-        print("ERROR: provide --changed-file or --base and --head", file=sys.stderr)
-        return 2
+        return _err("ERROR: provide --changed-file or --base and --head", 2)
     code_hits = [f for f in changed if is_code_trigger_path(f)]
     if not code_hits:
         print(f"[changeset-pr] ok: {len(changed)} changed file(s), none in code-release paths")
@@ -543,33 +491,24 @@ def cmd_check_pr(args: argparse.Namespace) -> int:
         if f.startswith(".changesets/") and f.endswith(".md") and f != ".changesets/README.md"
     ]
     if not cs_hits:
-        print(
-            "  FAIL: PR modifies release-tracked code "
-            f"({', '.join(code_hits[:5])}{'...' if len(code_hits) > 5 else ''}) "
-            "without a `.changesets/<slug>.md` file. Add one with `python3 scripts/release.py new ...` "
-            "or ask a maintainer to apply the `skip-changelog` label for internal-only changes.",
-            file=sys.stderr,
+        sample = ", ".join(code_hits[:5]) + ("..." if len(code_hits) > 5 else "")
+        return _err(
+            f"  FAIL: PR modifies release-tracked code ({sample}) without a `.changesets/<slug>.md` "
+            "file. Add one with `python3 scripts/release.py new ...` or ask a maintainer to apply "
+            "the `skip-changelog` label for internal-only changes."
         )
-        return 1
     for rel in cs_hits:
         p = root / rel
         if len(Path(rel).parts) != 2 or "/" in rel[len(".changesets/") :] or "\\" in rel:
-            print(
-                f"  FAIL: {rel}: changeset must live directly under .changesets/<slug>.md",
-                file=sys.stderr,
-            )
-            return 1
+            return _err(f"  FAIL: {rel}: changeset must live directly under .changesets/<slug>.md")
         if not SLUG_RE.match(p.stem):
-            print(f"  FAIL: {rel}: filename must be lowercase kebab-case", file=sys.stderr)
-            return 1
+            return _err(f"  FAIL: {rel}: filename must be lowercase kebab-case")
         if not p.is_file():
-            print(f"  FAIL: {rel}: changeset file does not exist", file=sys.stderr)
-            return 1
+            return _err(f"  FAIL: {rel}: changeset file does not exist")
         try:
             parse_changeset(p, root)
         except ValueError as exc:
-            print(f"  FAIL: {exc}", file=sys.stderr)
-            return 1
+            return _err(f"  FAIL: {exc}")
     print(
         f"[changeset-pr] ok: found {len(cs_hits)} valid changeset(s) for {len(code_hits)} code file(s)"
     )
@@ -579,14 +518,10 @@ def cmd_check_pr(args: argparse.Namespace) -> int:
 def cmd_new(args: argparse.Namespace) -> int:
     root = Path(args.repo).resolve()
     if not SLUG_RE.match(args.slug):
-        print(
-            f"ERROR: slug `{args.slug}` must match lowercase kebab-case [a-z0-9-]", file=sys.stderr
-        )
-        return 2
+        return _err(f"ERROR: slug `{args.slug}` must match lowercase kebab-case [a-z0-9-]", 2)
     out = root / ".changesets" / f"{args.slug}.md"
     if out.exists() and not args.force:
-        print(f"ERROR: {out} already exists (pass --force to overwrite)", file=sys.stderr)
-        return 1
+        return _err(f"ERROR: {out} already exists (pass --force to overwrite)")
     scopes_line = f"scopes: [{', '.join(args.scope)}]\n" if args.scope else ""
     breaking_line = "breaking: true\n" if args.breaking else ""
     content = (
@@ -596,10 +531,8 @@ def cmd_new(args: argparse.Namespace) -> int:
     try:
         parse_changeset_text(content, str(out.relative_to(root)), out)
     except ValueError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(content, encoding="utf-8")
+        return _err(f"ERROR: {exc}")
+    _write_text(out, content)
     print(f"[release-new] created {out.relative_to(root)}")
     return 0
 
@@ -608,31 +541,31 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     root = Path(args.repo).resolve()
     ver, errors = check_repo(root)
     if errors or ver is None:
-        for err in errors:
-            print(f"  FAIL: {err}", file=sys.stderr)
-        return 1
+        return _fail_errors(errors)
     changesets, _ = load_changesets(root)
     if args.version:
-        target = SemVer.parse(args.version)
+        try:
+            target = SemVer.parse(args.version)
+        except ValueError as exc:
+            return _err(f"ERROR: {exc}", 2)
         if target.as_tuple() <= ver.as_tuple():
-            print(f"ERROR: target version {target} must be > current {ver}", file=sys.stderr)
-            return 1
+            return _err(f"ERROR: target version {target} must be > current {ver}")
     else:
         computed = compute_next_version(ver, changesets)
         if computed is None:
-            print(
-                "ERROR: no pending bump changesets; pass --version X.Y.Z to override",
-                file=sys.stderr,
-            )
-            return 1
+            return _err("ERROR: no pending bump changesets; pass --version X.Y.Z to override")
         target = computed
     release_date = args.date or dt.date.today().isoformat()
+    try:
+        if not ISO_DATE_RE.fullmatch(release_date):
+            raise ValueError("expected YYYY-MM-DD")
+        dt.date.fromisoformat(release_date)
+    except ValueError as exc:
+        return _err(f"ERROR: invalid --date `{release_date}`: {exc}", 2)
     if args.dry_run:
-        print(f"[release-prepare dry-run] {ver} -> {target} ({release_date})")
         print(
-            f"  Would update: Cargo.toml, {', '.join(PYPROJECT_FILES)}, CITATION.cff, CHANGELOG.md"
-        )
-        print(
+            f"[release-prepare dry-run] {ver} -> {target} ({release_date})\n"
+            f"  Would update: Cargo.toml, {', '.join(PYPROJECT_FILES)}, CITATION.cff, CHANGELOG.md\n"
             f"  Would consume {len(changesets)} changeset(s): {[c.path.name for c in changesets]}"
         )
         return 0
@@ -644,13 +577,10 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         for cmd in (["cargo", "metadata", "--format-version", "1"], ["uv", "lock"]):
             proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True, check=False)
             if proc.returncode != 0:
-                print(f"ERROR: `{' '.join(cmd)}` failed:\n{proc.stderr}", file=sys.stderr)
-                return 1
+                return _err(f"ERROR: `{' '.join(cmd)}` failed:\n{proc.stderr}")
     new_ver, post_errs = check_repo(root, expect_tag=f"v{target}")
     if post_errs:
-        for err in post_errs:
-            print(f"  FAIL: {err}", file=sys.stderr)
-        return 1
+        return _fail_errors(post_errs)
     print(
         f"[release-prepare] ok: bumped {ver} -> {new_ver} ({release_date}), consumed {len(changesets)} changeset(s)"
     )
@@ -700,21 +630,24 @@ def cmd_self_test(_: argparse.Namespace) -> int:
         meta_pp.write_text(meta_orig, encoding="utf-8")
 
         def _pr(files: list[str], labels: str = "") -> int:
-            ns = argparse.Namespace(
-                repo=str(root), changed_files=files, base="", head="", labels=labels, author="alice"
-            )
-            return cmd_check_pr(ns)
+            argv = ["check-pr", "--repo", str(root), "--labels", labels, "--author", "alice"]
+            for f in files:
+                argv.extend(["--changed-file", f])
+            return main(argv)
 
         def _new(slug: str, scope: str, summary: str) -> int:
-            argv = ["new", "--repo", str(root), "--bump", "patch", "--category", "fixed"]
-            return main([*argv, "--slug", slug, "--scope", scope, "--summary", summary])
+            base = ["new", "--repo", str(root), "--bump", "patch", "--category", "fixed"]
+            return main([*base, "--slug", slug, "--scope", scope, "--summary", summary])
 
-        assert _pr(["website/pages/index.tsx"]) == 0
-        assert _pr(["runtime/crates/erallm/src/main.rs"]) == 1
-        assert _pr(["python/erallm/pyproject.toml"]) == 1
-        assert _pr(["runtime/crates/erallm/src/main.rs"], "skip-changelog") == 0
-        assert _pr(["format/rust/src/lib.rs", ".changesets/BAD_SLUG.md"]) == 1
-        assert _pr(["format/rust/src/lib.rs", ".changesets/missing-entry.md"]) == 1
+        for files, lbl, exp in (
+            (["website/pages/index.tsx"], "", 0),
+            (["runtime/crates/erallm/src/main.rs"], "", 1),
+            (["python/erallm/pyproject.toml"], "", 1),
+            (["runtime/crates/erallm/src/main.rs"], "skip-changelog", 0),
+            (["format/rust/src/lib.rs", ".changesets/BAD_SLUG.md"], "", 1),
+            (["format/rust/src/lib.rs", ".changesets/missing-entry.md"], "", 1),
+        ):
+            assert _pr(files, lbl) == exp
 
         nested_cs = root / ".changesets/sub/nested-entry.md"
         _write_text(nested_cs, "---\nbump: patch\ncategory: fixed\n---\n\nNested.\n")
@@ -725,13 +658,23 @@ def cmd_self_test(_: argparse.Namespace) -> int:
         assert _new("bad-scope", "nonexistent", "Should fail before write.") == 1
         assert not (root / ".changesets/bad-scope.md").exists()
 
-        bad_cs = root / ".changesets/broken-entry.md"
-        _write_text(bad_cs, "---\nbump: nope\ncategory: fixed\n---\n\nBad.\n")
-        assert _pr(["format/rust/src/lib.rs", ".changesets/broken-entry.md"]) == 1
-        bad_cs.unlink()
+        for fname, body in (
+            ("broken-entry.md", "---\nbump: nope\ncategory: fixed\n---\n\nBad.\n"),
+            ("unknown-key.md", "---\nbump: patch\narea: format\ncategory: fixed\n---\n\nBad.\n"),
+        ):
+            bad_cs = root / ".changesets" / fname
+            _write_text(bad_cs, body)
+            assert _pr(["format/rust/src/lib.rs", f".changesets/{fname}"]) == 1
+            bad_cs.unlink()
 
         assert _new("fix-header-check", "format", "Validate empty shard headers cleanly.") == 0
         assert _pr(["format/rust/src/lib.rs", ".changesets/fix-header-check.md"]) == 0
+        for bad_args in (
+            ["--version", "bad-ver"],
+            ["--date", "2026-02-30"],
+            ["--date", "20261210"],
+        ):
+            assert main(["prepare", "--repo", str(root), *bad_args, "--dry-run"]) == 2
         assert main(["prepare", "--repo", str(root), "--date", "2026-12-10", "--no-lock"]) == 0
         ver2, errs2 = check_repo(root, expect_tag="v0.1.1")
         assert ver2 == SemVer(0, 1, 1) and not errs2, errs2
@@ -744,46 +687,44 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="EraLLM lockstep version and changeset manager")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    p_chk = sub.add_parser("check", help="Verify lockstep version anchors and changesets")
-    p_chk.add_argument("repo", nargs="?", default=".")
-    p_chk.add_argument("--expect-tag", default=None)
-    p_chk.set_defaults(func=cmd_check)
+    def _sp(name: str, help_s: str, fn: object, *, repo: str = "") -> argparse.ArgumentParser:
+        sp = sub.add_parser(name, help=help_s)
+        if repo == "pos":
+            sp.add_argument("repo", nargs="?", default=".")
+        elif repo == "opt":
+            sp.add_argument("--repo", default=".")
+        sp.set_defaults(func=fn)
+        return sp
 
-    p_st = sub.add_parser("status", help="Show pending changesets and next SemVer")
-    p_st.add_argument("repo", nargs="?", default=".")
-    p_st.add_argument("--json", action="store_true")
-    p_st.set_defaults(func=cmd_status)
-
-    p_pr = sub.add_parser("check-pr", help="Check whether a PR requires a changeset")
-    p_pr.add_argument("--repo", default=".")
-    p_pr.add_argument("--base", default="")
-    p_pr.add_argument("--head", default="")
+    _sp(
+        "check", "Verify lockstep version anchors and changesets", cmd_check, repo="pos"
+    ).add_argument("--expect-tag", default=None)
+    _sp("status", "Show pending changesets and next SemVer", cmd_status, repo="pos").add_argument(
+        "--json", action="store_true"
+    )
+    p_pr = _sp("check-pr", "Check whether a PR requires a changeset", cmd_check_pr, repo="opt")
+    for opt in ("--base", "--head", "--labels", "--author"):
+        p_pr.add_argument(opt, default="")
     p_pr.add_argument("--changed-file", dest="changed_files", action="append", default=[])
-    p_pr.add_argument("--labels", default="")
-    p_pr.add_argument("--author", default="")
-    p_pr.set_defaults(func=cmd_check_pr)
 
-    p_new = sub.add_parser("new", help="Create a new .changesets/<slug>.md file")
-    p_new.add_argument("--repo", default=".")
+    p_new = _sp("new", "Create a new .changesets/<slug>.md file", cmd_new, repo="opt")
     p_new.add_argument("--bump", choices=BUMP_LEVELS, required=True)
     p_new.add_argument("--category", choices=CATEGORIES, required=True)
-    p_new.add_argument("--slug", required=True)
-    p_new.add_argument("--summary", required=True)
+    for opt in ("--slug", "--summary"):
+        p_new.add_argument(opt, required=True)
     p_new.add_argument("--scope", action="append", default=[])
-    p_new.add_argument("--breaking", action="store_true")
-    p_new.add_argument("--force", action="store_true")
-    p_new.set_defaults(func=cmd_new)
+    for flag in ("--breaking", "--force"):
+        p_new.add_argument(flag, action="store_true")
 
-    p_prep = sub.add_parser("prepare", help="Atomically bump lockstep versions and CHANGELOG.md")
-    p_prep.add_argument("--repo", default=".")
-    p_prep.add_argument("--version", default="")
-    p_prep.add_argument("--date", default="")
-    p_prep.add_argument("--dry-run", action="store_true")
-    p_prep.add_argument("--no-lock", action="store_true")
-    p_prep.set_defaults(func=cmd_prepare)
+    p_prep = _sp(
+        "prepare", "Atomically bump lockstep versions and CHANGELOG.md", cmd_prepare, repo="opt"
+    )
+    for opt in ("--version", "--date"):
+        p_prep.add_argument(opt, default="")
+    for flag in ("--dry-run", "--no-lock"):
+        p_prep.add_argument(flag, action="store_true")
 
-    p_stst = sub.add_parser("self-test", help="Run synthetic verification suite")
-    p_stst.set_defaults(func=cmd_self_test)
+    _sp("self-test", "Run synthetic verification suite", cmd_self_test)
     return p
 
 

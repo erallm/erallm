@@ -30,10 +30,7 @@ pub const V: usize = 248320;
 pub const D: usize = 2560;
 pub const GS: usize = 64;
 pub const NG: usize = D / GS;
-/// bytes of one dense row (q + packed scale|bias)
-pub const ROWB: usize = D + 4 * NG;
-const RB: usize = 8;
-pub const VP: usize = (V + 511) / 512 * 512;
+pub const VP: usize = V.div_ceil(512) * 512;
 const NROT: usize = D / 32;
 pub const NST: usize = 4;
 /// 4-bit digit slots: stage 0 1024 (128 words, lane l: slots 32l..32l+31); stages 1..3 512 (63 words + n_k in word 63,
@@ -166,14 +163,18 @@ pub fn parse_calib(b: &[u8]) -> Calib {
     );
     let mut o = 20;
     let a16: Vec<u16> = b[o..o + 2 * D * D]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
         .collect();
     o += 2 * D * D;
     let f32s = |o: usize| -> Vec<f32> {
         b[o..o + 4 * D]
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| f32::from_le_bytes(c))
             .collect()
     };
     let mut st = vec![];
@@ -197,8 +198,10 @@ pub fn parse_calib(b: &[u8]) -> Calib {
         st.push(Stage { bits, s, w });
     }
     let perm: Vec<u32> = b[o..o + 4 * V]
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| u32::from_le_bytes(c))
         .collect();
     let mut seen = vec![false; V];
     for &p in &perm {
@@ -223,8 +226,6 @@ pub struct Lmh38 {
     p_s0: ComputePipelineState,
     p_s1x: ComputePipelineState,
     p_fin: ComputePipelineState,
-    p_dense: ComputePipelineState,
-    p_logits: ComputePipelineState,
     a: Buffer,
     stg: Buffer,
     dmap: Buffer,
@@ -242,13 +243,12 @@ pub struct Lmh38 {
     e0: Buffer,
     tokc: Buffer,
     mult: Buffer,
-    pub info: String,
 }
 
 fn buf<T>(dev: &DeviceRef, v: &[T]) -> Buffer {
     dev.new_buffer_with_data(
         v.as_ptr() as *const _,
-        (std::mem::size_of_val(v)).max(16) as u64,
+        (size_of_val(v)).max(16) as u64,
         MTLResourceOptions::StorageModeShared,
     )
 }
@@ -265,7 +265,7 @@ impl<T> SyncPtr<T> {
 }
 
 /// f64 dequantized row r (w = s q + b)
-pub fn row_f64(w: &Weights, r: usize, out: &mut [f64]) {
+pub fn row_f64(w: &Weights<'_>, r: usize, out: &mut [f64]) {
     for g in 0..NG {
         let v = w.sb[r * NG + g];
         let (s, b) = (bf(v as u16) as f64, bf((v >> 16) as u16) as f64);

@@ -224,18 +224,11 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
                                    std::vector<int64_t>& tr_pv, std::vector<int64_t>& su_pv,
                                    std::vector<int64_t>& sv_pv) {
         const int32_t rn = static_cast<int32_t>(tr_tv.shape[3]);
-        std::vector<uint32_t> tr_u32(tr_tv.nbytes / sizeof(uint32_t));
-        std::vector<uint16_t> su_f16(su_tv.nbytes / sizeof(uint16_t));
-        std::vector<uint16_t> sv_f16(sv_tv.nbytes / sizeof(uint16_t));
-        std::memcpy(tr_u32.data(), tr_tv.data, tr_tv.nbytes);
-        std::memcpy(su_f16.data(), su_tv.data, su_tv.nbytes);
-        std::memcpy(sv_f16.data(), sv_tv.data, sv_tv.nbytes);
-
         DeviceBuf<uint32_t> tr_dev;
         DeviceBuf<uint16_t> su_dev, sv_dev;
-        tr_dev.upload(&vram, tr_u32.data(), tr_u32.size(), true);
-        su_dev.upload(&vram, su_f16.data(), su_f16.size(), true);
-        sv_dev.upload(&vram, sv_f16.data(), sv_f16.size(), true);
+        tr_dev.upload_bytes(&vram, tr_tv.data, tr_tv.nbytes / sizeof(uint32_t), true);
+        su_dev.upload_bytes(&vram, su_tv.data, su_tv.nbytes / sizeof(uint16_t), true);
+        sv_dev.upload_bytes(&vram, sv_tv.data, sv_tv.nbytes / sizeof(uint16_t), true);
 
         const size_t tr_per_e = tr_dev.count() / eg_cur;
         const size_t su_per_e = su_dev.count() / eg_cur;

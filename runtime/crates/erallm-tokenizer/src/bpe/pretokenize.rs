@@ -355,12 +355,19 @@ fn match_contraction(rest: &str) -> Option<usize> {
         return None;
     }
     if let Some(sub) = rest.get(..3) {
-        if matches!(sub.to_ascii_lowercase().as_str(), "'re" | "'ve" | "'ll") {
+        if sub.eq_ignore_ascii_case("'re")
+            || sub.eq_ignore_ascii_case("'ve")
+            || sub.eq_ignore_ascii_case("'ll")
+        {
             return Some(3);
         }
     }
     if let Some(sub) = rest.get(..2) {
-        if matches!(sub.to_ascii_lowercase().as_str(), "'s" | "'t" | "'m" | "'d") {
+        if sub.eq_ignore_ascii_case("'s")
+            || sub.eq_ignore_ascii_case("'t")
+            || sub.eq_ignore_ascii_case("'m")
+            || sub.eq_ignore_ascii_case("'d")
+        {
             return Some(2);
         }
     }

@@ -301,10 +301,8 @@ class Q4Ples1Table:
         self.lut_f32, _, mult, mask = build_trellis_w15_lut_f32(
             self.code_bits / float(self.head_dim)
         )
-        if (
-            int(self.hdr["trellis_pairs"][0, 0]) != mult
-            or int(self.hdr["trellis_pairs"][0, 1]) != mask
-        ):
+        pairs = self.hdr["trellis_pairs"]
+        if bool(np.any((pairs[:, 0] != mult) | (pairs[:, 1] != mask))):
             raise AssertionError("ple_table.bin trellis-w15 pair mismatch")
 
         if head_sizes is not None and head_offsets is not None:

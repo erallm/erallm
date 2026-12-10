@@ -36,7 +36,7 @@ body:
     id: result
     attributes:
       label: Your result
-      description: Raw numbers, run count, and the exact command. Attach JSON output if available.
+      description: Raw numbers, run count, and the exact command (for `erallm bench`, note whether `--prefix-cache` was passed; it defaults to off for uncached prefill and supports `--json`). Attach JSON/NDJSON output if available.
       render: text
     validations:
       required: true

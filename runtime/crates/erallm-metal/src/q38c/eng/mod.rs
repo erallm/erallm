@@ -7,9 +7,8 @@
 //! shared event when toks[i] exists, a host thread hashes + gathers 16 rows into staging slot i and signals back; the GPU
 //! waits for that only right before layer 1's PLE, so the gather overlaps layer 0. Many tokens per command buffer,
 //! no command-buffer wait per token.
-use crate::layout::Packed;
 use crate::metalkern::affine::{bodies_source, body_name, AOpts, Aff};
-use crate::st::{QMat, Store};
+use crate::st::Store;
 use crate::{attn, fuse, gdn, hcmoe, ple};
 use metal::*;
 use std::collections::HashMap;
@@ -373,7 +372,6 @@ pub struct Enc<'a> {
     prefill_mode: std::cell::Cell<bool>,
 }
 
-mod batch;
 mod enc_dispatch;
 mod enc_hc;
 mod enc_ops;
@@ -407,7 +405,6 @@ mod sync_prof;
 #[cfg(test)]
 mod tests;
 
-pub use batch::*;
 pub use enc_qsa_wave3::W3QsaScr;
 pub use enc_wave2::W2Scr;
 pub use enc_wave6a::W6Scr;

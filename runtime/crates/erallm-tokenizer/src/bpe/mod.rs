@@ -17,7 +17,7 @@ use unicode_normalization::UnicodeNormalization;
 pub use merge::build_gpt2_byte_maps;
 pub use pretokenize::{is_combining_mark, qwen_pretokenize};
 
-use merge::{build_merge_tables, parse_added_tokens};
+use merge::{build_merge_tables, parse_added_tokens, BpeScratch};
 
 #[derive(Clone, Debug)]
 pub(super) struct AddedToken {
@@ -175,6 +175,7 @@ impl BpeTokenizer {
             return Vec::new();
         }
         let mut ids = Vec::with_capacity(text.len() / 2 + 8);
+        let mut scratch = BpeScratch::default();
         let bytes = text.as_bytes();
         let mut pos = 0usize;
         let mut plain_start = 0usize;
@@ -197,7 +198,7 @@ impl BpeTokenizer {
             }
             if let Some(tok) = matched {
                 if plain_start < pos {
-                    self.encode_plain(&text[plain_start..pos], &mut ids);
+                    self.encode_plain(&text[plain_start..pos], &mut ids, &mut scratch);
                 }
                 ids.push(tok.id);
                 pos += tok.content.len();
@@ -209,12 +210,12 @@ impl BpeTokenizer {
             }
         }
         if plain_start < text.len() {
-            self.encode_plain(&text[plain_start..], &mut ids);
+            self.encode_plain(&text[plain_start..], &mut ids, &mut scratch);
         }
         ids
     }
 
-    fn encode_plain(&self, chunk: &str, out: &mut Vec<u32>) {
+    fn encode_plain(&self, chunk: &str, out: &mut Vec<u32>, scratch: &mut BpeScratch) {
         let norm: Cow<'_, str> = if self.use_nfc && !chunk.is_ascii() {
             Cow::Owned(chunk.nfc().collect())
         } else {
@@ -228,10 +229,10 @@ impl BpeTokenizer {
                     continue;
                 }
                 let start = out.len();
-                self.bpe_encode_piece_into(piece, out);
+                self.bpe_encode_piece_into(piece, out, scratch);
                 cache.insert(piece, out[start..].to_vec());
             } else {
-                self.bpe_encode_piece_into(piece, out);
+                self.bpe_encode_piece_into(piece, out, scratch);
             }
         }
     }

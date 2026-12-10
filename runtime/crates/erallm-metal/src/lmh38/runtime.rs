@@ -15,14 +15,14 @@ impl Lmh38 {
 
     /// Build from the weights (q38c layout) and a calibration blob (tools/calib.py). `shared`: existing GPU buffers
     /// holding exactly `w.qs` and `w.sb` (e.g. the decoder's own lm_head) to reuse instead of uploading a copy.
+    #[allow(clippy::too_many_lines)]
     pub fn new(
         dev: &DeviceRef,
-        w: &Weights,
+        w: &Weights<'_>,
         calib: &[u8],
         shared: Option<(Buffer, Buffer)>,
     ) -> Self {
         assert!(w.qs.len() == V * D && w.sb.len() == V * NG);
-        let t0 = std::time::Instant::now();
         let cal = parse_calib(calib);
         // A (exact f16 values) and B = A^-1 by Newton-Schulz in f64
         let a: Vec<f64> = cal.a16.iter().map(|&h| h2f(h) as f64).collect();
@@ -60,14 +60,13 @@ impl Lmh38 {
             eps_inv < 1e-10,
             "rotation inverse not accurate: {eps_inv:e}"
         );
-        let t_inv = t0.elapsed().as_secs_f64();
         // digit maps: slot -> (coordinate j, digit kk); stage 0 1024 slots (lane l: slots 32l..), stages 1..3 504 slots (lane l: 16l..)
         let mut dmap = vec![0xFFFu32; MSLOT];
         let mut first = vec![vec![0usize; D]; NST];
-        for k in 0..NST {
+        for (k, first_k) in first.iter_mut().enumerate() {
             let mut slot = 0;
-            for j in 0..D {
-                first[k][j] = slot;
+            for (j, slot_ref) in first_k.iter_mut().enumerate() {
+                *slot_ref = slot;
                 for d in 0..cal.st[k].bits[j] as usize / 4 {
                     dmap[sbase(k) + slot] = (j | (d << 12)) as u32;
                     slot += 1
@@ -98,7 +97,7 @@ impl Lmh38 {
         let mut pl0 = vec![0u32; VP * 128];
         let mut n0 = vec![0f32; VP];
         let mut plr = vec![0u32; (NST - 1) * VP * 64];
-        let mut orig: Vec<u32> = (0..VP as u32)
+        let orig: Vec<u32> = (0..VP as u32)
             .map(|p| {
                 if (p as usize) < V {
                     cal.perm[p as usize]
@@ -107,9 +106,6 @@ impl Lmh38 {
                 }
             })
             .collect();
-        for p in V..VP {
-            orig[p] = 0
-        }
         let (pp0, pn0, ppr) = (
             SyncPtr(pl0.as_mut_ptr()),
             SyncPtr(n0.as_mut_ptr()),
@@ -145,8 +141,7 @@ impl Lmh38 {
                 wm = wm.max(wr.iter().map(|v| v * v).sum::<f64>().sqrt());
                 ym = ym.max(tr.iter().map(|v| v * v).sum::<f64>().sqrt());
                 let p = pos[r];
-                for k in 0..NST {
-                    let sk = &cal.st[k];
+                for (k, (sk, first_k)) in cal.st.iter().zip(first.iter()).enumerate() {
                     let nw = if k == 0 { 128 } else { 64 };
                     let mut words = [0u32; 128];
                     for j in 0..D {
@@ -160,7 +155,7 @@ impl Lmh38 {
                         tr[j] -= q * s;
                         let u = (q + half) as u32;
                         for d in 0..bb as usize / 4 {
-                            let slot = first[k][j] + d;
+                            let slot = first_k[j] + d;
                             words[slot / 8] |= ((u >> (4 * d)) & 15) << (4 * (slot % 8));
                         }
                     }
@@ -201,7 +196,6 @@ impl Lmh38 {
             up32(ceps),
             0.0,
         ];
-        let t_code = t0.elapsed().as_secs_f64();
         let opts = CompileOptions::new();
         opts.set_fast_math_enabled(false); // IEEE ops, no reassociation: the error analysis relies on it
         opts.set_language_version(MTLLanguageVersion::V3_1);
@@ -225,14 +219,12 @@ impl Lmh38 {
             None => (buf(dev, w.qs), buf(dev, w.sb)),
         };
         let st0 = [0x007F_FFFFu32; 16];
-        let s = Lmh38 {
+        Lmh38 {
             p_rot: mk("k_rot"),
             p_tok: mk("k_tok"),
             p_s0,
             p_s1x,
             p_fin: mk("k_final"),
-            p_dense: mk("k_dense"),
-            p_logits: mk("k_logits"),
             a: buf(dev, &cal.a16),
             stg: buf(dev, &stg),
             dmap: buf(dev, &dmap),
@@ -250,11 +242,7 @@ impl Lmh38 {
             e0: zbuf(dev, VP * 4),
             tokc: zbuf(dev, 16 * 4),
             mult: zbuf(dev, MSLOT * 4),
-            info: String::new(),
-        };
-        let info = format!("lmh38: V={V} D={D} | stage-0 plane {:.1} MB (+n0 {:.1}), 3 refine planes {:.1} MB each, rotation {:.1} MB, dense {:.1} MB | ymax {ymax:.3} wmax {wmax:.3} amax {amax:.3} |I-BA| {eps_inv:.1e} | built in {:.1}s (inverse {t_inv:.1}s, codes {:.1}s)",
-            (VP * 512) as f64 / 1e6, (VP * 4) as f64 / 1e6, (VP * 256) as f64 / 1e6, (D * D * 2) as f64 / 1e6, (V * ROWB) as f64 / 1e6, t0.elapsed().as_secs_f64(), t_code - t_inv);
-        Lmh38 { info, ..s }
+        }
     }
 
     fn bind_all(
@@ -347,64 +335,5 @@ impl Lmh38 {
         out_off: u64,
     ) {
         self.encode_upto(e, x, x_off, out, out_off, 5)
-    }
-    /// dense reference: every row through the same `affrow`, argmax (ties -> lowest row). 2 dispatches.
-    pub fn encode_dense(
-        &self,
-        e: &ComputeCommandEncoderRef,
-        x: &BufferRef,
-        x_off: u64,
-        out: &BufferRef,
-        out_off: u64,
-    ) {
-        self.bind_all(e, x, x_off, out, out_off);
-        crate::eng::bar(e); // Q38_CONC: order after the previous dispatch (no-op on serial)
-        e.set_compute_pipeline_state(&self.p_dense);
-        e.dispatch_thread_groups(MTLSize::new(NTGD as u64, 1, 1), MTLSize::new(256, 1, 1));
-        self.enc_final(e, NTGD, false);
-    }
-    /// dense logits (original row order) into `lg` (V floats)
-    pub fn encode_logits(
-        &self,
-        e: &ComputeCommandEncoderRef,
-        x: &BufferRef,
-        x_off: u64,
-        lg: &BufferRef,
-    ) {
-        self.bind_all(e, x, x_off, lg, 0);
-        crate::eng::bar(e); // Q38_CONC: order after the previous dispatch (no-op on serial)
-        e.set_compute_pipeline_state(&self.p_logits);
-        e.set_buffer(12, Some(lg), 0);
-        e.dispatch_thread_groups(MTLSize::new(NTGD as u64, 1, 1), MTLSize::new(256, 1, 1));
-    }
-    /// per-token constants of the last call: tokc [K0..3, X0..3, C0..3]
-    pub fn tokc(&self) -> [f32; 12] {
-        let p = self.tokc.contents() as *const f32;
-        let mut o = [0f32; 12];
-        for i in 0..12 {
-            o[i] = unsafe { *p.add(i) }
-        }
-        o
-    }
-    pub fn l_value(&self) -> f32 {
-        let u = unsafe { *(self.st.contents() as *const u32) };
-        f32::from_bits(if u >> 31 != 0 { u & 0x7FFF_FFFF } else { !u })
-    }
-    /// cumulative survivor counters [stage-1 in, stage-2 in, stage-3 in, exact] since the last reset
-    pub fn stats(&self) -> [u32; 4] {
-        let p = self.st.contents() as *const u32;
-        unsafe { [*p.add(8), *p.add(9), *p.add(10), *p.add(11)] }
-    }
-    pub fn reset_stats(&self) {
-        let p = self.st.contents() as *mut u32;
-        unsafe {
-            for i in 8..16 {
-                *p.add(i) = 0
-            }
-        }
-    }
-    /// bytes a call reads: rotation + stage-0 plane + n0 + e0 (write+read) + 256 B per survivor record + exact rows
-    pub fn bytes_model(s: [f64; 4]) -> f64 {
-        (D * D * 2 + VP * (512 + 4 + 8)) as f64 + (s[0] + s[1] + s[2]) * 256.0 + s[3] * ROWB as f64
     }
 }

@@ -40,6 +40,10 @@ def test_paired_bootstrap_ratio_detects_improvement() -> None:
     )
     assert ev.point_estimate < 0.0
 
+    for bad_n in (0, -5, False):
+        with pytest.raises(ValueError, match="n_boot must be an int >= 1"):
+            paired_bootstrap_ratio(cand, ref, n_boot=bad_n)
+
 
 def test_cli_version() -> None:
     assert cli_main(["--version"]) == 0

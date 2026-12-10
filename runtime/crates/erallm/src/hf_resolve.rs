@@ -164,6 +164,92 @@ fn materialize_regular_file(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+const MAX_SNAPSHOT_DEPTH: usize = 16;
+
+fn snapshot_tree_has_symlink(dir: &Path, depth: usize) -> Result<bool> {
+    if depth > MAX_SNAPSHOT_DEPTH {
+        bail!(
+            "snapshot directory '{}' exceeds maximum nesting depth {MAX_SNAPSHOT_DEPTH}",
+            dir.display()
+        );
+    }
+    let entries = fs::read_dir(dir)
+        .with_context(|| format!("read snapshot directory '{}'", dir.display()))?;
+    for entry in entries {
+        let entry =
+            entry.with_context(|| format!("iterate snapshot directory '{}'", dir.display()))?;
+        let path = entry.path();
+        let ft = fs::symlink_metadata(&path)
+            .with_context(|| format!("inspect '{}'", path.display()))?
+            .file_type();
+        if ft.is_symlink() {
+            return Ok(true);
+        }
+        if ft.is_dir() && snapshot_tree_has_symlink(&path, depth + 1)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn materialize_snapshot_tree(
+    src_dir: &Path,
+    dst_dir: &Path,
+    canon_blobs: &Path,
+    depth: usize,
+) -> Result<()> {
+    if depth > MAX_SNAPSHOT_DEPTH {
+        bail!(
+            "snapshot directory '{}' exceeds maximum nesting depth {MAX_SNAPSHOT_DEPTH}",
+            src_dir.display()
+        );
+    }
+    let entries = fs::read_dir(src_dir)
+        .with_context(|| format!("read snapshot directory '{}'", src_dir.display()))?;
+    for entry in entries {
+        let entry =
+            entry.with_context(|| format!("iterate snapshot directory '{}'", src_dir.display()))?;
+        let entry_path = entry.path();
+        let ft = fs::symlink_metadata(&entry_path)
+            .with_context(|| format!("inspect '{}'", entry_path.display()))?
+            .file_type();
+        let dst_path = dst_dir.join(entry.file_name());
+        if ft.is_symlink() {
+            let resolved = fs::canonicalize(&entry_path)
+                .with_context(|| format!("resolve snapshot symlink '{}'", entry_path.display()))?;
+            if !resolved.starts_with(canon_blobs) {
+                bail!(
+                    "refusing snapshot symlink '{}' pointing outside repository blobs/ ('{}')",
+                    entry_path.display(),
+                    resolved.display()
+                );
+            }
+            if !fs::metadata(&resolved)?.is_file() {
+                bail!(
+                    "snapshot symlink '{}' does not point to a regular file",
+                    entry_path.display()
+                );
+            }
+            materialize_regular_file(&resolved, &dst_path)?;
+        } else if ft.is_file() {
+            materialize_regular_file(&entry_path, &dst_path)?;
+        } else if ft.is_dir() {
+            if let Ok(m) = fs::symlink_metadata(&dst_path) {
+                if m.file_type().is_symlink() || !m.is_dir() {
+                    bail!(
+                        "refusing to use non-directory materialized path '{}'",
+                        dst_path.display()
+                    );
+                }
+            }
+            fs::create_dir_all(&dst_path)
+                .with_context(|| format!("create '{}'", dst_path.display()))?;
+            materialize_snapshot_tree(&entry_path, &dst_path, canon_blobs, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
 /// Ensure a resolved Hugging Face snapshot directory contains regular (non-symlink) files so
 /// fail-closed `erallm_format::open_checkpoint` can load it without weakening symlink checks.
 ///
@@ -174,19 +260,8 @@ fn materialize_regular_file(src: &Path, dst: &Path) -> Result<()> {
 pub fn materialize_hf_snapshot(snapshot_dir: &Path) -> Result<PathBuf> {
     let manifest_lmeta = fs::symlink_metadata(snapshot_dir.join("manifest.json"))
         .with_context(|| format!("inspect '{}'", snapshot_dir.join("manifest.json").display()))?;
-    let mut needs_materialization = !manifest_lmeta.file_type().is_file();
-    let entries: Vec<fs::DirEntry> = fs::read_dir(snapshot_dir)
-        .with_context(|| format!("read snapshot directory '{}'", snapshot_dir.display()))?
-        .collect::<std::io::Result<Vec<_>>>()
-        .with_context(|| format!("iterate snapshot directory '{}'", snapshot_dir.display()))?;
-    if !needs_materialization {
-        for entry in &entries {
-            if fs::symlink_metadata(entry.path())?.file_type().is_symlink() {
-                needs_materialization = true;
-                break;
-            }
-        }
-    }
+    let needs_materialization =
+        !manifest_lmeta.file_type().is_file() || snapshot_tree_has_symlink(snapshot_dir, 0)?;
     if !needs_materialization {
         return Ok(snapshot_dir.to_path_buf());
     }
@@ -248,34 +323,7 @@ pub fn materialize_hf_snapshot(snapshot_dir: &Path) -> Result<PathBuf> {
     }
     fs::create_dir_all(&mat_dir).with_context(|| format!("create '{}'", mat_dir.display()))?;
 
-    for entry in &entries {
-        let entry_path = entry.path();
-        let lmeta = fs::symlink_metadata(&entry_path)?;
-        let ft = lmeta.file_type();
-        let src_file = if ft.is_symlink() {
-            let resolved = fs::canonicalize(&entry_path)
-                .with_context(|| format!("resolve snapshot symlink '{}'", entry_path.display()))?;
-            if !resolved.starts_with(&canon_blobs) {
-                bail!(
-                    "refusing snapshot symlink '{}' pointing outside repository blobs/ ('{}')",
-                    entry_path.display(),
-                    resolved.display()
-                );
-            }
-            if !fs::metadata(&resolved)?.is_file() {
-                bail!(
-                    "snapshot symlink '{}' does not point to a regular file",
-                    entry_path.display()
-                );
-            }
-            resolved
-        } else if ft.is_file() {
-            entry_path
-        } else {
-            continue;
-        };
-        materialize_regular_file(&src_file, &mat_dir.join(entry.file_name()))?;
-    }
+    materialize_snapshot_tree(snapshot_dir, &mat_dir, &canon_blobs, 0)?;
 
     if !fs::symlink_metadata(mat_dir.join("manifest.json")).is_ok_and(|m| m.file_type().is_file()) {
         bail!(

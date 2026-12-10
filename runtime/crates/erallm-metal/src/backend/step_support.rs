@@ -538,7 +538,6 @@ fn load_model_under_lock(
     }
     crate::model_cfg::init_global_cfg(incoming_mcfg);
     restore_mutable_q38c_globals(&incoming_profile);
-    crate::eng::install_gpu_guards();
     let pf_pin = crate::prefill::PrefillMGuard::pin(chunk_m);
     let bmax_pin = crate::eng::BmaxPinGuard::pin(w6.bmax_raw);
     let alloc_m = crate::prefill::prefill_m();

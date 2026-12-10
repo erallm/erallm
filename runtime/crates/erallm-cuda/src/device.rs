@@ -662,17 +662,19 @@ impl CudaStepDevice {
             &MtpAvailability::from_checkpoint(bundle.checkpoint()),
             spec_env,
         )?;
-        let view = view_bufs.as_view(&rope, host_ctx, has_ple, spec_cfg.load_mtp);
+        let borrowed_view = view_bufs.as_view(&rope, host_ctx, has_ple, spec_cfg.load_mtp);
+        let view = borrowed_view.as_raw();
 
         let dev_contention = contention_for_device(spec.device_id);
         dev_contention.bump();
         let _create_cg = dev_contention.begin_op();
         let mut err_buf = [0 as c_char; ERR_BUF_CAP];
-        // SAFETY: `view` borrows `view_bufs`, `rope`, `bundle` mmaps, and `host_state` for the
-        // duration of `erallm_cuda_engine_create_v2`; `host_state` outlives `engine`.
+        // SAFETY: `view` borrows `borrowed_view`, `view_bufs`, `rope`, `bundle` mmaps, and
+        // `host_state` for the duration of `erallm_cuda_engine_create_v2`; `host_state` outlives `engine`.
         let raw = unsafe { erallm_cuda_engine_create_v2(&view, err_buf.as_mut_ptr(), ERR_BUF_CAP) };
         drop(_create_cg);
 
+        drop(borrowed_view);
         drop(view_bufs);
         drop(rope);
         let _ = bundle.advise_dontneed_all();

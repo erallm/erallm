@@ -29,7 +29,7 @@ The root `pyproject.toml` manages three pure-Python/optional-CUDA packages with 
 | Package | Path | Allowed Internal Imports | Heavy Optional Extras |
 |---|---|---|---|
 | `erallm-format` | `format/python` | None (leaf) | None (stdlib only) |
-| `erallm-quant` | `quant` | `erallm_format` | `[torch]` (tested with CPU-only `torch` wheel in the `python-torch` CI job; omitted in base `python` CI and local `check.sh full`) |
+| `erallm-quant` | `quant` | `erallm_format` | `[torch]` (tested with CPU-only `torch` wheel in the `python-torch` CI job; omitted in base `python` CI and local `check.sh full`), `[cuda]` (`torch`, `triton`, `nvidia-ml-py`) |
 | `erallm-eval` | `eval` | `erallm_format` | None |
 
 ## Cross-Language Format Conformance Seam

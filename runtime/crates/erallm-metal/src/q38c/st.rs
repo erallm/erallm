@@ -369,66 +369,6 @@ fn try_resolve(
     Ok(t)
 }
 
-/// An MLX affine-quantized matrix: weight [N, K*bits/32] u32, scales/biases [N, K/gs] bf16. w = s*q + b.
-pub struct QMat<'a> {
-    pub n: usize,
-    pub k: usize,
-    pub bits: usize,
-    pub gs: usize,
-    pub q: &'a [u8],
-    pub s: &'a [u8],
-    pub b: &'a [u8],
-}
-
-impl Store {
-    pub fn qmat(&self, base: &str, gs: usize) -> QMat<'_> {
-        let w = self.info(&format!("{base}.weight"));
-        let s = self.info(&format!("{base}.scales"));
-        let (n, wc, ng) = (
-            w.shape[w.shape.len() - 2],
-            w.shape[w.shape.len() - 1],
-            s.shape[s.shape.len() - 1],
-        );
-        let k = ng * gs;
-        let bits = wc * 32 / k;
-        QMat {
-            n,
-            k,
-            bits,
-            gs,
-            q: self.bytes(&format!("{base}.weight")),
-            s: self.bytes(&format!("{base}.scales")),
-            b: self.bytes(&format!("{base}.biases")),
-        }
-    }
-}
-
-impl Store {
-    /// stacked expert tensors [E, N, Kw] as one matrix of E*N rows (expert e = rows e*N .. (e+1)*N)
-    pub fn qmat_all(&self, base: &str, gs: usize) -> QMat<'_> {
-        let m = self.qmat(base, gs);
-        let w = self.info(&format!("{base}.weight"));
-        let n: usize = w.shape[..w.shape.len() - 1].iter().product();
-        QMat { n, ..m }
-    }
-}
-
-pub fn bf16(b: &[u8], i: usize) -> f32 {
-    f32::from_bits((u16::from_le_bytes([b[2 * i], b[2 * i + 1]]) as u32) << 16)
-}
-
-impl<'a> QMat<'a> {
-    /// exact dequantized element (f64 reference arithmetic downstream)
-    pub fn at(&self, r: usize, c: usize) -> f32 {
-        let per = 32 / self.bits;
-        let word = r * (self.k / per) + c / per;
-        let u = u32::from_le_bytes(self.q[4 * word..4 * word + 4].try_into().unwrap());
-        let q = (u >> ((c % per) * self.bits)) & ((1u32 << self.bits) - 1);
-        let g = r * (self.k / self.gs) + c / self.gs;
-        bf16(self.s, g) * q as f32 + bf16(self.b, g)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{checked_embed_bits, checked_tensor_range, try_resolve, TInfo, EMB};

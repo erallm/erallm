@@ -88,10 +88,10 @@ pub fn host_wait(ev: &SharedEventRef, v: u64, what: &str) {
     }
 }
 
-/// fatal-signal / panic guards (call once at startup): SIGTERM, SIGINT, SIGHUP, SIGABRT (incl. a Metal validation
-/// abort), SIGSEGV, SIGBUS, SIGILL, SIGFPE signal every registered loop event to EV_RELEASE, then re-raise with the
-/// default action. setSignaledValue is not async-signal-safe; it runs only on the way to process death, as a last
-/// resort for overlap mode. SIGKILL cannot be caught: the default host-gated mode is the protection there.
+/// Fatal-crash / panic guards for standalone legacy GPU overlap loops (`gen_x`): never touches
+/// termination signals (`SIGTERM`, `SIGINT`, `SIGHUP`) so callers such as `erallm serve` keep
+/// graceful shutdown handlers intact, and skips any crash signal that already has a non-`SIG_DFL`
+/// handler installed.
 pub fn install_gpu_guards() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -108,9 +108,6 @@ pub fn install_gpu_guards() {
             }
         }
         for s in [
-            libc::SIGTERM,
-            libc::SIGINT,
-            libc::SIGHUP,
             libc::SIGABRT,
             libc::SIGSEGV,
             libc::SIGBUS,
@@ -118,6 +115,12 @@ pub fn install_gpu_guards() {
             libc::SIGFPE,
         ] {
             unsafe {
+                let mut cur: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(s, std::ptr::null(), &mut cur) != 0
+                    || cur.sa_sigaction != libc::SIG_DFL
+                {
+                    continue;
+                }
                 let mut sa: libc::sigaction = std::mem::zeroed();
                 sa.sa_sigaction = on_fatal as extern "C" fn(libc::c_int) as usize;
                 sa.sa_flags = libc::SA_RESETHAND | libc::SA_ONSTACK;

@@ -6,7 +6,7 @@
 
 All three active workflows under `.github/workflows/` are validated against `scripts/hygiene_checks.py config` (40-char SHA-pinned actions, least-privilege permissions, GitHub-hosted runners, explicit `timeout-minutes`, and `concurrency`) and match `RELEASE_WORKFLOWS_WRITE_ALLOWLIST`.
 
-## One-time setup checklist before activating
+## Initial setup and verification reference
 
 1. **GitHub repository protection:**
    - Create a tag ruleset restricting creation, update, and deletion of `v*` tags to release maintainers only.
@@ -29,7 +29,7 @@ All three active workflows under `.github/workflows/` are validated against `scr
      7. `cargo publish --locked -p erallm-server`
      8. `cargo publish --locked -p erallm`
    - Wait for each layer to appear in the sparse index before publishing the next layer.
-   - After first publish, register the GitHub Actions Trusted Publisher (`erallm/erallm`, `release-rust.yml`, environment `release`) on every crate, add a GitHub team owner (`cargo owner --add github:erallm:<team>`) once a team exists, and revoke the bootstrap API token immediately. Enable **Trusted Publishing only** on each crate after `v0.1.2` completes the first end-to-end OIDC publish via `.github/workflows/release-rust.yml`.
+   - After first publish, register the GitHub Actions Trusted Publisher (`erallm/erallm`, `release-rust.yml`, environment `release`) on every crate, add a GitHub team owner (`cargo owner --add github:erallm:<team>`) once a team exists, revoke the bootstrap API token, and keep **Trusted Publishing only** enabled on each crate (active since `v0.1.2` via `.github/workflows/release-rust.yml`).
 4. **Verify active workflows:**
    - All three release workflows are active under `.github/workflows/` (`release-python.yml`, `release-rust.yml`, `release-binaries.yml`). Run `./scripts/check.sh fast` after any workflow edit to confirm policy checks pass.
 

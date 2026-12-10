@@ -463,7 +463,7 @@ def _select_calib_windows_core(
         if not added:
             break
 
-    if (not select_all) and len(picked_interleaved) < target_seqs:
+    if not picked_interleaved or ((not select_all) and len(picked_interleaved) < target_seqs):
         raise RuntimeError(
             f"Clean calibration pool exhausted after public_kld filtering: got {len(picked_interleaved)} < requested {target_seqs} "
             f"(skipped_by_dom={skipped_by_dom})"

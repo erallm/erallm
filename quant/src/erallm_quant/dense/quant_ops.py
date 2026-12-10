@@ -98,7 +98,6 @@ def pack_affine_gptq_bf16_u16(
             return rtn_pack
 
         W = W_orig.clone()
-        W_q_dec = torch_mod.empty_like(W)
         q_codes = torch_mod.empty((n_rows, k_cols), dtype=torch_mod.int64, device=dev)
         scales_u16_t = torch_mod.empty((n_rows, ng), dtype=torch_mod.int16, device=dev)
         biases_u16_t = torch_mod.empty((n_rows, ng), dtype=torch_mod.int16, device=dev)
@@ -135,7 +134,6 @@ def pack_affine_gptq_bf16_u16(
                 )
                 q_val = s_cur * q_int + b_cur
                 q_codes[:, col] = q_int.to(torch_mod.int64)
-                W_q_dec[:, col] = q_val
                 d_jj = Hinv1[j, j].clamp(min=1e-30)
                 err_j = (w_col - q_val) / d_jj
                 Err1[:, j] = err_j
@@ -177,7 +175,7 @@ def pack_affine_gptq_bf16_u16(
         ).to(dev)
         E_rtn = W_rtn_dec - W_orig
         err_rtn = float(((E_rtn @ H) * E_rtn).sum().item())
-        del W_orig, H, H_work, Hinv_u, W, W_q_dec, W_gptq_dec, E_gptq, W_rtn_dec, E_rtn
+        del W_orig, H, H_work, Hinv_u, W, W_gptq_dec, E_gptq, W_rtn_dec, E_rtn
 
         if (
             (not math.isfinite(err_gptq))

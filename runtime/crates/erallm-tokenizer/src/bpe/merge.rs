@@ -184,6 +184,21 @@ pub(super) fn build_merge_tables(
     })
 }
 
+type MergeCandidate = (u32, usize, u32, usize, u32);
+
+/// Reusable per-`encode` scratch buffers for `BpeTokenizer::bpe_encode_piece_into`.
+#[derive(Default)]
+pub(super) struct BpeScratch {
+    sym: Vec<u32>,
+    prev: Vec<i32>,
+    next: Vec<i32>,
+    alive: Vec<bool>,
+    ver: Vec<u32>,
+    heap: BinaryHeap<Reverse<MergeCandidate>>,
+    batch: Vec<(usize, u32, usize, u32)>,
+    merged_nodes: Vec<usize>,
+}
+
 impl BpeTokenizer {
     #[inline]
     pub(super) fn push_sym(&self, sym: u32, out: &mut Vec<u32>) {
@@ -195,7 +210,12 @@ impl BpeTokenizer {
     }
 
     /// Integer-ID `O(L log L)` BPE merge using a doubly-linked list + batched-rank min-heap.
-    pub(crate) fn bpe_encode_piece_into(&self, piece: &str, out: &mut Vec<u32>) {
+    pub(super) fn bpe_encode_piece_into(
+        &self,
+        piece: &str,
+        out: &mut Vec<u32>,
+        scratch: &mut BpeScratch,
+    ) {
         let bytes = piece.as_bytes();
         let n = bytes.len();
         if n == 0 {
@@ -205,26 +225,35 @@ impl BpeTokenizer {
             self.push_sym(self.byte_sym[usize::from(bytes[0])], out);
             return;
         }
-        let mut sym: Vec<u32> = bytes
-            .iter()
-            .map(|&b| self.byte_sym[usize::from(b)])
-            .collect();
-        let mut prev: Vec<i32> = (0..n).map(|i| i as i32 - 1).collect();
-        let mut next: Vec<i32> = (0..n)
-            .map(|i| if i + 1 < n { (i + 1) as i32 } else { -1 })
-            .collect();
-        let mut alive: Vec<bool> = vec![true; n];
-        let mut ver: Vec<u32> = vec![0; n];
-        type MergeCandidate = (u32, usize, u32, usize, u32);
-        let mut heap: BinaryHeap<Reverse<MergeCandidate>> = BinaryHeap::with_capacity(n);
+        let BpeScratch {
+            sym,
+            prev,
+            next,
+            alive,
+            ver,
+            heap,
+            batch,
+            merged_nodes,
+        } = scratch;
+        sym.clear();
+        sym.extend(bytes.iter().map(|&b| self.byte_sym[usize::from(b)]));
+        prev.clear();
+        prev.extend((0..n).map(|i| i as i32 - 1));
+        next.clear();
+        next.extend((0..n).map(|i| if i + 1 < n { (i + 1) as i32 } else { -1 }));
+        alive.clear();
+        alive.resize(n, true);
+        ver.clear();
+        ver.resize(n, 0);
+        heap.clear();
+        batch.clear();
+        merged_nodes.clear();
         for i in 0..(n - 1) {
             let key = (u64::from(sym[i]) << 32) | u64::from(sym[i + 1]);
             if let Some(&(rank, _)) = self.pair_merges.get(&key) {
                 heap.push(Reverse((rank, i, 0, i + 1, 0)));
             }
         }
-        let mut batch: Vec<(usize, u32, usize, u32)> = Vec::new();
-        let mut merged_nodes: Vec<usize> = Vec::new();
         while let Some(Reverse((rank, l0, lv0, r0, rv0))) = heap.pop() {
             if !alive[l0] || !alive[r0] || ver[l0] != lv0 || ver[r0] != rv0 || next[l0] != r0 as i32
             {
@@ -249,7 +278,7 @@ impl BpeTokenizer {
                 }
             }
             merged_nodes.clear();
-            for &(l, lv, r, rv) in &batch {
+            for &(l, lv, r, rv) in batch.iter() {
                 if !alive[l] || !alive[r] || ver[l] != lv || ver[r] != rv || next[l] != r as i32 {
                     continue;
                 }
@@ -263,7 +292,7 @@ impl BpeTokenizer {
                 }
                 merged_nodes.push(l);
             }
-            for &l in &merged_nodes {
+            for &l in merged_nodes.iter() {
                 let pl = prev[l];
                 if pl >= 0 {
                     let p = pl as usize;

@@ -49,14 +49,13 @@ impl<'a> Enc<'a> {
     /// Q38_IXSCM fused score of the M tokens and the R72 Q38_IXTOPK3 grid select; returns (fused, grid3)
     fn attn_qsa_select_m(&self, cx: &AttnCx) -> (bool, bool) {
         let (s, mt) = (cx.s, cx.st.m);
-        let fused =
-            cx.bx.is_none() && cx.bmx.is_none() && mt > 1 && mt <= MMAX && crate::qsa::scm_on();
+        let fused = mt > 1 && mt <= MMAX && crate::qsa::scm_on();
         if fused {
             let (_, co, _, _, _, tik, _) = cx.tok(0);
             let cnt = (cx.tok(mt - 1).0 + 1) / 4;
             let e = self.b("k_ix_score_m");
             e.set_compute_pipeline_state(&self.k.ps["k_ix_score_m"]);
-            for (i, (b, o)) in [(&*s.iq, 0u64), (tik, 0), (&*s.isc, 0), (cx.tctl(0), co)]
+            for (i, (b, o)) in [(&*s.iq, 0u64), (tik, 0), (&*s.isc, 0), (&*s.ctl, co)]
                 .iter()
                 .enumerate()
             {
@@ -77,7 +76,7 @@ impl<'a> Enc<'a> {
             for (i, (b, o)) in [
                 (&*s.isc, (4 * t0 * (tmax() / 4)) as u64),
                 (&*s.isel, (4 * t0 * crate::qsa::topk()) as u64),
-                (cx.tctl(t0), co),
+                (&*s.ctl, co),
             ]
             .iter()
             .enumerate()
@@ -125,7 +124,7 @@ impl<'a> Enc<'a> {
                 (tkc, 0),
                 (tvc, 0),
                 (&*s.xo, 0),
-                (cx.tctl(0), co),
+                (&*s.ctl, co),
             ]
             .iter()
             .enumerate()
@@ -155,7 +154,7 @@ impl<'a> Enc<'a> {
                 (&*s.iq, (4 * ixq * t) as u64),
                 (tik, 0),
                 (&*s.isc, 0),
-                (cx.tctl(t), co),
+                (&*s.ctl, co),
             ]
             .iter()
             .enumerate()
@@ -174,7 +173,7 @@ impl<'a> Enc<'a> {
         };
         let e = self.b(tkn);
         e.set_compute_pipeline_state(&self.k.ps[tkn]);
-        for (i, (b, o)) in [(&*s.isc, sco), (&*s.isel, slo), (cx.tctl(t), co)]
+        for (i, (b, o)) in [(&*s.isc, sco), (&*s.isel, slo), (&*s.ctl, co)]
             .iter()
             .enumerate()
         {
@@ -199,7 +198,7 @@ impl<'a> Enc<'a> {
         let (p, co, tt, tkc, tvc, _, _) = cx.tok(t);
         // R71 Q38_QSA_SPLIT: single-stream sparse tokens split their keys over S threadgroups per head + k_qsa_comb
         let sk = crate::qsa::qsa_split();
-        let skon = sk > 0 && cx.bx.is_none() && cx.bmx.is_none() && crate::qsa::sparse(p);
+        let skon = sk > 0 && crate::qsa::sparse(p);
         let kq = akn(
             cx.ly.idx,
             if skon {
@@ -217,7 +216,7 @@ impl<'a> Enc<'a> {
             (tkc, 0),
             (tvc, 0),
             (&*s.xo, 0),
-            (cx.tctl(t), co),
+            (&*s.ctl, co),
         ]
         .iter()
         .enumerate()

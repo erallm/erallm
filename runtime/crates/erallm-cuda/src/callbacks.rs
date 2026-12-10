@@ -267,18 +267,75 @@ pub(crate) unsafe extern "C" fn rust_ple_step_batch_bf16(
     .unwrap_or(-1)
 }
 
-/// Owned C-ABI backing storage that keeps all pointers in [`ErallmCudaBundleView`] alive during
-/// `erallm_cuda_engine_create_v2` and releases borrows of `CheckpointBundle` immediately on drop.
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+struct OwnedTensorEntry {
+    name: CString,
+    data: *const u8,
+    nbytes: usize,
+    dtype: i32,
+    ndim: i32,
+    shape: [i64; 4],
+}
+
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+struct OwnedQuantEntry {
+    name: CString,
+    bits: i32,
+    group_size: i32,
+}
+
+/// Owned C-ABI backing storage that keeps all `CString` / metadata buffers alive during
+/// `erallm_cuda_engine_create_v2` without pre-storing raw pointers into movable `Box`/`CString`s.
 #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
 pub(crate) struct OwnedBundleViewBuffers {
     config: ErallmCudaModelConfig,
     layer_is_linear: Vec<u8>,
     layer_has_ple: Vec<u8>,
-    _tensor_names: Vec<CString>,
-    _frt1_cache_bytes: Box<[u8]>,
+    tensors: Vec<OwnedTensorEntry>,
+    frt1_cache: Option<(CString, Box<[u8]>)>,
+    quant_overrides: Vec<OwnedQuantEntry>,
+}
+
+/// Non-moving view guard whose raw pointers are derived strictly from `&'a OwnedBundleViewBuffers`.
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+pub(crate) struct BorrowedBundleView<'a> {
+    config: ErallmCudaModelConfig,
+    layer_is_linear: &'a [u8],
+    layer_has_ple: &'a [u8],
+    rope_cos: &'a [f32],
+    rope_sin: &'a [f32],
     tensors: Vec<ErallmCudaTensorView>,
-    _quant_names: Vec<CString>,
     quant_overrides: Vec<ErallmCudaQuantHint>,
+    host_ctx: *mut c_void,
+    has_ple: bool,
+    load_mtp: bool,
+}
+
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+impl BorrowedBundleView<'_> {
+    pub(crate) fn as_raw(&self) -> ErallmCudaBundleView {
+        ErallmCudaBundleView {
+            config: self.config,
+            layer_is_linear: self.layer_is_linear.as_ptr(),
+            layer_has_ple: self.layer_has_ple.as_ptr(),
+            rope_cos: self.rope_cos.as_ptr(),
+            rope_sin: self.rope_sin.as_ptr(),
+            rope_len: self.rope_cos.len(),
+            tensors: self.tensors.as_ptr(),
+            num_tensors: self.tensors.len(),
+            quant_overrides: if self.quant_overrides.is_empty() {
+                std::ptr::null()
+            } else {
+                self.quant_overrides.as_ptr()
+            },
+            num_quant_overrides: self.quant_overrides.len(),
+            host_ctx: self.host_ctx,
+            embed_lookup_bf16: Some(rust_embed_lookup_bf16),
+            ple_step_batch_bf16: self.has_ple.then_some(rust_ple_step_batch_bf16),
+            mtp_enabled: i32::from(self.load_mtp),
+            reserved_flags: 0,
+        }
+    }
 }
 
 #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
@@ -299,8 +356,7 @@ impl OwnedBundleViewBuffers {
             .map(|&b| u8::from(b))
             .collect();
 
-        let mut tensor_names = Vec::with_capacity(bundle.store().len() + 1);
-        let mut tensors = Vec::with_capacity(bundle.store().len() + 1);
+        let mut tensors = Vec::with_capacity(bundle.store().len());
         for (name, desc, bytes) in bundle.store().iter_tensors() {
             validate_checkpoint_tensor_name(name)?;
             let Some(cuda_dtype) = dtype_name_to_cuda(&desc.dtype_name) else {
@@ -318,15 +374,14 @@ impl OwnedBundleViewBuffers {
                     RuntimeError::Format(format!("tensor '{name}' dim {dim} overflows i64"))
                 })?;
             }
-            tensors.push(ErallmCudaTensorView {
-                name: c_name.as_ptr(),
+            tensors.push(OwnedTensorEntry {
+                name: c_name,
                 data: bytes.as_ptr(),
                 nbytes: bytes.len(),
                 dtype: cuda_dtype,
                 ndim: desc.shape.len() as i32,
                 shape,
             });
-            tensor_names.push(c_name);
         }
 
         let frt1_cache_bytes: Box<[u8]> = frt1_cache_path
@@ -334,22 +389,15 @@ impl OwnedBundleViewBuffers {
             .filter(|s| !s.is_empty() && !s.as_bytes().contains(&0))
             .map(|s| s.as_bytes().to_vec().into_boxed_slice())
             .unwrap_or_default();
-        if !frt1_cache_bytes.is_empty() {
-            let c_name = CString::new(RESERVED_FRT1_CACHE_PATH_KEY).expect("static key has no NUL");
-            let len_i64 = i64::try_from(frt1_cache_bytes.len())
+        let frt1_cache = if !frt1_cache_bytes.is_empty() {
+            i64::try_from(frt1_cache_bytes.len())
                 .map_err(|_| RuntimeError::Config("FRT1 cache path length overflows i64".into()))?;
-            tensors.push(ErallmCudaTensorView {
-                name: c_name.as_ptr(),
-                data: frt1_cache_bytes.as_ptr(),
-                nbytes: frt1_cache_bytes.len(),
-                dtype: ERALLM_CUDA_DTYPE_U8,
-                ndim: 1,
-                shape: [len_i64, 0, 0, 0],
-            });
-            tensor_names.push(c_name);
-        }
+            let c_name = CString::new(RESERVED_FRT1_CACHE_PATH_KEY).expect("static key has no NUL");
+            Some((c_name, frt1_cache_bytes))
+        } else {
+            None
+        };
 
-        let mut quant_names = Vec::with_capacity(bundle.quant_overrides().len());
         let mut quant_overrides = Vec::with_capacity(bundle.quant_overrides().len());
         for (name, hint) in bundle.quant_overrides() {
             let c_name = CString::new(name.as_str()).map_err(|_| {
@@ -357,53 +405,72 @@ impl OwnedBundleViewBuffers {
                     "quant override '{name}' contains interior NUL byte"
                 ))
             })?;
-            quant_overrides.push(ErallmCudaQuantHint {
-                name: c_name.as_ptr(),
+            quant_overrides.push(OwnedQuantEntry {
+                name: c_name,
                 bits: to_i32(hint.bits, "quant_override.bits")?,
                 group_size: to_i32(hint.group_size, "quant_override.group_size")?,
             });
-            quant_names.push(c_name);
         }
 
         Ok(Self {
             config,
             layer_is_linear,
             layer_has_ple,
-            _tensor_names: tensor_names,
-            _frt1_cache_bytes: frt1_cache_bytes,
             tensors,
-            _quant_names: quant_names,
+            frt1_cache,
             quant_overrides,
         })
     }
 
-    pub(crate) fn as_view(
-        &self,
-        rope: &RopeTable,
+    pub(crate) fn as_view<'a>(
+        &'a self,
+        rope: &'a RopeTable,
         host_ctx: *mut c_void,
         has_ple: bool,
         load_mtp: bool,
-    ) -> ErallmCudaBundleView {
-        ErallmCudaBundleView {
+    ) -> BorrowedBundleView<'a> {
+        let mut tensors =
+            Vec::with_capacity(self.tensors.len() + usize::from(self.frt1_cache.is_some()));
+        for entry in &self.tensors {
+            tensors.push(ErallmCudaTensorView {
+                name: entry.name.as_ptr(),
+                data: entry.data,
+                nbytes: entry.nbytes,
+                dtype: entry.dtype,
+                ndim: entry.ndim,
+                shape: entry.shape,
+            });
+        }
+        if let Some((c_name, bytes)) = &self.frt1_cache {
+            tensors.push(ErallmCudaTensorView {
+                name: c_name.as_ptr(),
+                data: bytes.as_ptr(),
+                nbytes: bytes.len(),
+                dtype: ERALLM_CUDA_DTYPE_U8,
+                ndim: 1,
+                shape: [bytes.len() as i64, 0, 0, 0],
+            });
+        }
+        let quant_overrides = self
+            .quant_overrides
+            .iter()
+            .map(|entry| ErallmCudaQuantHint {
+                name: entry.name.as_ptr(),
+                bits: entry.bits,
+                group_size: entry.group_size,
+            })
+            .collect();
+        BorrowedBundleView {
             config: self.config,
-            layer_is_linear: self.layer_is_linear.as_ptr(),
-            layer_has_ple: self.layer_has_ple.as_ptr(),
-            rope_cos: rope.cos().as_ptr(),
-            rope_sin: rope.sin().as_ptr(),
-            rope_len: rope.cos().len(),
-            tensors: self.tensors.as_ptr(),
-            num_tensors: self.tensors.len(),
-            quant_overrides: if self.quant_overrides.is_empty() {
-                std::ptr::null()
-            } else {
-                self.quant_overrides.as_ptr()
-            },
-            num_quant_overrides: self.quant_overrides.len(),
+            layer_is_linear: &self.layer_is_linear,
+            layer_has_ple: &self.layer_has_ple,
+            rope_cos: rope.cos(),
+            rope_sin: rope.sin(),
+            tensors,
+            quant_overrides,
             host_ctx,
-            embed_lookup_bf16: Some(rust_embed_lookup_bf16),
-            ple_step_batch_bf16: has_ple.then_some(rust_ple_step_batch_bf16),
-            mtp_enabled: i32::from(load_mtp),
-            reserved_flags: 0,
+            has_ple,
+            load_mtp,
         }
     }
 }
@@ -538,5 +605,74 @@ mod tests {
             || nz(4),
             fail_first
         ));
+    }
+
+    #[test]
+    fn borrowed_bundle_view_derives_pointers_after_move() {
+        let payload = [0x11u8, 0x22, 0x33, 0x44];
+        let build_and_move = || OwnedBundleViewBuffers {
+            // SAFETY: `ErallmCudaModelConfig` is a `#[repr(C)]` POD struct of numeric scalars.
+            config: unsafe { std::mem::zeroed() },
+            layer_is_linear: vec![1],
+            layer_has_ple: vec![0],
+            tensors: vec![OwnedTensorEntry {
+                name: CString::new("layer.0.w").unwrap(),
+                data: payload.as_ptr(),
+                nbytes: payload.len(),
+                dtype: ERALLM_CUDA_DTYPE_U8,
+                ndim: 1,
+                shape: [payload.len() as i64, 0, 0, 0],
+            }],
+            frt1_cache: Some((
+                CString::new(RESERVED_FRT1_CACHE_PATH_KEY).unwrap(),
+                b"/cache/frt1.bin".to_vec().into_boxed_slice(),
+            )),
+            quant_overrides: vec![OwnedQuantEntry {
+                name: CString::new("layer.0.q").unwrap(),
+                bits: 8,
+                group_size: 64,
+            }],
+        };
+
+        let moved = build_and_move();
+        let rope = RopeTable::build(
+            &erallm_runtime::RopeConfig::Default {
+                theta: 10000.0,
+                rot_dim: 16,
+            },
+            4,
+        )
+        .unwrap();
+        let borrowed = moved.as_view(&rope, std::ptr::null_mut(), false, true);
+        let raw = borrowed.as_raw();
+        assert_eq!(raw.num_tensors, 2);
+        assert_eq!(raw.num_quant_overrides, 1);
+        assert_eq!(raw.mtp_enabled, 1);
+        // SAFETY: `raw` borrows `borrowed` and `moved`, both stationary for this block.
+        unsafe {
+            let tviews = std::slice::from_raw_parts(raw.tensors, raw.num_tensors);
+            assert_eq!(
+                std::ffi::CStr::from_ptr(tviews[0].name).to_str().unwrap(),
+                "layer.0.w"
+            );
+            assert_eq!(
+                std::slice::from_raw_parts(tviews[0].data, tviews[0].nbytes),
+                &payload
+            );
+            assert_eq!(
+                std::ffi::CStr::from_ptr(tviews[1].name).to_str().unwrap(),
+                RESERVED_FRT1_CACHE_PATH_KEY
+            );
+            assert_eq!(
+                std::slice::from_raw_parts(tviews[1].data, tviews[1].nbytes),
+                b"/cache/frt1.bin"
+            );
+            let qviews = std::slice::from_raw_parts(raw.quant_overrides, raw.num_quant_overrides);
+            assert_eq!(
+                std::ffi::CStr::from_ptr(qviews[0].name).to_str().unwrap(),
+                "layer.0.q"
+            );
+            assert_eq!((qviews[0].bits, qviews[0].group_size), (8, 64));
+        }
     }
 }

@@ -676,4 +676,66 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn checked_arithmetic_rejects_overflow_in_assets_constructors() {
+        let bf16_err = EmbedHostTable::from_bf16_rows(Vec::new(), usize::MAX, 2)
+            .expect_err("BF16 shape overflow must fail closed");
+        assert!(bf16_err.to_string().contains("overflow"), "{bf16_err}");
+
+        let aff_err =
+            EmbedHostTable::from_affine(Vec::new(), Vec::new(), Vec::new(), usize::MAX, 32, 4, 32)
+                .expect_err("affine shape overflow must fail closed");
+        assert!(aff_err.to_string().contains("overflow"), "{aff_err}");
+
+        let table = EmbedHostTable::from_bf16_rows(vec![0u16; 8], 2, 4).unwrap();
+        let mut out = [0.0f32; 4];
+        let hc_err = table
+            .lookup_one_hc_f32(0, usize::MAX, &mut out)
+            .expect_err("lookup_one_hc_f32 overflow must fail closed");
+        assert!(hc_err.to_string().contains("overflow"), "{hc_err}");
+
+        let huge_mul128 = (usize::MAX / 128) * 128;
+        let stq_err = StqTensorDescriptor::new("huge", huge_mul128, huge_mul128, 64)
+            .expect_err("StqTensorDescriptor byte length overflow must fail closed");
+        assert!(stq_err.to_string().contains("overflow"), "{stq_err}");
+
+        let mut hdr = Q4Ples1Header {
+            path: PathBuf::new(),
+            version: 1,
+            num_heads: 16,
+            head_dim: usize::MAX,
+            window_l: 15,
+            code_bits: 4,
+            code_bytes: 0,
+            scale_bits: 8,
+            flags: 0,
+            total_rows: 0,
+            codes_offset: 0,
+            scales_offset: 0,
+            trellis_digest: 0,
+            weight_scale: 1.0,
+            meta_crc32: 0,
+            head_mult_mask: [(0, 0); 16],
+            head_mean_fp8: Vec::new(),
+            head_mean_scale: [0.0; 16],
+            head_scale_lo_step: [(0.0, 0.0); 16],
+        };
+        let ple_err = hdr
+            .serialize_split_planes(&[], &[])
+            .expect_err("Q4PLES1 head_mean_fp8 size overflow must fail closed");
+        assert!(ple_err.to_string().contains("overflow"), "{ple_err}");
+
+        hdr.head_dim = 128;
+        hdr.head_mean_fp8 = vec![0u8; 16 * 128];
+        hdr.total_rows = usize::MAX;
+        hdr.code_bytes = 2;
+        let ple_codes_err = hdr
+            .serialize_split_planes(&[], &[])
+            .expect_err("Q4PLES1 codes size overflow must fail closed");
+        assert!(
+            ple_codes_err.to_string().contains("overflow"),
+            "{ple_codes_err}"
+        );
+    }
 }

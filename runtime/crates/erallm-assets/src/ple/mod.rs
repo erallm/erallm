@@ -463,13 +463,18 @@ impl Q4Ples1Header {
                 self.total_rows
             )));
         }
-        if self.head_mean_fp8.len() != 16 * self.head_dim {
+        let expect_mean_fp8 = 16usize
+            .checked_mul(self.head_dim)
+            .ok_or_else(|| FormatError::Contract("Q4PLES1 head_mean_fp8 size overflow".into()))?;
+        if self.head_mean_fp8.len() != expect_mean_fp8 {
             return Err(FormatError::Contract(
                 "Q4PLES1 head_mean_fp8 length mismatch".into(),
             ));
         }
         let codes_off = Self::codes_base_offset(self.head_dim);
-        let scales_off = codes_off + expect_codes;
+        let scales_off = codes_off
+            .checked_add(expect_codes)
+            .ok_or_else(|| FormatError::Contract("Q4PLES1 scales_off overflow".into()))?;
         let mut meta = Vec::with_capacity(Self::shared_meta_bytes(self.head_dim));
         for &(m, k) in &self.head_mult_mask {
             meta.extend_from_slice(&m.to_le_bytes());
@@ -492,7 +497,10 @@ impl Q4Ples1Header {
         }
         let ws_bits = 0u32;
 
-        let mut out = Vec::with_capacity(scales_off + self.total_rows);
+        let total_len = scales_off
+            .checked_add(self.total_rows)
+            .ok_or_else(|| FormatError::Contract("Q4PLES1 serialized size overflow".into()))?;
+        let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(&Q4PLES1_MAGIC);
         out.extend_from_slice(&self.version.to_le_bytes());
         out.extend_from_slice(&(self.num_heads as u16).to_le_bytes());

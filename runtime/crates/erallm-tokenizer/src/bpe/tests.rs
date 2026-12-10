@@ -108,6 +108,7 @@ fn bpe_tokenizer_roundtrip_special_ascii_utf8_cjk_and_streaming() {
 #[test]
 fn bpe_fast_heap_bit_exact_vs_sweep_and_fast_on_32kb_cjk() {
     let tok = make_synthetic_qwen4_tokenizer();
+    let mut scratch = BpeScratch::default();
     for piece in [
         "",
         "a",
@@ -121,7 +122,7 @@ fn bpe_fast_heap_bit_exact_vs_sweep_and_fast_on_32kb_cjk() {
         "🚀",
     ] {
         let mut got = Vec::new();
-        tok.bpe_encode_piece_into(piece, &mut got);
+        tok.bpe_encode_piece_into(piece, &mut got, &mut scratch);
         assert_eq!(
             got,
             tok.encode_piece_sweep_ref(piece),
@@ -148,7 +149,7 @@ fn bpe_fast_heap_bit_exact_vs_sweep_and_fast_on_32kb_cjk() {
     let nm = BpeTokenizer::from_json_bytes(&non_mono_json).unwrap();
     for piece in ["a", "aa", "aaa", "aaaa", "aaaaa", "aaaaaa", "aaaaaaa"] {
         let mut got = Vec::new();
-        nm.bpe_encode_piece_into(piece, &mut got);
+        nm.bpe_encode_piece_into(piece, &mut got, &mut scratch);
         assert_eq!(
             got,
             nm.encode_piece_sweep_ref(piece),
@@ -169,7 +170,7 @@ fn bpe_fast_heap_bit_exact_vs_sweep_and_fast_on_32kb_cjk() {
         let seed_cjk = "不妙于事医德回执宣導小将幼年心田打针推敲松柏正弦海鸥灵兽磨炼粗壮锯齿主人翁可满足女孩的最后在有人会职业的都不好加入书架科学合理的主要问题行之有效的二千历险安靜房网明示高音龙族在原她要往生所持隔天大人的有效果费用由其他地方市场发展本来就是有关负责人施策热卖线段装修风格拌匀拿著末尾车尾的一块主要通过全面贯彻名列前茅";
         let mid_cjk = seed_cjk.repeat(3);
         let mut got_heap = Vec::new();
-        rtok.bpe_encode_piece_into(&mid_cjk, &mut got_heap);
+        rtok.bpe_encode_piece_into(&mid_cjk, &mut got_heap, &mut scratch);
         let got_sweep = rtok.encode_piece_sweep_ref(&mid_cjk);
         assert_eq!(
             got_heap, got_sweep,
@@ -204,6 +205,13 @@ fn combining_marks_and_pretokenize_rules() {
     assert_eq!(
         qwen_pretokenize("It's 42\n  world"),
         vec!["It", "'s", " ", "4", "2", "\n", " ", " world"]
+    );
+    assert_eq!(
+        qwen_pretokenize("WE'RE I'Ve you'LL don'T I'M he'D it'S"),
+        vec![
+            "WE", "'RE", " I", "'Ve", " you", "'LL", " don", "'T", " I", "'M", " he", "'D", " it",
+            "'S"
+        ]
     );
 }
 

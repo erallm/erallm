@@ -10,7 +10,7 @@ use crate::config::ModelConfig;
 use crate::error::{Result, RuntimeError};
 use crate::sampler::{
     apply_logit_filters_in_place, apply_penalties_in_place, compute_token_logprob, sample_logits,
-    PenaltyTracker, SplitMix64,
+    PenaltyTracker, PrecomputedLogprobStats, SplitMix64,
 };
 use crate::types::{
     FinishReason, GenerateOutcome, GenerateRequest, LogitMask, MemoryStats, SamplingParams,
@@ -477,16 +477,21 @@ fn ensure_strict_mask_complete(mask_mu: Option<&Mutex<dyn LogitMask>>) -> Result
 }
 
 fn apply_logit_mask_safe(logits: &mut [f32], mask_mu: &Mutex<dyn LogitMask>) -> Result<()> {
-    let mut fallback: Option<(usize, f32)> = None;
-    for (idx, &val) in logits.iter().enumerate() {
-        if val.is_finite() && fallback.is_none_or(|(_, best)| val > best) {
-            fallback = Some((idx, val));
-        }
-    }
     let mut guard = mask_mu
         .lock()
         .map_err(|_| RuntimeError::Runtime("logit mask mutex poisoned".into()))?;
     let allow_fallback = guard.allow_empty_fallback();
+    let fallback = if allow_fallback {
+        let mut best: Option<(usize, f32)> = None;
+        for (idx, &val) in logits.iter().enumerate() {
+            if val.is_finite() && best.is_none_or(|(_, b)| val > b) {
+                best = Some((idx, val));
+            }
+        }
+        best
+    } else {
+        None
+    };
     guard.mask_logits(logits);
     drop(guard);
     if !logits.iter().any(|x| x.is_finite()) {
@@ -566,8 +571,8 @@ fn resolve_step_tokens(output: StepOutput, ctx: &mut DecodeCtx<'_>) -> Result<Ve
             if let Some(mask_mu) = ctx.logit_mask {
                 apply_logit_mask_safe(&mut logits, mask_mu)?;
             }
-            let pre_filter_logits =
-                (ctx.sampling.logprobs && ctx.sampling.has_logit_filters()).then(|| logits.clone());
+            let pre_filter_logprob = (ctx.sampling.logprobs && ctx.sampling.has_logit_filters())
+                .then(|| PrecomputedLogprobStats::compute(&logits, ctx.sampling.top_logprobs));
             apply_logit_filters_in_place(&mut logits, ctx.sampling);
             let tok = sample_logits(
                 &logits,
@@ -582,12 +587,11 @@ fn resolve_step_tokens(output: StepOutput, ctx: &mut DecodeCtx<'_>) -> Result<Ve
                 )));
             }
             let logprob = if ctx.sampling.logprobs {
-                let lp_logits = pre_filter_logits.as_deref().unwrap_or(&logits);
-                Some(Box::new(compute_token_logprob(
-                    lp_logits,
-                    tok,
-                    ctx.sampling.top_logprobs,
-                )?))
+                let lp = match pre_filter_logprob {
+                    Some(stats) => stats?.finish(tok, logits[tok as usize])?,
+                    None => compute_token_logprob(&logits, tok, ctx.sampling.top_logprobs)?,
+                };
+                Some(Box::new(lp))
             } else {
                 None
             };

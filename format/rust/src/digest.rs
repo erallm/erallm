@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::path::Path;
 
 use sha2::Digest as _;
@@ -50,11 +50,11 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
 /// Compute SHA-256 of a file using constant-memory 1 MiB streaming reads.
 pub fn sha256_file(path: &Path) -> Result<[u8; 32]> {
     const BUF_LEN: usize = 1024 * 1024;
-    let mut reader = BufReader::with_capacity(BUF_LEN, File::open(path)?);
+    let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; BUF_LEN];
     loop {
-        let n = reader.read(&mut buf)?;
+        let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }

@@ -160,10 +160,8 @@ erallm::DeviceBuf<uint16_t> ErallmCudaEngine::upload_bf16_2d(const BundleTensorI
   const ErallmCudaTensorView& tv = idx.get(key);
   erallm::validate_bf16_tensor_2d(tv, key.c_str(), expected_rows, expected_cols);
   const size_t count = tv.nbytes / sizeof(uint16_t);
-  std::vector<uint16_t> aligned(count);
-  if (tv.nbytes > 0u) std::memcpy(aligned.data(), tv.data, tv.nbytes);
   DeviceBuf<uint16_t> d_buf;
-  d_buf.upload(&vram, aligned.data(), count, true);
+  d_buf.upload_bytes(&vram, tv.data, count, true);
   return d_buf;
 }
 
@@ -247,16 +245,10 @@ erallm::HcLinearGpu ErallmCudaEngine::load_affine_hc(const BundleTensorIndex& id
   out.R = static_cast<uint32_t>(n_rows);
   out.K = static_cast<uint32_t>(k_cols);
   if (q.bits == 8 && q.group_size == 64 && (out.K % 64u) == 0u) {
-    std::vector<uint32_t> w_u32(n_rows * k_words);
-    std::vector<uint16_t> sc(n_rows * n_groups);
-    std::vector<uint16_t> bi(n_rows * n_groups);
-    std::memcpy(w_u32.data(), w_tv.data, w_tv.nbytes);
-    std::memcpy(sc.data(), s_tv.data, s_tv.nbytes);
-    std::memcpy(bi.data(), b_tv.data, b_tv.nbytes);
     out.is_a8 = true;
-    out.weight_u32.upload(&vram, w_u32.data(), w_u32.size(), true);
-    out.scales_bf16.upload(&vram, sc.data(), sc.size(), true);
-    out.biases_bf16.upload(&vram, bi.data(), bi.size(), true);
+    out.weight_u32.upload_bytes(&vram, w_tv.data, n_rows * k_words, true);
+    out.scales_bf16.upload_bytes(&vram, s_tv.data, n_rows * n_groups, true);
+    out.biases_bf16.upload_bytes(&vram, b_tv.data, n_rows * n_groups, true);
   } else {
     out.is_a8 = false;
     out.weight_bf16 = load_affine_as_bf16(idx, base, expected_rows, expected_cols);
@@ -274,19 +266,13 @@ erallm::StqMatrixGpu ErallmCudaEngine::load_stq(const BundleTensorIndex& idx,
   erallm::validate_stq_tensor_shape(tm, sm, vm, base.c_str(), expected_K, expected_N, rn);
 
   const size_t tr_u32_cnt = tm.nbytes / sizeof(uint32_t);
-  std::vector<uint32_t> tr_u32(tr_u32_cnt);
-  std::vector<uint16_t> su(expected_K), sv(expected_N);
-  std::memcpy(tr_u32.data(), tm.data, tm.nbytes);
-  std::memcpy(su.data(), sm.data, sm.nbytes);
-  std::memcpy(sv.data(), vm.data, vm.nbytes);
-
   StqMatrixGpu m;
   m.K = expected_K;
   m.N = expected_N;
   m.rate_n = rn;
-  m.trellis_u32.upload(&vram, tr_u32.data(), tr_u32.size(), true);
-  m.suh_f16.upload(&vram, su.data(), su.size(), true);
-  m.svh_f16.upload(&vram, sv.data(), sv.size(), true);
+  m.trellis_u32.upload_bytes(&vram, tm.data, tr_u32_cnt, true);
+  m.suh_f16.upload_bytes(&vram, sm.data, expected_K, true);
+  m.svh_f16.upload_bytes(&vram, vm.data, expected_N, true);
   return m;
 }
 

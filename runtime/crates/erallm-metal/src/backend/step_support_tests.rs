@@ -278,3 +278,36 @@ fn wave6k2_pld_copy_round_detection_gates_n1_draft_cap() {
     note(&mut st, 3, 0);
     assert!(!take_pld_copy_round(&mut st));
 }
+
+#[test]
+fn metal_load_and_gpu_guards_preserve_termination_signal_handlers() {
+    extern "C" fn custom_handler(_sig: libc::c_int) {}
+
+    // `MetalStepDevice` load path must never install process-wide signal handlers or panic hooks.
+    let src = include_str!("step_support.rs");
+    assert!(!src.contains("install_gpu_guards"));
+
+    // Even if legacy `install_gpu_guards()` is invoked directly, SIGTERM/SIGINT/SIGHUP handlers
+    // installed by callers (e.g. `erallm serve`'s `signal_hook` graceful shutdown) must survive.
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: installs a no-op handler, calls `install_gpu_guards()`, verifies the handler
+        // address is unchanged, and restores the prior disposition before returning.
+        unsafe {
+            let mut prev: libc::sigaction = std::mem::zeroed();
+            let mut custom: libc::sigaction = std::mem::zeroed();
+            custom.sa_sigaction = custom_handler as *const () as usize;
+            libc::sigemptyset(&mut custom.sa_mask);
+            assert_eq!(libc::sigaction(sig, &custom, &mut prev), 0);
+
+            crate::eng::install_gpu_guards();
+
+            let mut after: libc::sigaction = std::mem::zeroed();
+            assert_eq!(libc::sigaction(sig, std::ptr::null(), &mut after), 0);
+            assert_eq!(libc::sigaction(sig, &prev, std::ptr::null_mut()), 0);
+            assert_eq!(
+                after.sa_sigaction, custom.sa_sigaction,
+                "install_gpu_guards clobbered signal {sig}"
+            );
+        }
+    }
+}

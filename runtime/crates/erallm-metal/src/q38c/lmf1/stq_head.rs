@@ -234,26 +234,23 @@ impl StqLmHead {
             let path = std::env::var("Q38_STQ_FRT1_CACHE")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|_| checkpoint_dir.join("stq_lmh_frt1.bin"));
-            let hdr = |b: &[u8]| {
-                b.len() == FRT1_HEADER_V1_BYTES + np + ns
-                    && decode_s1v1_header(b).ok() == Some((v as u32, h, d as u64))
-            };
-            let (p4, s, src) = match super::read_cache_nofollow(&path) {
-                Ok(b) if hdr(&b) => (
-                    dev.new_buffer_with_data(
-                        b[FRT1_HEADER_V1_BYTES..FRT1_HEADER_V1_BYTES + np].as_ptr() as *const _,
-                        np as u64,
-                        opt,
-                    ),
-                    dev.new_buffer_with_data(
-                        b[FRT1_HEADER_V1_BYTES + np..FRT1_HEADER_V1_BYTES + np + ns].as_ptr()
-                            as *const _,
-                        ns as u64,
-                        opt,
-                    ),
-                    "cache",
-                ),
-                _ => {
+            let expected_total = (FRT1_HEADER_V1_BYTES + np + ns) as u64;
+            let loaded = (|| -> std::io::Result<(Buffer, Buffer)> {
+                let mut hdr_buf = [0u8; FRT1_HEADER_V1_BYTES];
+                let mut f = super::open_cache_nofollow_header(&path, expected_total, &mut hdr_buf)?;
+                if decode_s1v1_header(&hdr_buf).ok() != Some((v as u32, h, d as u64)) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "STQ FRT1 cache header mismatch",
+                    ));
+                }
+                let (p4, s) = super::read_cache_p4_s(&mut f, dev, np, ns, opt)?;
+                super::ensure_cache_eof(&mut f)?;
+                Ok((p4, s))
+            })();
+            let (p4, s, src) = match loaded {
+                Ok((p4, s)) => (p4, s, "cache"),
+                Err(_) => {
                     let (p, sc) = build_stq_frt1(lm_buf, &sm);
                     let (pb, sbb) = unsafe {
                         (
@@ -261,11 +258,8 @@ impl StqLmHead {
                             std::slice::from_raw_parts(sc.as_ptr() as *const u8, ns),
                         )
                     };
-                    let mut f = Vec::with_capacity(FRT1_HEADER_V1_BYTES + np + ns);
-                    f.extend_from_slice(&encode_s1v1_header(v as u32, h, d as u64));
-                    f.extend_from_slice(pb);
-                    f.extend_from_slice(sbb);
-                    if let Err(e) = super::write_cache_atomic(&path, &f) {
+                    let hdr_bytes = encode_s1v1_header(v as u32, h, d as u64);
+                    if let Err(e) = super::write_cache_atomic(&path, &[&hdr_bytes, pb, sbb]) {
                         eprintln!("stq lmh frt1: cache not written ({e})");
                     }
                     (

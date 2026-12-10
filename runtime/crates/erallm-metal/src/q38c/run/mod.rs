@@ -13,85 +13,11 @@ pub fn mega_on() -> bool {
 pub fn data_dir() -> String {
     crate::test_assets::layer_data()
 }
-fn read_f32(p: &str) -> Vec<f32> {
-    std::fs::read(p)
-        .unwrap_or_else(|e| panic!("{p}: {e}"))
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-        .collect()
-}
 fn slice<T: Copy>(b: &Buffer, n: usize) -> Vec<T> {
     unsafe { std::slice::from_raw_parts(b.contents() as *const T, n).to_vec() }
 }
-/// Q38_MTP_DYN=1: Dinkelbach next-step M for the M > 3 MTP + PLD decode (gen_mtp_x)
-pub fn mtpdyn_on() -> bool {
-    std::env::var("Q38_MTP_DYN")
-        .map(|v| v == "1")
-        .unwrap_or(false)
-}
 pub(crate) fn put<T: Copy>(b: &Buffer, off: usize, v: &[T]) {
     unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), (b.contents() as *mut T).add(off), v.len()) }
-}
-fn maxerr(a: &[f32], b: &[f32]) -> f32 {
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0f32, f32::max)
-}
-
-/// Temperature sampling over full-vocab logits (deterministic xorshift64* PRNG, safe against NaN/Inf).
-pub(crate) fn sample_logits_temp(logits: &[f32], temp: f32, rng: &mut u64) -> u32 {
-    if logits.is_empty() {
-        return 0;
-    }
-    let mut best_i = 0usize;
-    let mut best_v = f32::NEG_INFINITY;
-    for (i, &v) in logits.iter().enumerate() {
-        if v.is_finite() && v > best_v {
-            best_v = v;
-            best_i = i;
-        }
-    }
-    if temp <= 0.0 || !temp.is_finite() || !best_v.is_finite() {
-        return best_i as u32;
-    }
-    let inv_t = 1.0f64 / (temp as f64);
-    let max_f = best_v as f64;
-    let mut sum = 0.0f64;
-    for &v in logits {
-        if v.is_finite() {
-            sum += ((v as f64 - max_f) * inv_t).exp();
-        }
-    }
-    if !sum.is_finite() || sum <= 0.0 {
-        return best_i as u32;
-    }
-    let mut x = *rng;
-    if x == 0 {
-        x = 0x2545_F491_4F6C_DD1D;
-    }
-    x ^= x >> 12;
-    x ^= x << 25;
-    x ^= x >> 27;
-    *rng = x;
-    let u = ((x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
-    let mut target = u * sum;
-    for (i, &v) in logits.iter().enumerate() {
-        if v.is_finite() {
-            let p = ((v as f64 - max_f) * inv_t).exp();
-            if target <= p {
-                return i as u32;
-            }
-            target -= p;
-        }
-    }
-    best_i as u32
-}
-
-fn lmh_pruned(dev: &Device, hd: &Head, k: &Kern, dir: &std::path::Path) -> Option<crate::lmf1::Lm> {
-    let on =
-        crate::lmf1::lm_argmax_from_env(&|n| std::env::var(n)).unwrap_or_else(|e| panic!("{e}"));
-    lmh_pruned_with(dev, hd, k, dir, on)
 }
 
 fn lmh_pruned_with(
@@ -349,25 +275,9 @@ pub fn load_model_with_lm_argmax(
     }
 }
 
-/// MTP verify width of a serve request: an explicit Q38_MTP_M is used as given (the caller falls back to M = 1 when it
-/// does not fit); otherwise the default, degraded to M = 2 when the default (> 2) does not fit.
-fn mtp_width(explicit: Option<usize>, default: usize, fits: &dyn Fn(usize) -> bool) -> usize {
-    match explicit {
-        Some(v) => v,
-        None => {
-            if default > 2 && !fits(default) {
-                2
-            } else {
-                default
-            }
-        }
-    }
-}
-
 mod decode;
 mod eval;
 mod kprof;
-mod mtp;
 mod pfprof;
 #[cfg(test)]
 mod stqchk_helpers;

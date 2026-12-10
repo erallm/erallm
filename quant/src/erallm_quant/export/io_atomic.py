@@ -543,7 +543,10 @@ class ShardedSafetensorsWriter:
             for staged, final_path, _, _ in planned:
                 if final_path.exists() and backup_dir is not None:
                     bkp = backup_dir / final_path.name
-                    shutil.copy2(final_path, bkp)
+                    try:
+                        os.link(final_path, bkp)
+                    except OSError:
+                        shutil.copy2(final_path, bkp)
                     backed_up.append((final_path, bkp))
                 os.replace(staged, final_path)
                 placed_new.append(final_path)
