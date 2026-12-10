@@ -19,6 +19,7 @@ from erallm_quant.config import (
     RecipeConfig,
     check_not_tmp,
     check_read_path,
+    check_write_dest,
     check_write_path_strict,
     find_forbidden_public_terms,
 )
@@ -460,3 +461,49 @@ def _cli_arm_overrides(args: argparse.Namespace) -> tuple[str, ...]:
         for v in (getattr(args, "expert_variant", None), getattr(args, "ple_variant", None))
         if v
     )
+
+
+def build_plan(
+    cfg: RecipeConfig, *, out_dir: str | None = None, layers: str | None = None
+) -> dict[str, Any]:
+    """Build a deterministic JSON-serializable execution plan without touching GPU/torch."""
+    pairs, rates_gu, rates_dn = mckp.pair_grid_def(cfg.experts.pair_grid)
+    units_vec = mckp.resolve_units_by_layer(cfg)
+    e = cfg.experts
+    forbidden = cfg.forbidden_write_roots()
+    allowed_w = cfg.site_allowed_write_roots
+    raw_out = (
+        out_dir
+        if out_dir is not None
+        else (
+            cfg.out_dir if cfg.out_dir is not None else Path(cfg.launch.candidate_root) / cfg.name
+        )
+    )
+    qe_out = check_write_dest(
+        raw_out, cfg.launch.candidate_root, forbidden_roots=forbidden, allowed_write_roots=allowed_w
+    )
+    stages = ["allocate", "dense"] if cfg.allocation.mode == "repack" else ["experts", "dense"]
+    sel_layers = mckp.parse_layers(layers, cfg.n_layers)
+    plan: dict[str, Any] = {
+        "name": cfg.name,
+        "parity_scope": cfg.parity_scope,
+        "fingerprint": cfg.fingerprint(),
+        "n_layers": cfg.n_layers,
+        "selected_layers": sel_layers,
+        "pair_grid": e.pair_grid,
+        "pairs": [list(p) for p in pairs],
+        "rates_gu": list(rates_gu),
+        "rates_dn": list(rates_dn),
+        "units_total": (sum(units_vec) if units_vec is not None else None),
+        "units_source": e.units_by_layer_json
+        or (f"uniform:{e.units_per_layer}" if e.units_per_layer else "inline"),
+        "allocation": cfg.to_dict()["allocation"],
+        "stages": stages,
+        "out_dir": str(qe_out),
+        "lock_path": cfg.launch.lock_path,
+        "candidate_root": str(Path(cfg.launch.candidate_root).expanduser().resolve(strict=False)),
+        "launch_env": cfg.launch.env_dict(),
+    }
+    if cfg.inline_needs_non_orig_pass():
+        plan["inprocess_allocate"] = True
+    return plan

@@ -61,7 +61,9 @@ erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --prompt "Hello"
 erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 ```
 
-Use `--backend cuda` on Linux (prebuilt `v0.1.2` tarballs on [Releases](https://github.com/erallm/erallm/releases/tag/v0.1.2) ship macOS Metal and 0-GPU Linux `-nocuda` binaries). `serve` exposes `/v1/chat/completions`, `/v1/completions` and `/v1/models`. Requires Rust `1.98.1` to build from source; no GPU is needed to verify the conformance vector: [docs/quickstart.md](docs/quickstart.md).
+Use `--backend cuda` on Linux (prebuilt `v0.1.2` tarballs on [Releases](https://github.com/erallm/erallm/releases/tag/v0.1.2) ship macOS Metal and 0-GPU Linux `-nocuda` binaries). `serve` exposes `/v1/chat/completions`, `/v1/completions`, and `/v1/models` (SDK and editor setup: [docs/clients.md](docs/clients.md)). Requires Rust `1.98.1` to build from source; no GPU is needed to verify the conformance vector: [docs/quickstart.md](docs/quickstart.md).
+
+**Context length:** when `--max-seq` is omitted, CUDA defaults to `8192` tokens (preserving 24 GB VRAM headroom) and Metal defaults to `32768` tokens. Pass `--max-seq <N>` explicitly on `run`, `serve`, or `bench` to override the context window on either backend.
 
 ```bash planned
 erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw   # direct Hub shorthand, planned
@@ -166,7 +168,7 @@ More in [ROADMAP.md](ROADMAP.md).
 <details>
 <summary><b>Docs, contributing, citation</b></summary>
 
-- [docs/quickstart.md](docs/quickstart.md) · [format/FORMAT.md](format/FORMAT.md) · [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [GLOSSARY-MAP.md](GLOSSARY-MAP.md) · [docs/adr/](docs/adr/) · [erallm.dev/llms.txt](https://erallm.dev/llms.txt)
+- [docs/quickstart.md](docs/quickstart.md) · [docs/clients.md](docs/clients.md) · [format/FORMAT.md](format/FORMAT.md) · [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [GLOSSARY-MAP.md](GLOSSARY-MAP.md) · [docs/adr/](docs/adr/) · [erallm.dev/llms.txt](https://erallm.dev/llms.txt)
 - [CONTRIBUTING.md](CONTRIBUTING.md) (`./scripts/check.sh fast` / `full`) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [SUPPORT.md](SUPPORT.md) · [RELEASES.md](RELEASES.md)
 - [SECURITY.md](SECURITY.md): private vulnerability reporting; checkpoint files are untrusted input.
 

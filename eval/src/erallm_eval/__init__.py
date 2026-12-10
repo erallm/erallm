@@ -6,4 +6,4 @@ from erallm_eval.protocol import Evidence, Protocol, Subject, paired_bootstrap_r
 
 __version__ = "0.1.2"
 
-__all__ = ["Evidence", "Protocol", "Subject", "paired_bootstrap_ratio"]
+__all__ = ["Evidence", "Protocol", "Subject", "__version__", "paired_bootstrap_ratio"]

@@ -2,9 +2,9 @@
 
 Native Rust CLI and OpenAI-compatible HTTP server (`erallm run`, `serve`, `bench`, `check`) for executing `erallm-checkpoint` v1 **Checkpoints** on Apple Silicon Metal and Linux NVIDIA CUDA with zero Python runtime dependency.
 
-## Install (once published on crates.io)
+## Install
 
-Always pass `--locked` so Cargo honors the pinned `Cargo.lock`:
+Install from crates.io (always pass `--locked` so Cargo honors the pinned `Cargo.lock`) or download prebuilt binaries from [GitHub Releases](https://github.com/erallm/erallm/releases):
 
 ```bash
 # macOS Apple Silicon (Metal enabled by default) or 0-GPU check build:

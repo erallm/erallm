@@ -24,7 +24,7 @@ EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR
 
 **Not covered (explicit exclusions):**
 
-- Undocumented environment variables, `ERALLM_DEV_*`, and transitional legacy debug knobs.
+- Undocumented environment variables, including any `ERALLM_*` variable outside the documented 4-variable allowlist and transitional legacy debug knobs.
 - Human-readable progress messages, warning prose, or timing formatting written to stdout/stderr.
 - Non-public Rust modules, crates not re-exported as stable public APIs, and private Python helpers (underscore-prefixed or absent from `__all__`).
 - Behavior explicitly documented as a bug or a security defect.
@@ -32,7 +32,7 @@ EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR
 **Opt-in unstable:**
 
 - `--backend-opt <K=V>` backend-specific overrides.
-- Any `ERALLM_DEV_*` environment variable (emits a startup warning to stderr).
+- Any undocumented `ERALLM_*` variable outside the allowlist (`ERALLM_CUDA_LIB_DIR`, `ERALLM_QUANT_SITE`, `ERALLM_PYTHON`, `ERALLM_TEST_ASSETS`) or transitional legacy debug knob checked by `runtime/crates/erallm/src/env_knobs.rs` (emits `warning: unstable dev knob <NAME> is set` to stderr at CLI startup).
 
 A changed default on a covered surface counts as breaking even when signatures do not change and always receives a `CHANGELOG.md` entry. If a break ships accidentally in a patch release, we fix forward with a new patch restoring compatibility rather than re-tagging.
 
@@ -50,7 +50,7 @@ A changed default on a covered surface counts as breaking even when signatures d
 
 ## Release cadence
 
-Feature-based with a maximum gap of 6 weeks for merged user-visible fixes once registry publishing is active. Security fixes ship out of band as soon as ready. We do not publish empty calendar releases.
+Feature-based with a maximum gap of 6 weeks for merged user-visible fixes. Security fixes ship out of band as soon as ready. We do not publish empty calendar releases.
 
 ## Supported versions
 
@@ -73,13 +73,27 @@ None during `0.x`: bug and security fixes ship as the next patch on the current 
 - Every deprecation is announced in `CHANGELOG.md`.
 - **Minimum window:** During `0.x`, deprecated items stay for at least one full `0.MINOR` release and at least 90 days before removal. Post-`1.0.0`, deprecated items stay for at least one `MINOR` release and 6 months before removal in the next `MAJOR` release.
 
+### Planned `v0.2.0` Deprecations
+
+The following `0.1.x` surfaces are scheduled for deprecation and replacement in `v0.2.0`. Publishing this notice starts the 90-day `0.x` notice clock (removal occurs no earlier than 90 days and one full `0.MINOR` cycle after deprecation warnings land):
+
+| Surface | Deprecated item | Planned `v0.2.0` replacement / behavior |
+|---|---|---|
+| `erallm` CLI (`run`, `serve`, `bench`) | `--max-seq <n>` | Superseded by `--max-model-len <n>` (kept as compatibility alias during deprecation window). |
+| `erallm` CLI (`run`, `serve`, `bench`) | `--checkpoint <dir>` | Positional `<MODEL>` argument (`erallm check --checkpoint <dir>` stays supported). |
+| `erallm serve` | `--served-name <id>` | `--served-model-name <id>`. |
+| `erallm run` | Legacy defaults (`--prompt "Hello"`, greedy `--temperature 0`, `--max-tokens 128`, fixed seed) | Require explicit prompt or stdin; inherit sampling defaults from checkpoint `generation_config.json` with unseeded random sampling and full-context generation budget. |
+| `erallm` CLI | Uniform exit code `1` for all failures | Distinct structured exit codes separating CLI usage errors (`2`), runtime/checkpoint failures (`1`), and signal termination (`130`/`143`). |
+| `erallm-server` HTTP API | Integer HTTP status in `error.code` (e.g. `400`, `404`) | OpenAI-aligned string error codes (e.g. `"context_length_exceeded"`, `"invalid_request_error"`) or `null`. |
+| Python `erallm_format.__all__` | Internal codec and container wire constants (`TRELLIS_W15_TABLE`, `WINDOW_*`, `RATE_N_*`, `Q4PLES1_*`, `ALLOWED_*`, `MAX_RAGGED_GROUPS`, etc.) | Narrow top-level `erallm_format.__all__` to high-level checkpoint types, validators, and codec IDs; internal wire constants remain importable from explicit submodules. |
+
 ## Known past breaks
 
 None (`v0.1.0` is the initial public release).
 
 ## Who can cut a release
 
-Today, GitHub releases are cut manually by organization maintainer `@Fanzzzd` via Git tags. Version bumps and `CHANGELOG.md` entries are managed through `.changesets/*.md` fragments and `scripts/release.py` (`check`, `status`, `prepare`), which atomically synchronize `Cargo.toml` (workspace and internal crate pins), all four `pyproject.toml` files, `CITATION.cff`, `CHANGELOG.md`, `Cargo.lock`, and `uv.lock`. Tagging `vX.Y.Z` triggers `.github/workflows/release-binaries.yml` to build and verify 0-GPU release tarballs (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) with `SHA256SUMS.txt`. Protected tag rulesets, the GitHub `release` environment, and CI OIDC Trusted Publishing (`docs/release_workflows/README.md`) are drafted and pending repository setup before registry publishing goes live. Before `1.0.0`, EraLLM targets at least two release maintainers with phishing-resistant 2FA on GitHub, crates.io, and PyPI.
+Today, GitHub releases are cut by organization maintainer `@Fanzzzd` via Git tags. Version bumps and `CHANGELOG.md` entries are managed through `.changesets/*.md` fragments and `scripts/release.py` (`check`, `status`, `prepare`), which atomically synchronize `Cargo.toml` (workspace and internal crate pins), all five `pyproject.toml` files, `CITATION.cff`, `CHANGELOG.md`, `Cargo.lock`, and `uv.lock`. Tagging `vX.Y.Z` triggers `.github/workflows/release-binaries.yml`, `.github/workflows/release-rust.yml`, and `.github/workflows/release-python.yml` to build and verify 0-GPU release tarballs (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) with `SHA256SUMS.txt` and publish crates and Python wheels to crates.io and PyPI via CI OIDC Trusted Publishing (`docs/release_workflows/README.md`). Before `1.0.0`, EraLLM targets at least two release maintainers with phishing-resistant 2FA on GitHub, crates.io, and PyPI.
 
 ## Changes to this policy
 

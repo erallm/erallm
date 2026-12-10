@@ -1,4 +1,4 @@
-"""EraLLM **Quantization** context (Phase 2 cutover target; zero private wrappers)."""
+"""EraLLM **Quantization** context (`Recipe`, `Allocation`, and native v1 Checkpoint exporters)."""
 
 from __future__ import annotations
 

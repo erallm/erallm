@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "erallm"
 version = "0.1.2"
-description = "EraLLM Python meta-package (installs erallm-format and erallm-quant)"
+description = "EraLLM Python format and quantization tooling meta-package (install native erallm CLI via cargo install --locked erallm)"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]

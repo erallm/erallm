@@ -2,7 +2,7 @@
 
 Pinned evaluation protocol definitions and paired-bootstrap statistics tooling for [EraLLM](https://erallm.dev).
 
-In v0.1, `erallm-eval` ships the protocol schema, evidence record definitions, and paired-bootstrap statistics skeleton; automated third-party baseline runner integration is planned.
+In v0.1, `erallm-eval` ships the protocol schema, evidence record definitions, and paired-bootstrap statistics (`erallm-eval bootstrap --candidate <json> --reference <json> [--resamples N] [--seed S] [--json]`); automated third-party baseline runner integration is planned.
 
 ## Links
 
