@@ -24,7 +24,6 @@ W64_DEFAULT_TAUS: tuple[float, ...] = (
     16384.0,
     math.inf,
 )
-W64_FAST_TAUS: tuple[float, ...] = W64_DEFAULT_TAUS
 W64_TAU_TIE_REL = 1e-4
 W64_LEV_MIN = 1e-3
 W64_FALLBACK_COUNT = [0]

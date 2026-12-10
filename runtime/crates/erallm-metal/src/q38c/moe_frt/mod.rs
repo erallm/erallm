@@ -602,10 +602,8 @@ pub fn sep_conv(name: &str, ne: usize, k: usize) -> String {
 ///   P  u32 [E][3][K/32][N]  plane b = bit b of the code (LSB first); bit 4g + i of word (b, c) = bit b of the code of weight 32c + 4g + i
 ///   D3 f16 [E][K/128][N]    w'[row][k] = 36 * D3[k / 128][row] * (code - 3.5)
 ///   y = W' x',  x' = blockdiag(H_128 / sqrt(128)) (sgn * x),  sgn f32 [K] shared by every K-sized matrix (`__sign_<K>`)
-mod chk;
 mod f3_cfg;
 mod f3_msl;
 
-pub use chk::chk3;
 pub use f3_cfg::*;
 pub use f3_msl::*;

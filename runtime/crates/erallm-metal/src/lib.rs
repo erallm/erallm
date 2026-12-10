@@ -20,8 +20,6 @@ pub use backend::{
 // Verbatim migrated `q38c` (`eb9b8ce`), `metalkern`, and `lmh38` modules (macOS only).
 // Targeted `#[allow(...)]` is strictly scoped to these verbatim legacy trees so verified
 // Metal kernel math and MSL emitters stay untouched.
-#[cfg(target_os = "macos")]
-const PFX: &str = eng::PFX;
 
 #[cfg(target_os = "macos")]
 #[allow(

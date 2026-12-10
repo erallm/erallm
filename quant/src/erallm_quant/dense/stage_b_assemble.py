@@ -180,26 +180,36 @@ def _assemble_stage_b_shards(
         metadata=shard_meta,
         allowed_write_roots=allowed_write_roots,
     )
-    writer.add_group(
-        read_all_tensors_raw(stage_b_dir / "root.safetensors", allowed_read_roots=stage_read_roots)
-    )
-    for l_idx in range(n_layers):
+    try:
         writer.add_group(
             read_all_tensors_raw(
-                stage_b_dir / f"dense_L{l_idx:02d}.safetensors",
-                allowed_read_roots=stage_read_roots,
+                stage_b_dir / "root.safetensors", allowed_read_roots=stage_read_roots
             )
         )
+        for l_idx in range(n_layers):
+            writer.add_group(
+                read_all_tensors_raw(
+                    stage_b_dir / f"dense_L{l_idx:02d}.safetensors",
+                    allowed_read_roots=stage_read_roots,
+                )
+            )
+            writer.add_group(
+                read_all_tensors_raw(
+                    sa_dir / f"experts_L{l_idx:02d}.safetensors",
+                    allowed_read_roots=stage_read_roots,
+                )
+            )
         writer.add_group(
             read_all_tensors_raw(
-                sa_dir / f"experts_L{l_idx:02d}.safetensors",
-                allowed_read_roots=stage_read_roots,
+                stage_b_dir / "mtp.safetensors", allowed_read_roots=stage_read_roots
             )
         )
-    writer.add_group(
-        read_all_tensors_raw(stage_b_dir / "mtp.safetensors", allowed_read_roots=stage_read_roots)
-    )
-    shard_info = writer.finalize()
+        shard_info = writer.finalize()
+    except BaseException:
+        cleanup = getattr(writer, "cleanup", None)
+        if callable(cleanup):
+            cleanup()
+        raise
 
     eos_ids = export.resolve_eos_token_ids(
         src_cfg, model_dir=md, allowed_read_roots=model_read_roots

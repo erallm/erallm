@@ -8,6 +8,21 @@ use std::collections::HashMap;
 
 pub(super) use erallm_assets::frt1::{chk_aff8_lm as chk, fwht128, sign128};
 
+pub(super) fn validate_f1v2_header(
+    b: &[u8],
+    expected_v: usize,
+    expected_h: u64,
+    expected_d: usize,
+    expected_len: usize,
+) -> bool {
+    b.len() == expected_len
+        && b.len() >= 24
+        && b[..4] == *b"F1v2"
+        && u32::from_le_bytes(b[4..8].try_into().unwrap()) == expected_v as u32
+        && u64::from_le_bytes(b[8..16].try_into().unwrap()) == expected_h
+        && u64::from_le_bytes(b[16..24].try_into().unwrap()) == expected_d as u64
+}
+
 /// P4 [20][V] x 4 u32 (bit j of block g of row r = sign of (H_128 (sgn * (w_r - mean)))_j), S [20][V] f16 (mean |.|)
 fn build(qs: &[u8], sb: &[u32]) -> (Vec<u32>, Vec<u16>, Vec<u32>) {
     let deq = |r: usize, j: usize| {
@@ -140,13 +155,10 @@ impl Frt1 {
         let (np, ns, nf) = (G128 * V * 16, G128 * V * 2, NF * 4);
         let h = chk(qs, sb);
         let path = format!("{}/lmh_frt1.bin", crate::run::data_dir());
-        let hdr = |b: &[u8]| {
-            b.len() == 24 + np + ns + nf
-                && b[..4] == *b"F1v2"
-                && u64::from_le_bytes(b[8..16].try_into().unwrap()) == h
-        };
+        let path_ref = std::path::Path::new(&path);
+        let hdr = |b: &[u8]| validate_f1v2_header(b, V, h, D, 24 + np + ns + nf);
         let opt = MTLResourceOptions::StorageModeShared;
-        let (p4, s, fr, src) = match std::fs::read(&path) {
+        let (p4, s, fr, src) = match super::read_cache_nofollow(path_ref) {
             Ok(b) if hdr(&b) => (
                 dev.new_buffer_with_data(b[24..24 + np].as_ptr() as *const _, np as u64, opt),
                 dev.new_buffer_with_data(
@@ -168,7 +180,7 @@ impl Frt1 {
                         std::slice::from_raw_parts(sc.as_ptr() as *const u8, ns),
                     )
                 };
-                let mut f = Vec::with_capacity(24 + np + ns);
+                let mut f = Vec::with_capacity(24 + np + ns + nf);
                 f.extend_from_slice(b"F1v2");
                 f.extend_from_slice(&(V as u32).to_le_bytes());
                 f.extend_from_slice(&h.to_le_bytes());
@@ -178,7 +190,7 @@ impl Frt1 {
                 for r in &fr {
                     f.extend_from_slice(&r.to_le_bytes());
                 }
-                if let Err(e) = std::fs::write(&path, &f) {
+                if let Err(e) = super::write_cache_atomic(path_ref, &f) {
                     eprintln!("lmh frt1: cache not written ({e})");
                 }
                 (

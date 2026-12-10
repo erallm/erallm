@@ -101,7 +101,6 @@ def compute_cs_svh_scales_torch(
     n_blks = N // eff_blk
 
     def _solve_block128_row(
-        r: Any,
         c: Any,
         f_pos: Any,
         live: Any,
@@ -189,7 +188,7 @@ def compute_cs_svh_scales_torch(
 
         if mode == "block128":
             t_out, r_rat, r_ed, r_rej, r_imp = _solve_block128_row(
-                r, c, f_pos, live, plain, rmean_row, row_scale
+                c, f_pos, live, plain, rmean_row, row_scale
             )
             out_list.append(t_out)
             ratios.append(r_rat)
@@ -299,7 +298,7 @@ def compute_cs_svh_scales_torch(
         else:
             rejected_energy_blocks += 1
             t_fb, r_rat, r_ed, r_rej, r_imp = _solve_block128_row(
-                r, c, f_pos, live, plain, rmean_row, row_scale
+                c, f_pos, live, plain, rmean_row, row_scale
             )
             out_list.append(t_fb)
             ratios.append(r_rat)

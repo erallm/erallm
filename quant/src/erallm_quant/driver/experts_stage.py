@@ -19,8 +19,6 @@ from erallm_quant import capture, experts, kernels, mckp, seq
 from erallm_quant.config import (
     AllocationEnvelopeConfig,
     RecipeConfig,
-    check_not_tmp,
-    check_read_path,
     check_write_path_strict,
 )
 
@@ -286,60 +284,18 @@ def _resolve_pass1_units(
     allowed_r: tuple[str, ...],
 ) -> list[int]:
     """Resolve pass-1 per-layer units from `cfg.experts` (drives in-run orig allocation & sequential propagation)."""
-    if cfg.experts.units_by_layer_json is not None:
-        ubl_p = check_read_path(
-            check_not_tmp(cfg.experts.units_by_layer_json), allowed_r, "experts.units_by_layer_json"
-        )
-        ubl_obj = json.loads(ubl_p.read_text(encoding="utf-8"))
-        if not isinstance(ubl_obj, dict) or not isinstance(ubl_obj.get("units_by_layer"), list):
-            raise ValueError(
-                f"units_by_layer_json {ubl_p} must be a JSON object with a 'units_by_layer' list"
-            )
-        if "pairs" in ubl_obj:
-            raw_pairs = ubl_obj["pairs"]
-            if not isinstance(raw_pairs, list):
-                raise ValueError(f"units_by_layer_json {ubl_p}: 'pairs' must be a list")
-            plan_pairs_list: list[tuple[int, int]] = []
-            for i, row in enumerate(raw_pairs):
-                if not isinstance(row, (list, tuple)) or len(row) != 2:
-                    raise ValueError(
-                        f"units_by_layer_json {ubl_p}: pairs[{i}] must be a 2-element list, got {row!r}"
-                    )
-                plan_pairs_list.append(
-                    (
-                        mckp._require_strict_int(
-                            row[0], f"units_by_layer_json.pairs[{i}][0]", min_val=0
-                        ),
-                        mckp._require_strict_int(
-                            row[1], f"units_by_layer_json.pairs[{i}][1]", min_val=0
-                        ),
-                    )
-                )
-            plan_pairs = tuple(plan_pairs_list)
-            if set(plan_pairs) != set(pairs):
-                raise ValueError(
-                    f"units_by_layer_json pair grid {list(plan_pairs)} does not match "
-                    f"pair_grid={cfg.experts.pair_grid} ({list(pairs)})"
-                )
-        pass1_units_by_layer = [
-            mckp._require_strict_int(x, f"units_by_layer[{i}]", min_val=0)
-            for i, x in enumerate(ubl_obj["units_by_layer"])
-        ]
-    elif cfg.experts.units_by_layer is not None:
-        pass1_units_by_layer = [
-            mckp._require_strict_int(x, f"experts.units_by_layer[{i}]", min_val=0)
-            for i, x in enumerate(cfg.experts.units_by_layer)
-        ]
-    else:
-        assert cfg.experts.units_per_layer is not None
-        pass1_units_by_layer = [
-            mckp._require_strict_int(
-                cfg.experts.units_per_layer, "experts.units_per_layer", min_val=0
-            )
-        ] * n_layers
-    if len(pass1_units_by_layer) < n_layers:
-        raise ValueError(f"units_by_layer len {len(pass1_units_by_layer)} < n_layers={n_layers}")
-    return pass1_units_by_layer[:n_layers]
+    ubl = mckp.resolve_units_vector(
+        n_layers=n_layers,
+        units_per_layer=cfg.experts.units_per_layer,
+        units_by_layer=cfg.experts.units_by_layer,
+        units_by_layer_json=cfg.experts.units_by_layer_json,
+        pairs=pairs,
+        require_file=True,
+        allowed_read_roots=allowed_r,
+        allow_prefix=True,
+    )
+    assert ubl is not None
+    return ubl
 
 
 def _init_bf16_capture_state(

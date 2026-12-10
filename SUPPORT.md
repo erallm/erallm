@@ -5,7 +5,7 @@ Use the channel that matches your question so maintainers can route it without b
 ## Before asking
 
 1. Check the 5-minute cold-run walkthrough in [docs/quickstart.md](docs/quickstart.md).
-2. Check hardware limits and known pending items in [README.md](README.md#measured-results) and [ROADMAP.md](ROADMAP.md).
+2. Check hardware limits and known pending items in [README.md](README.md#pick-a-checkpoint) and [ROADMAP.md](ROADMAP.md).
 3. Search existing [GitHub Issues](https://github.com/erallm/erallm/issues) for the exact error message or flag.
 
 ## Where to go

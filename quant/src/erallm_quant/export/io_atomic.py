@@ -461,6 +461,21 @@ class ShardedSafetensorsWriter:
         self._seen_keys: set[str] = set()
         self.total_tensor_bytes = 0
 
+    def cleanup(self) -> None:
+        """Remove any unfinalized `.staged_shard_*.safetensors` files without touching finalized shards."""
+        for staged, _, _ in self._staged_shards:
+            with contextlib.suppress(OSError):
+                staged.unlink(missing_ok=True)
+        self._staged_shards.clear()
+        self._buf.clear()
+        self._buf_bytes = 0
+
+    def __enter__(self) -> ShardedSafetensorsWriter:
+        return self
+
+    def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
+        self.cleanup()
+
     def add_group(self, tensors: dict[str, tuple[str, list[int], bytes]]) -> None:
         grp_bytes = sum(len(v[2]) for v in tensors.values())
         if self._buf and (self._buf_bytes + grp_bytes > self.max_shard_bytes):
@@ -546,6 +561,7 @@ class ShardedSafetensorsWriter:
             for staged, _, _, _ in planned:
                 with contextlib.suppress(OSError):
                     staged.unlink(missing_ok=True)
+            self._staged_shards.clear()
             if backup_dir is not None:
                 shutil.rmtree(backup_dir, ignore_errors=True)
             raise

@@ -345,7 +345,21 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, HttpParseErr
                 return Err(HttpParseError::bad_request("chunk size line too long"));
             }
         };
-        let hex = sz_line.trim().split(';').next().unwrap_or("").trim();
+        if !sz_line.ends_with("\r\n") {
+            return Err(HttpParseError::bad_request(
+                "malformed chunk size line (expected CRLF)",
+            ));
+        }
+        let hex = sz_line[..sz_line.len() - 2]
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches([' ', '\t']);
+        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(HttpParseError::bad_request(format!(
+                "invalid chunk size {hex:?}"
+            )));
+        }
         let sz = usize::from_str_radix(hex, 16)
             .map_err(|_| HttpParseError::bad_request(format!("invalid chunk size {hex:?}")))?;
         if sz == 0 {

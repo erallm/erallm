@@ -53,11 +53,13 @@ pub(super) fn parse_added_tokens(
     let mut added_first_byte = [false; 256];
     if let Some(arr) = root.get("added_tokens").and_then(Value::as_array) {
         for entry in arr {
-            let id = entry
+            let raw_id = entry
                 .get("id")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| TokenizerError::Tokenizer("added_token missing id".into()))?
-                as u32;
+                .ok_or_else(|| TokenizerError::Tokenizer("added_token missing id".into()))?;
+            let id = u32::try_from(raw_id).map_err(|_| {
+                TokenizerError::Tokenizer(format!("added_token id {raw_id} exceeds u32::MAX"))
+            })?;
             let content = entry
                 .get("content")
                 .and_then(Value::as_str)
@@ -96,7 +98,7 @@ pub(super) fn build_merge_tables(
     vocab: &HashMap<String, u32>,
     byte_to_char: &[char; 256],
     unk_id: Option<u32>,
-) -> CompiledMergeTables {
+) -> Result<CompiledMergeTables> {
     let merge_arr = model.get("merges").and_then(Value::as_array);
     let est_syms = 256 + merge_arr.map_or(0, Vec::len);
     let mut sym_to_id: HashMap<String, u32> = HashMap::with_capacity(est_syms);
@@ -141,7 +143,12 @@ pub(super) fn build_merge_tables(
                 ab.push_str(a);
                 ab.push_str(b);
                 let abid = intern(&ab, &mut sym_to_id, &mut id_to_sym);
-                pair_merges.insert((u64::from(aid) << 32) | u64::from(bid), (rank as u32, abid));
+                let rank_u32 = u32::try_from(rank).map_err(|_| {
+                    TokenizerError::Tokenizer(format!("merge rank {rank} exceeds u32::MAX"))
+                })?;
+                pair_merges
+                    .entry((u64::from(aid) << 32) | u64::from(bid))
+                    .or_insert((rank_u32, abid));
             }
         }
     }
@@ -169,12 +176,12 @@ pub(super) fn build_merge_tables(
         }
     }
 
-    CompiledMergeTables {
+    Ok(CompiledMergeTables {
         pair_merges,
         byte_sym,
         sym_to_token,
         sym_fallback,
-    }
+    })
 }
 
 impl BpeTokenizer {

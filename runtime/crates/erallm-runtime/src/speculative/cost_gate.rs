@@ -1,4 +1,4 @@
-//! Wall-clock cost-per-token speculative decoding gate (`sushi` algorithm).
+//! Wall-clock cost-per-token speculative decoding gate.
 
 /// Operating mode of [`SpecCostGate`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +49,7 @@ impl Default for SpecGateConfig {
     }
 }
 
-/// Wall-clock cost-per-token speculative decoding gate (`sushi` algorithm).
+/// Wall-clock cost-per-token speculative decoding gate.
 ///
 /// Tracks EMA of `spec_ms / accepted_tokens` vs a measured `M=1` serial baseline. Automatically
 /// drops to pure serial `M=1` whenever speculation loses to serial by `> margin` for `max_strikes`
@@ -211,7 +211,7 @@ impl SpecCostGate {
     }
 
     fn advance_serial_probe(&mut self, elapsed_ms: f64) {
-        // Discard tick 0 as transition noise (matches `sushi/src/spec_cost_gate.zig`).
+        // Discard tick 0 as transition noise before averaging serial baseline samples.
         if self.probe_tick > 0 {
             self.probe_sum_ms += elapsed_ms;
             self.probe_samples += 1;

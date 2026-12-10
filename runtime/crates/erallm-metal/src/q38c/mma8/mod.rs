@@ -529,6 +529,3 @@ fn kernel16(c: &M8) -> String {
     s += "}\n";
     s
 }
-
-mod bench;
-pub use bench::{bench, chk16};

@@ -449,3 +449,74 @@ def test_save_wave3_pool_layer_roundtrip_and_save_pool_guard(tmp_path: Path) -> 
     fake_cfg = types.SimpleNamespace(allocation=types.SimpleNamespace(mode="inline"))
     with pytest.raises(ValueError, match="save_pool"):
         driver.run_experts(fake_cfg, out_dir=cand / "bad", save_pool="yes")  # type: ignore[arg-type]
+
+
+def test_sharded_writer_cleanup_context_manager_and_stage_b_assemble(tmp_path: Path) -> None:
+    """ShardedSafetensorsWriter cleans up unfinalized staged shards on error without touching finalized ones."""
+    from erallm_quant.dense import stage_b_assemble
+
+    cand = tmp_path / "cand_root"
+    out_dir = cand / "ckpt_cm"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    arr = np.arange(300_000, dtype=np.float32)
+
+    # Backwards-compatible non-CM finalize publishes cleanly.
+    w_init = export.ShardedSafetensorsWriter(
+        out_dir, max_shard_gb=0.001, allowed_write_roots=(cand,)
+    )
+    w_init.add_group({"keep": export.tensor_entry(arr, "F32")})
+    assert w_init.finalize()["n_shards"] == 1
+    orig_final = (out_dir / "model-00001-of-00001.safetensors").read_bytes()
+
+    # CM cleans up flushed .staged_shard_* after mid-write failure without touching existing finalized shard.
+    with (
+        pytest.raises(ValueError, match="duplicate tensor key"),
+        export.ShardedSafetensorsWriter(
+            out_dir, max_shard_gb=0.001, allowed_write_roots=(cand,)
+        ) as w_fail,
+    ):
+        w_fail.add_group({"a": export.tensor_entry(arr, "F32")})
+        w_fail.add_group({"b": export.tensor_entry(arr, "F32")})
+        assert list(out_dir.glob(".staged_shard_*.safetensors"))
+        w_fail.add_group({"a": export.tensor_entry(arr, "F32")})
+    assert list(out_dir.glob(".staged_shard_*.safetensors")) == []
+    assert (out_dir / "model-00001-of-00001.safetensors").read_bytes() == orig_final
+
+    # _assemble_stage_b_shards cleans up staged shards if a later stage file is missing.
+    sb_dir = cand / "stage_b"
+    sa_dir = cand / "stage_a"
+    asm_out = cand / "asm_out"
+    for d in (sb_dir, sa_dir, asm_out):
+        d.mkdir(parents=True, exist_ok=True)
+    export.write_safetensors_atomic(
+        sb_dir / "root.safetensors",
+        {"root_big": export.tensor_entry(arr, "F32")},
+        allowed_write_roots=(cand,),
+    )
+    export.write_safetensors_atomic(
+        sb_dir / "dense_L00.safetensors",
+        {"dense_big": export.tensor_entry(arr, "F32")},
+        allowed_write_roots=(cand,),
+    )
+    with pytest.raises(FileNotFoundError):
+        stage_b_assemble._assemble_stage_b_shards(
+            md=cand,
+            out_dir=asm_out,
+            job_dir=cand / "job",
+            sa_dir=sa_dir,
+            stage_b_dir=sb_dir,
+            n_layers=1,
+            cfg={},
+            src_cfg={},
+            embed_bits=8,
+            mtp_layer0_dense="trellis",
+            max_shard_gb=0.001,
+            tokenizer_src_dir=None,
+            emit_manifest=False,
+            stage_read_roots=(cand,),
+            model_read_roots=(cand,),
+            allowed_read_roots=(cand,),
+            allowed_write_roots=(cand,),
+            writer_cls=export.ShardedSafetensorsWriter,
+        )
+    assert list(asm_out.glob(".staged_shard_*.safetensors")) == []

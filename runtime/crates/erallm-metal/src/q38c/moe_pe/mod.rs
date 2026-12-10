@@ -489,9 +489,6 @@ pub fn pe_words(fmts: &[u8], nc: usize, n: usize) -> usize {
 
 // ---------------------------------------------------------------- Q38_MOE_PE manifest + loader
 
-mod chk;
-mod chk_bench;
 mod loader;
-pub use chk::chk;
 pub(crate) use loader::load_pe;
 pub use loader::{pe_bytes, pe_layer, pe_man, pe_sc8, PeL, PeMan};

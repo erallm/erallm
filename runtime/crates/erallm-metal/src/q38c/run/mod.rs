@@ -364,49 +364,20 @@ fn mtp_width(explicit: Option<usize>, default: usize, fits: &dyn Fn(usize) -> bo
     }
 }
 
-pub fn val_ids() -> Vec<(usize, Vec<u32>)> {
-    let v: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(crate::test_assets::path("prefill_gold/val_ids.json")).unwrap(),
-    )
-    .unwrap();
-    v.as_array()
-        .unwrap()
-        .iter()
-        .map(|x| {
-            (
-                x["P"].as_u64().unwrap() as usize,
-                x["ids"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|t| t.as_u64().unwrap() as u32)
-                    .collect(),
-            )
-        })
-        .collect()
-}
-
-mod bmtp;
-mod checks;
 mod decode;
 mod eval;
 mod kprof;
 mod mtp;
 mod pfprof;
-mod stqchk;
+#[cfg(test)]
 mod stqchk_helpers;
 #[cfg(test)]
 mod stqchk_tests;
 
-pub use checks::{embchk, frtcheck, head, layer, m2check, mtpsmoke};
 pub(crate) use pfprof::{pfprof_category, pfprof_chunk_kind, pfprof_chunk_kind_with_topk};
-pub use stqchk::stqchk;
 #[cfg(test)]
-use stqchk_helpers::require_stqchk_full_fixtures;
-pub(crate) use stqchk_helpers::{checked_cosine, checked_max, checked_rel_err};
 use stqchk_helpers::{
-    default_stqchk_baseline_dir, default_stqchk_hidden_dir, load_stq_baseline_prompts,
-    parse_csv_u32, read_bf16_boundary_row, require_stqchk_full_fixtures_nl, stqchk_cos_check,
-    stqchk_diag, validate_stqchk_cos_thr, verify_mtp_full_greedy_coverage, StqBaselinePrompt,
-    STQCHK_DIAG_FAIL, STQCHK_MIN_COS_FLOOR,
+    checked_cosine, checked_max, checked_rel_err, default_stqchk_baseline_dir,
+    default_stqchk_hidden_dir, load_stq_baseline_prompts, read_bf16_boundary_row,
+    require_stqchk_full_fixtures, validate_stqchk_cos_thr, verify_mtp_full_greedy_coverage,
 };

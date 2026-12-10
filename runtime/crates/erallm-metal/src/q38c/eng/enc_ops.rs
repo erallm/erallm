@@ -731,10 +731,6 @@ impl<'a> Enc<'a> {
         }
         e.dispatch_thread_groups(g1(grid), MTLSize::new(tgs, 1, 1));
     }
-    /// a hyper_connection_mixer with given weights (the MTP head's) -> s.mixed
-    pub fn mixer_w(&self, s: &Scr, a: &BufferRef, w: &HcW) {
-        self.mixer_wm(s, a, w, 1)
-    }
     pub fn mixer_wm(&self, s: &Scr, a: &BufferRef, w: &HcW, mt: usize) {
         if !self.lock.get() {
             self.tag.set("M:");

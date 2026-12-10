@@ -78,9 +78,12 @@ impl BpeTokenizer {
         let mut vocab = HashMap::with_capacity(vocab_obj.len() + 64);
         let mut id_to_token = HashMap::with_capacity(vocab_obj.len() + 64);
         for (tok, id_v) in vocab_obj {
-            let id = id_v.as_u64().ok_or_else(|| {
+            let raw_id = id_v.as_u64().ok_or_else(|| {
                 TokenizerError::Tokenizer(format!("non-integer vocab id for {tok:?}"))
-            })? as u32;
+            })?;
+            let id = u32::try_from(raw_id).map_err(|_| {
+                TokenizerError::Tokenizer(format!("vocab id {raw_id} for {tok:?} exceeds u32::MAX"))
+            })?;
             vocab.insert(tok.clone(), id);
             id_to_token.insert(id, tok.clone());
         }
@@ -95,7 +98,7 @@ impl BpeTokenizer {
 
         let use_nfc = normalizer_uses_nfc(root.get("normalizer"));
         let (byte_to_char, char_to_byte) = build_gpt2_byte_maps();
-        let compiled = build_merge_tables(model, &vocab, &byte_to_char, unk_id);
+        let compiled = build_merge_tables(model, &vocab, &byte_to_char, unk_id)?;
 
         Ok(Self {
             vocab,

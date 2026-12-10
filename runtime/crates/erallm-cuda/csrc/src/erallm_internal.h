@@ -156,8 +156,6 @@ struct BatchedDenseDesc {
   float* y_out_p[MAX_BATCH_PROJS];
 };
 
-cudaError_t launch_trellis_decode_all(int rate_n, uint16_t* out_f16_u16, cudaStream_t stream);
-
 cudaError_t launch_trellis_dense_gemv(int rate_n, const float* x, const uint32_t* trellis_u32,
                                       const uint16_t* suh_f16, const uint16_t* svh_f16,
                                       float* workspace, uint32_t* counters, float* y_out,
@@ -186,24 +184,9 @@ cudaError_t launch_trellis_ragged_moe(
     uint32_t I, uint32_t num_experts, uint32_t topk, uint32_t split_k_gu, uint32_t split_k_dn,
     cudaStream_t stream);
 
-cudaError_t launch_trellis_unpack_f16(int rate_n, const uint32_t* trellis_u32, uint16_t* v_out_f16,
-                                      uint32_t K, uint32_t N, cudaStream_t stream);
-
 cudaError_t launch_trellis_unpack_f16_tn(int rate_n, const uint32_t* trellis_u32,
                                          uint16_t* v_out_tn, uint32_t K, uint32_t N,
                                          cudaStream_t stream);
-
-cudaError_t launch_trellis_unpack_f16_experts_tn(const int32_t* e_ids, const int32_t* rates,
-                                                 const int64_t* trellis_p, uint16_t* v_out_tn,
-                                                 uint32_t B, uint32_t K, uint32_t N,
-                                                 cudaStream_t stream);
-
-cudaError_t launch_trellis_h128_in_f16(const float* x, const uint16_t* suh_f16, uint16_t* out_f16,
-                                       uint32_t T, uint32_t K, float inv_scale,
-                                       cudaStream_t stream);
-
-cudaError_t launch_trellis_h128_out_f32(const float* y_pre, const uint16_t* svh_f16, float* y_out,
-                                        uint32_t T, uint32_t N, float scale, cudaStream_t stream);
 
 cudaError_t launch_trellis_h128_in_f16_rowscale(const float* x, const uint16_t* suh_f16,
                                                 uint16_t* out_f16, float* row_scales, uint32_t T,

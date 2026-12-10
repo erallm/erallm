@@ -730,3 +730,31 @@ def test_license_copy_and_verify_guards(tmp_path: Path) -> None:
     lic.symlink_to(outside)
     with pytest.raises(ValueError, match="symlink"):
         export.verify_exported_checkpoint(ckpt, allowed_read_roots=(tmp_path,))
+
+
+def test_verify_rejects_overlapping_and_negative_ple_head_offsets(tmp_path: Path) -> None:
+    """Stage D PLE head check rejects overlapping or negative offsets even when max(off+sz)==sum(sz)."""
+    ckpt = tmp_path / "ckpt_ple_off"
+    _write_synthetic_qwen4_checkpoint_cpu(ckpt)
+    k_sz = "language_model.model.layers.1.ple.ple_embedding.ngram_heads_vocab_sizes"
+    k_of = "language_model.model.layers.1.ple.ple_embedding.ngram_heads_offsets"
+    shard_p = ckpt / "model-00001-of-00001.safetensors"
+    tensors = export.read_all_tensors_raw(shard_p, allowed_read_roots=(tmp_path,))
+    h_sz = np.frombuffer(tensors[k_sz][2], dtype=np.dtype("<i8"))
+    total = int(np.sum(h_sz))
+    last_off = total - int(h_sz[-1])
+    bad_offsets = (
+        np.array([0] * 15 + [last_off], dtype="<i8"),
+        np.array([-5] + [0] * 14 + [last_off], dtype="<i8"),
+    )
+    for bad_of in bad_offsets:
+        assert int(np.max(bad_of + h_sz)) == total
+        patched = dict(tensors)
+        patched[k_of] = export.tensor_entry(bad_of, "I64")
+        export.write_safetensors_atomic(
+            shard_p, patched, metadata={"format": "pt"}, allowed_write_roots=(tmp_path,)
+        )
+        with pytest.raises(ValueError, match="non-contiguous PLE head layout"):
+            export.verify_exported_checkpoint(
+                ckpt, require_ple=True, allowed_read_roots=(tmp_path,)
+            )

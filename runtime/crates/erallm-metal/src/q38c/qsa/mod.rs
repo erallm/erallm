@@ -568,7 +568,6 @@ pub fn topk2_on() -> bool {
 }
 
 mod attn;
-mod ixbench;
 mod prefill;
 #[cfg(test)]
 mod tests;
@@ -581,5 +580,4 @@ mod wave6e_tests;
 #[cfg(test)]
 mod wave6f_tests;
 pub use attn::*;
-pub use ixbench::ixbench;
 pub use prefill::{attn_pf_qsa_g_for, attn_prefill_msl_for};

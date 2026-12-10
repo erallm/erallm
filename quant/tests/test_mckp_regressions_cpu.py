@@ -616,3 +616,95 @@ def test_mckp_rejects_non_finite_costs_and_forbids_nan_json(tmp_path: Path) -> N
         with pytest.raises(ValueError):
             cli_alloc._atomic_write_json(target, {"opt_cost": bad_val})
         assert not target.exists()
+
+
+def test_parse_layers_rejects_huge_and_oob_ranges_in_o1() -> None:
+    """parse_layers validates bounds before range expansion so giant ranges fail in O(1)."""
+    assert mckp.parse_layers("0,2-3,2", 5) == [0, 2, 3]
+    for bad in ("0-1000000000", "0-5", "5", "4-2", ",,,", "-1"):
+        with pytest.raises(ValueError):
+            mckp.parse_layers(bad, 5)
+
+
+def test_resolve_units_vector_read_guards_prefix_and_driver_delegation(tmp_path: Path) -> None:
+    """resolve_units_vector enforces read roots/not-tmp/require_file/allow_prefix and backs _resolve_pass1_units."""
+    from erallm_quant.driver import experts_stage
+
+    allowed = tmp_path / "allowed"
+    outside = tmp_path / "outside"
+    allowed.mkdir()
+    outside.mkdir()
+    pairs = ((4, 4), (5, 5))
+    payload = {"units_by_layer": [10, 20, 30], "pairs": [[4, 4], [5, 5]]}
+    ok_json = allowed / "plan.json"
+    ok_json.write_text(json.dumps(payload), encoding="utf-8")
+    out_json = outside / "escape.json"
+    out_json.write_text(json.dumps(payload), encoding="utf-8")
+    link_json = allowed / "escape_link.json"
+    link_json.symlink_to(out_json)
+
+    assert mckp.resolve_units_vector(
+        n_layers=3, units_by_layer_json=ok_json, pairs=pairs, allowed_read_roots=(allowed,)
+    ) == [10, 20, 30]
+    with pytest.raises(ValueError, match="!= n_layers=2"):
+        mckp.resolve_units_vector(
+            n_layers=2, units_by_layer_json=ok_json, pairs=pairs, allowed_read_roots=(allowed,)
+        )
+    assert mckp.resolve_units_vector(
+        n_layers=2,
+        units_by_layer_json=ok_json,
+        pairs=pairs,
+        allowed_read_roots=(allowed,),
+        allow_prefix=True,
+    ) == [10, 20]
+    with pytest.raises(ValueError, match="< n_layers=4"):
+        mckp.resolve_units_vector(
+            n_layers=4,
+            units_by_layer_json=ok_json,
+            pairs=pairs,
+            allowed_read_roots=(allowed,),
+            allow_prefix=True,
+        )
+
+    missing = allowed / "missing.json"
+    assert (
+        mckp.resolve_units_vector(
+            n_layers=2,
+            units_by_layer_json=missing,
+            require_file=False,
+            allowed_read_roots=(allowed,),
+        )
+        is None
+    )
+    with pytest.raises(FileNotFoundError, match="missing units_by_layer_json"):
+        mckp.resolve_units_vector(
+            n_layers=2,
+            units_by_layer_json=missing,
+            require_file=True,
+            allowed_read_roots=(allowed,),
+        )
+
+    for bad_path in (out_json, link_json, Path("/" + "t" + "mp") / "plan.json"):
+        with pytest.raises(ValueError):
+            mckp.resolve_units_vector(
+                n_layers=3,
+                units_by_layer_json=bad_path,
+                require_file=False,
+                allowed_read_roots=(allowed,),
+            )
+
+    class _FakeExp:
+        units_per_layer = None
+        units_by_layer = None
+        units_by_layer_json = str(ok_json)
+        pair_grid = "grid_5pair_gu4to5_dn4to6"
+
+    class _FakeCfg:
+        n_layers = 2
+        experts = _FakeExp()
+        site_allowed_read_roots = (str(allowed),)
+
+    assert mckp.resolve_units_by_layer(_FakeCfg(), require_file=True, allow_prefix=True) == [10, 20]
+    assert experts_stage._resolve_pass1_units(_FakeCfg(), pairs, 2, (str(allowed),)) == [10, 20]  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        experts_stage._resolve_pass1_units(_FakeCfg(), pairs, 2, (str(outside),))  # type: ignore[arg-type]

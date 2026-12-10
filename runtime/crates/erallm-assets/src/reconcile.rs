@@ -12,8 +12,7 @@ use erallm_format::{EncodedTensorSpec, FormatError, Manifest, Result, CODEC_AFFI
 
 /// The only affine `scales` / `biases` dtype the Backends implement.
 pub const AFFINE_SB_DTYPE: &str = "BF16";
-/// Codec identifier of raw (unencoded) tensors.
-pub const CODEC_RAW: &str = "raw";
+pub use erallm_format::CODEC_RAW;
 
 /// One Safetensors header entry keyed by tensor name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,13 +152,18 @@ fn check_tensor(c: &mut Checker<'_>, name: &str, t: &EncodedTensorSpec) -> Resul
             )));
         };
         let bits = usize::from(bits);
-        if gs == 0 || cols % gs != 0 || (cols * bits) % 32 != 0 {
+        let total_bits = cols.checked_mul(bits).ok_or_else(|| {
+            FormatError::Contract(format!(
+                "affine tensor `{name}`: cols {cols} * bits {bits} overflows usize"
+            ))
+        })?;
+        if gs == 0 || cols % gs != 0 || total_bits % 32 != 0 {
             return Err(FormatError::Contract(format!(
                 "affine tensor `{name}`: cols {cols} incompatible with bits {bits} / group_size {gs}"
             )));
         }
         let mut w = lead.to_vec();
-        w.push(cols * bits / 32);
+        w.push(total_bits / 32);
         let mut sb = lead.to_vec();
         sb.push(cols / gs);
         c.expect(&format!("{name}.weight"), shard, Some("U32"), Some(&w))?;
@@ -186,7 +190,12 @@ fn check_tensor(c: &mut Checker<'_>, name: &str, t: &EncodedTensorSpec) -> Resul
                 t.shape
             )));
         };
-        let total: usize = groups.iter().map(|g| g.count).sum();
+        let total: usize = groups
+            .iter()
+            .try_fold(0usize, |acc, g| acc.checked_add(g.count))
+            .ok_or_else(|| {
+                FormatError::Contract(format!("ragged tensor `{name}`: group counts sum overflow"))
+            })?;
         if total != experts {
             return Err(FormatError::Contract(format!(
                 "ragged tensor `{name}`: group counts sum to {total} != {experts} experts"
