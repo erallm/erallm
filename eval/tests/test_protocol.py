@@ -2,11 +2,28 @@
 
 from __future__ import annotations
 
+import io
+import json
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+import erallm_eval
 from erallm_eval import Evidence, Protocol, Subject, paired_bootstrap_ratio
 from erallm_eval.cli import main as cli_main
+
+
+def test_public_all_snapshot() -> None:
+    assert sorted(erallm_eval.__all__) == [
+        "Evidence",
+        "Protocol",
+        "Subject",
+        "__version__",
+        "paired_bootstrap_ratio",
+    ]
+    assert isinstance(erallm_eval.__version__, str) and erallm_eval.__version__
 
 
 def test_paired_bootstrap_ratio_detects_improvement() -> None:
@@ -26,3 +43,97 @@ def test_paired_bootstrap_ratio_detects_improvement() -> None:
 
 def test_cli_version() -> None:
     assert cli_main(["--version"]) == 0
+
+
+def test_cli_bootstrap_json_and_text(tmp_path: Path) -> None:
+    ref_vals = [0.050, 0.052, 0.049, 0.051, 0.053, 0.048]
+    cand_vals = [v * 0.95 for v in ref_vals]
+    ref_p = tmp_path / "ref.json"
+    cand_p = tmp_path / "cand.json"
+    ref_p.write_text(json.dumps(ref_vals), encoding="utf-8")
+    cand_p.write_text(json.dumps({"values": cand_vals}), encoding="utf-8")
+
+    expected = paired_bootstrap_ratio(
+        np.asarray(cand_vals, dtype=np.float64),
+        np.asarray(ref_vals, dtype=np.float64),
+        n_boot=500,
+        seed=42,
+    )
+
+    out_json = io.StringIO()
+    with redirect_stdout(out_json):
+        rc = cli_main(
+            [
+                "bootstrap",
+                "--candidate",
+                str(cand_p),
+                "--reference",
+                str(ref_p),
+                "--resamples",
+                "500",
+                "--seed",
+                "42",
+                "--json",
+            ]
+        )
+    assert rc == 0
+    data = json.loads(out_json.getvalue())
+    assert data["status"] == "ok"
+    assert data["n"] == 6
+    assert data["resamples"] == 500
+    assert data["seed"] == 42
+    assert data["delta_pct"] == pytest.approx(expected[0])
+    assert data["ci_lo_pct"] == pytest.approx(expected[1])
+    assert data["ci_hi_pct"] == pytest.approx(expected[2])
+    assert data["significant_95"] is True
+
+    out_txt = io.StringIO()
+    with redirect_stdout(out_txt):
+        rc_txt = cli_main(
+            [
+                "bootstrap",
+                "--candidate",
+                str(cand_p),
+                "--reference",
+                str(ref_p),
+                "--resamples",
+                "200",
+                "--seed",
+                "7",
+            ]
+        )
+    assert rc_txt == 0
+    assert "paired bootstrap (n=6, resamples=200, seed=7)" in out_txt.getvalue()
+    assert "-5.0000%" in out_txt.getvalue()
+
+
+def test_cli_bootstrap_rejects_bad_inputs(tmp_path: Path) -> None:
+    a = tmp_path / "a.json"
+    b = tmp_path / "b.json"
+    a.write_text(json.dumps([1.0, 2.0]), encoding="utf-8")
+    b.write_text(json.dumps([1.0]), encoding="utf-8")
+
+    err = io.StringIO()
+    with redirect_stderr(err):
+        assert cli_main(["bootstrap", "--candidate", str(a), "--reference", str(b)]) == 1
+    assert "equal shape" in err.getvalue()
+
+    bad_bool = tmp_path / "bool.json"
+    bad_bool.write_text(json.dumps([True, 1.0]), encoding="utf-8")
+    out_err = io.StringIO()
+    with redirect_stdout(out_err):
+        rc_b = cli_main(
+            ["bootstrap", "--candidate", str(bad_bool), "--reference", str(a), "--json"]
+        )
+    assert rc_b == 1
+    assert json.loads(out_err.getvalue())["status"] == "error"
+
+    err_res = io.StringIO()
+    with redirect_stderr(err_res):
+        assert (
+            cli_main(
+                ["bootstrap", "--candidate", str(a), "--reference", str(a), "--resamples", "0"]
+            )
+            == 1
+        )
+    assert "--resamples must be >= 1" in err_res.getvalue()

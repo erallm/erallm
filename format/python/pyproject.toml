@@ -26,6 +26,9 @@ dependencies = [
     "numpy>=1.26",
 ]
 
+[project.scripts]
+erallm-format = "erallm_format.cli:main"
+
 [project.urls]
 Homepage = "https://erallm.dev"
 Repository = "https://github.com/erallm/erallm"
