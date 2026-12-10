@@ -1,0 +1,437 @@
+//! Live-socket HTTP security & operational tests: API key auth (`Bearer` + `x-api-key`),
+//! CORS origin allowlisting, `Host` DNS-rebinding rejection, HTTP header limits (414/431),
+//! graceful shutdown draining, and bounded active connection load shedding (503).
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
+
+use erallm_runtime::{
+    GenerationDriver, MemoryStats, MockStepDevice, ModelConfig, Result, StepDevice, StepMode,
+    StepOutput,
+};
+use erallm_tokenizer::synthetic_byte_tokenizer;
+use serde_json::{json, Value};
+
+use crate::http::{
+    MAX_HEADER_COUNT, MAX_HEADER_LINE_BYTES, MAX_REQUEST_LINE_BYTES, MAX_TOTAL_HEADER_BYTES,
+};
+use crate::security::{constant_time_eq, extract_host_portion};
+use crate::{handle_connection_with_timeouts, serve_listener_with_shutdown, ServerState};
+
+fn make_state(name: &str, scripted_text: &str) -> ServerState {
+    let tok = Arc::new(synthetic_byte_tokenizer().expect("synthetic tokenizer"));
+    let eos = tok.default_eos_ids();
+    let scripted = tok.encode(scripted_text, true);
+    let dev = MockStepDevice::new(name, ModelConfig::qwen4_35b(), eos, scripted);
+    ServerState::new(Arc::new(GenerationDriver::new(Box::new(dev))), tok)
+}
+
+fn send_raw_once(state: &ServerState, raw_req: &str) -> (u16, String, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let st = state.clone();
+    let h = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let t = Duration::from_secs(3);
+        handle_connection_with_timeouts(stream, &st, t, t);
+    });
+    let resp = raw_roundtrip(addr, raw_req);
+    h.join().unwrap();
+    resp
+}
+
+fn raw_roundtrip(addr: SocketAddr, raw_req: &str) -> (u16, String, String) {
+    let mut c = TcpStream::connect(addr).expect("connect loopback");
+    let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = c.write_all(raw_req.as_bytes());
+    let _ = c.flush();
+    let mut raw = Vec::new();
+    let _ = c.read_to_end(&mut raw);
+    let text = String::from_utf8(raw).expect("utf8 http response");
+    let (hdr, body) = text.split_once("\r\n\r\n").expect("http separator");
+    let status: u16 = hdr
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (status, hdr.to_string(), body.to_string())
+}
+
+fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    for line in headers.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case(name) {
+                return Some(v.trim());
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn api_key_auth_supports_bearer_and_x_api_key_and_exempts_health_and_options() {
+    let state = make_state("auth-mock", "ok<|im_end|>")
+        .with_api_keys(vec!["sk-primary-123".into(), "sk-backup-456".into()]);
+
+    // Missing key -> 401 with WWW-Authenticate: Bearer and exact OpenAI envelope.
+    let (st, hdr, body) =
+        send_raw_once(&state, "GET /v1/models HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(st, 401);
+    assert_eq!(header_value(&hdr, "www-authenticate"), Some("Bearer"));
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["error"]["message"], "Invalid or missing API key.");
+    assert_eq!(v["error"]["type"], "authentication_error");
+    assert!(v["error"]["param"].is_null());
+    assert_eq!(v["error"]["code"], "invalid_api_key");
+
+    // Wrong key -> 401.
+    let (st, _, _) = send_raw_once(
+        &state,
+        "GET /v1/models HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer sk-wrong\r\n\r\n",
+    );
+    assert_eq!(st, 401);
+    let (st, _, _) = send_raw_once(
+        &state,
+        "GET /v1/models HTTP/1.1\r\nHost: localhost\r\nx-api-key: sk-wrong\r\n\r\n",
+    );
+    assert_eq!(st, 401);
+
+    // Valid Bearer (including case-insensitive scheme) and x-api-key -> 200.
+    let (st, _, _) = send_raw_once(
+        &state,
+        "GET /v1/models HTTP/1.1\r\nHost: localhost\r\nAuthorization: bearer sk-primary-123\r\n\r\n",
+    );
+    assert_eq!(st, 200);
+    let (st, _, _) = send_raw_once(
+        &state,
+        "GET /v1/models HTTP/1.1\r\nHost: localhost\r\nX-API-Key: sk-backup-456\r\n\r\n",
+    );
+    assert_eq!(st, 200);
+
+    // Exempt routes: GET /health, GET /v1/health, and OPTIONS *.
+    for req in [
+        "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "OPTIONS /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    ] {
+        let (st, hdr, _) = send_raw_once(&state, req);
+        assert!(st == 200 || st == 204, "expected exempt 200/204, got {st}");
+        if req.starts_with("OPTIONS") {
+            let allow_hdrs = header_value(&hdr, "access-control-allow-headers").unwrap_or("");
+            assert!(
+                allow_hdrs.contains("x-api-key"),
+                "ACAH must include x-api-key: {allow_hdrs}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cors_origins_allowlist_echoes_matched_origin_omits_disallowed_and_rejects_preflight_403() {
+    let state = make_state("cors-mock", "ok<|im_end|>").with_cors_origins(vec![
+        "http://localhost:3000/".into(),
+        "https://app.example.com".into(),
+    ]);
+
+    // 1. Allowed Origin on GET -> echoes Origin + Vary: Origin.
+    let (st, hdr, _) = send_raw_once(
+        &state,
+        "GET /health HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost:3000\r\n\r\n",
+    );
+    assert_eq!(st, 200);
+    assert_eq!(
+        header_value(&hdr, "access-control-allow-origin"),
+        Some("http://localhost:3000")
+    );
+    assert_eq!(header_value(&hdr, "vary"), Some("Origin"));
+
+    // 2. Allowed Origin on OPTIONS preflight -> 204 + echoed Origin + Vary + x-api-key.
+    let (st, hdr, _) = send_raw_once(
+        &state,
+        "OPTIONS /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nOrigin: https://app.example.com\r\n\r\n",
+    );
+    assert_eq!(st, 204);
+    assert_eq!(
+        header_value(&hdr, "access-control-allow-origin"),
+        Some("https://app.example.com")
+    );
+    assert_eq!(header_value(&hdr, "vary"), Some("Origin"));
+    assert!(header_value(&hdr, "access-control-allow-headers")
+        .unwrap()
+        .contains("x-api-key"));
+
+    // 3. Disallowed Origin on GET -> omits ACAO, keeps Vary: Origin.
+    let (st, hdr, _) = send_raw_once(
+        &state,
+        "GET /health HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\n\r\n",
+    );
+    assert_eq!(st, 200);
+    assert!(header_value(&hdr, "access-control-allow-origin").is_none());
+    assert_eq!(header_value(&hdr, "vary"), Some("Origin"));
+
+    // 4. Disallowed Origin on OPTIONS preflight -> 403 Forbidden, omits ACAO.
+    let (st, hdr, body) = send_raw_once(
+        &state,
+        "OPTIONS /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\n\r\n",
+    );
+    assert_eq!(st, 403);
+    assert!(header_value(&hdr, "access-control-allow-origin").is_none());
+    assert_eq!(header_value(&hdr, "vary"), Some("Origin"));
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["error"]["code"], "cors_origin_denied");
+
+    // 5. Default (empty cors_origins) keeps wildcard `*` and includes x-api-key.
+    let default_state = make_state("cors-default", "ok<|im_end|>");
+    let (st, hdr, _) = send_raw_once(
+        &default_state,
+        "OPTIONS /v1/models HTTP/1.1\r\nHost: localhost\r\nOrigin: https://any.example\r\n\r\n",
+    );
+    assert_eq!(st, 204);
+    assert_eq!(header_value(&hdr, "access-control-allow-origin"), Some("*"));
+    assert!(header_value(&hdr, "access-control-allow-headers")
+        .unwrap()
+        .contains("x-api-key"));
+}
+
+#[test]
+fn allowed_hosts_blocks_dns_rebinding_and_accepts_ports_and_ipv6() {
+    let state = make_state("host-mock", "ok<|im_end|>").with_allowed_hosts(vec![
+        "127.0.0.1".into(),
+        "localhost".into(),
+        "::1".into(),
+    ]);
+
+    for allowed in [
+        "127.0.0.1:8080",
+        "127.0.0.1",
+        "LOCALHOST:9000",
+        "[::1]:8080",
+        "[::1]",
+    ] {
+        let req = format!("GET /health HTTP/1.1\r\nHost: {allowed}\r\n\r\n");
+        let (st, _, _) = send_raw_once(&state, &req);
+        assert_eq!(st, 200, "expected 200 for allowed Host: {allowed}");
+    }
+
+    for rejected in [
+        "evil.com:8080",
+        "localhost.evil.com:8080",
+        "127.0.0.1.nip.io",
+        "user@localhost:8080",
+        "localhost:99999",
+    ] {
+        let req = format!("GET /health HTTP/1.1\r\nHost: {rejected}\r\n\r\n");
+        let (st, _, body) = send_raw_once(&state, &req);
+        assert_eq!(st, 403, "expected 403 for Host: {rejected}, got {body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["error"]["code"], "forbidden_host");
+    }
+
+    // Missing Host header is also rejected with 403 when allowlist is active.
+    let (st, _, _) = send_raw_once(&state, "GET /health HTTP/1.1\r\n\r\n");
+    assert_eq!(st, 403);
+}
+
+#[test]
+fn http_header_bounds_reject_oversized_request_line_header_line_count_and_total() {
+    let state = make_state("limits-mock", "ok<|im_end|>");
+
+    // 1. Oversized request line (> MAX_REQUEST_LINE_BYTES) -> 414 URI Too Long.
+    let long_path = "a".repeat(MAX_REQUEST_LINE_BYTES);
+    let req_414 = format!("GET /{long_path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let (st, _, _) = send_raw_once(&state, &req_414);
+    assert_eq!(st, 414);
+
+    // 2. Oversized single header line (> MAX_HEADER_LINE_BYTES) -> 431.
+    let big_val = "x".repeat(MAX_HEADER_LINE_BYTES);
+    let req_line_431 =
+        format!("GET /health HTTP/1.1\r\nHost: localhost\r\nX-Big: {big_val}\r\n\r\n");
+    let (st, _, _) = send_raw_once(&state, &req_line_431);
+    assert_eq!(st, 431);
+
+    // 3. Too many headers (> MAX_HEADER_COUNT) -> 431.
+    let mut req_cnt_431 = String::from("GET /health HTTP/1.1\r\nHost: localhost\r\n");
+    for i in 0..MAX_HEADER_COUNT {
+        req_cnt_431.push_str(&format!("X-H-{i}: v\r\n"));
+    }
+    req_cnt_431.push_str("\r\n");
+    let (st, _, _) = send_raw_once(&state, &req_cnt_431);
+    assert_eq!(st, 431);
+
+    // 4. Total header bytes (> MAX_TOTAL_HEADER_BYTES) using valid individual lines -> 431.
+    let chunk_val = "z".repeat(12_000);
+    let mut req_tot_431 = String::from("GET /health HTTP/1.1\r\nHost: localhost\r\n");
+    let needed = (MAX_TOTAL_HEADER_BYTES / chunk_val.len()) + 1;
+    for i in 0..needed {
+        req_tot_431.push_str(&format!("X-Chunk-{i}: {chunk_val}\r\n"));
+    }
+    req_tot_431.push_str("\r\n");
+    let (st, _, _) = send_raw_once(&state, &req_tot_431);
+    assert_eq!(st, 431);
+}
+
+struct BarrierStepDevice {
+    cfg: ModelConfig,
+    tok: u32,
+    entered: Arc<Barrier>,
+    release: Arc<Barrier>,
+}
+
+impl StepDevice for BarrierStepDevice {
+    fn backend_id(&self) -> &str {
+        "barrier"
+    }
+    fn served_name(&self) -> &str {
+        "barrier-model"
+    }
+    fn model_config(&self) -> &ModelConfig {
+        &self.cfg
+    }
+    fn default_stop_ids(&self) -> &[u32] {
+        &[]
+    }
+    fn reset(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn memory_stats(&self) -> Result<MemoryStats> {
+        Ok(MemoryStats::default())
+    }
+    fn prefill_step(&mut self, _: &[u32], _: StepMode) -> Result<StepOutput> {
+        self.entered.wait();
+        self.release.wait();
+        Ok(StepOutput::Tokens(vec![self.tok]))
+    }
+    fn decode_step(&mut self, _: u32, _: StepMode) -> Result<StepOutput> {
+        Ok(StepOutput::Tokens(vec![]))
+    }
+}
+
+#[test]
+fn graceful_shutdown_drains_inflight_connection_and_stops_accepting_new_ones() {
+    let tok = Arc::new(synthetic_byte_tokenizer().expect("synthetic tokenizer"));
+    let tok_ok = tok.encode("K", true)[0];
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let dev = BarrierStepDevice {
+        cfg: ModelConfig::qwen4_35b(),
+        tok: tok_ok,
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    };
+    let state = ServerState::new(Arc::new(GenerationDriver::new(Box::new(dev))), tok);
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let srv_shutdown = Arc::clone(&shutdown);
+    let srv_done = Arc::new(AtomicBool::new(false));
+    let srv_done_flag = Arc::clone(&srv_done);
+
+    let srv_handle = std::thread::spawn(move || {
+        serve_listener_with_shutdown(listener, state, srv_shutdown, Duration::from_secs(5))
+            .expect("serve_listener_with_shutdown");
+        srv_done_flag.store(true, Ordering::Release);
+    });
+
+    // Launch an in-flight completion that blocks inside `prefill_step`.
+    let body = json!({"prompt": "hi", "max_tokens": 1}).to_string();
+    let req = format!(
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let client_handle = std::thread::spawn(move || raw_roundtrip(addr, &req));
+
+    // Wait until the handler is actively inside generation, then trigger graceful shutdown.
+    entered.wait();
+    shutdown.store(true, Ordering::Release);
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(
+        !srv_done.load(Ordering::Acquire),
+        "server must stay alive while draining an in-flight connection"
+    );
+
+    // Release the in-flight request and confirm BOTH the client response AND clean drain exit.
+    release.wait();
+    let (st, _, resp_body) = client_handle.join().unwrap();
+    assert_eq!(
+        st, 200,
+        "in-flight request must finish cleanly: {resp_body}"
+    );
+    let v: Value = serde_json::from_str(&resp_body).unwrap();
+    assert_eq!(v["choices"][0]["text"], "K");
+
+    let t0 = Instant::now();
+    srv_handle.join().unwrap();
+    assert!(srv_done.load(Ordering::Acquire));
+    assert!(t0.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn concurrent_connection_cap_returns_503_when_saturated() {
+    let tok = Arc::new(synthetic_byte_tokenizer().expect("synthetic tokenizer"));
+    let tok_ok = tok.encode("K", true)[0];
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let dev = BarrierStepDevice {
+        cfg: ModelConfig::qwen4_35b(),
+        tok: tok_ok,
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    };
+    let state = ServerState::new(Arc::new(GenerationDriver::new(Box::new(dev))), tok)
+        .with_max_concurrent_conns(1);
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let srv_shutdown = Arc::clone(&shutdown);
+    let srv_handle = std::thread::spawn(move || {
+        serve_listener_with_shutdown(listener, state, srv_shutdown, Duration::from_secs(5))
+            .expect("serve_listener_with_shutdown");
+    });
+
+    let body = json!({"prompt": "hi", "max_tokens": 1}).to_string();
+    let req = format!(
+        "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let first = std::thread::spawn(move || raw_roundtrip(addr, &req));
+    entered.wait();
+
+    // Second concurrent connection exceeds max_concurrent_conns=1 -> HTTP 503 immediately.
+    let (st2, hdr2, body2) = raw_roundtrip(addr, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert_eq!(st2, 503, "expected 503 when saturated, got {body2}");
+    assert_eq!(header_value(&hdr2, "retry-after"), Some("1"));
+    let v2: Value = serde_json::from_str(&body2).unwrap();
+    assert_eq!(v2["error"]["code"], "server_overloaded");
+
+    release.wait();
+    assert_eq!(first.join().unwrap().0, 200);
+    shutdown.store(true, Ordering::Release);
+    srv_handle.join().unwrap();
+}
+
+#[test]
+fn constant_time_eq_and_host_parser_edge_cases() {
+    assert!(constant_time_eq(b"secret", b"secret"));
+    assert!(!constant_time_eq(b"secret", b"secreT"));
+    assert!(!constant_time_eq(b"sec", b"secret"));
+    assert!(!constant_time_eq(b"secret-extra", b"secret"));
+
+    assert_eq!(
+        extract_host_portion("LocalHost:8080").as_deref(),
+        Some("localhost")
+    );
+    assert_eq!(extract_host_portion("[::1]:8080").as_deref(), Some("::1"));
+    assert_eq!(extract_host_portion("[::1]").as_deref(), Some("::1"));
+    assert!(extract_host_portion("").is_none());
+    assert!(extract_host_portion("host:abc").is_none());
+    assert!(extract_host_portion("a:b:c").is_none());
+}

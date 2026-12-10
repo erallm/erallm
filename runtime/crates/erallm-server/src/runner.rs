@@ -14,14 +14,17 @@ use erallm_tokenizer::{
 use serde_json::{json, Map, Value};
 
 use crate::http::{
-    write_error, write_json_response, write_sse_data, write_sse_done, write_sse_headers,
+    write_error_with_cors, write_json_response_with_cors, write_openai_error, write_sse_data,
+    write_sse_done, write_sse_headers_with_cors, ErrorSpec,
 };
 use crate::response_format::ResponseFormat;
+use crate::security::CorsHeaders;
 use crate::stop::StopFilter;
 use crate::stream_emitter::StreamEmitter;
 use crate::wire::{
     format_chat_logprobs, format_completion_logprobs, format_tool_call_obj, resolve_finish_reason,
-    text_sse_chunk, usage_json, ChunkHeader, StreamLogprobItem, StreamLogprobQueue,
+    text_sse_chunk, timings_json, usage_json, ChunkHeader, ReasoningTokenTracker,
+    StreamLogprobItem, StreamLogprobQueue, UsageTimings,
 };
 use crate::ServerState;
 
@@ -65,6 +68,62 @@ pub struct CompletionSpec {
     pub response_format: ResponseFormat,
 }
 
+/// Structured pre-flight context-overflow details for HTTP 400 `context_length_exceeded`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ContextLimitError {
+    pub(crate) param: &'static str,
+    pub(crate) message: String,
+}
+
+/// Validate `prompt_len` and optional explicit `requested_max_tokens` against `max_model_len`.
+pub(crate) fn check_context_limit(
+    max_model_len: Option<usize>,
+    prompt_len: usize,
+    requested_max: Option<(usize, &'static str)>,
+    prompt_param: &'static str,
+) -> Result<(), ContextLimitError> {
+    let Some(ctx) = max_model_len else {
+        return Ok(());
+    };
+    if prompt_len >= ctx {
+        return Err(ContextLimitError {
+            param: prompt_param,
+            message: format!(
+                "This model's maximum context length is {ctx} tokens. However, your request has {prompt_len} input tokens."
+            ),
+        });
+    }
+    if let Some((requested, max_param)) = requested_max {
+        if prompt_len.saturating_add(requested) > ctx {
+            let total = (prompt_len as u128) + (requested as u128);
+            return Err(ContextLimitError {
+                param: max_param,
+                message: format!(
+                    "This model's maximum context length is {ctx} tokens. However, your request has {prompt_len} input tokens and {requested} requested completion tokens ({total} total), which exceeds {ctx}."
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn write_context_exceeded_error<W: Write>(
+    out: &mut W,
+    param: &str,
+    message: &str,
+    cors: &CorsHeaders,
+) {
+    let spec = ErrorSpec {
+        status: 400,
+        reason: "Bad Request",
+        error_type: "invalid_request_error",
+        param: Some(param),
+        code: Some("context_length_exceeded"),
+        message,
+    };
+    write_openai_error(out, &spec, cors, &[]);
+}
+
 /// Deep runner unifying streaming/non-streaming text and chat completions over any `W: Write + Send`.
 pub struct CompletionRunner;
 
@@ -82,20 +141,45 @@ impl CompletionRunner {
         out: &mut W,
         is_cancelled: &(dyn Fn() -> bool + Sync),
     ) {
+        let cors = state.default_cors_headers();
+        Self::execute_with_context(state, spec, out, &cors, is_cancelled);
+    }
+
+    pub(crate) fn execute_with_context<W: Write + Send>(
+        state: &ServerState,
+        spec: CompletionSpec,
+        out: &mut W,
+        cors: &CorsHeaders,
+        is_cancelled: &(dyn Fn() -> bool + Sync),
+    ) {
         let prompt_tokens = spec.prompt_ids.len();
+        let prompt_param = match spec.kind {
+            OutputKind::ChatCompletion { .. } => "messages",
+            OutputKind::TextCompletion { .. } => "prompt",
+        };
         let mut gen_req = GenerateRequest::new(spec.prompt_ids, spec.sampling);
         // Validate the complete GenerateRequest (non-empty prompt, every token ID < vocab_size,
         // and sampling bounds) BEFORE writing HTTP 200 SSE headers so both modes return HTTP 400.
         if let Err(e) = gen_req.validate(state.backend.vocab_size()) {
-            write_error(out, 400, "Bad Request", &e.to_string());
+            write_error_with_cors(out, 400, "Bad Request", &e.to_string(), cors);
+            return;
+        }
+        if let Err(err) = check_context_limit(
+            state.effective_max_model_len(),
+            prompt_tokens,
+            Some((gen_req.sampling.max_tokens, "max_tokens")),
+            prompt_param,
+        ) {
+            write_context_exceeded_error(out, err.param, &err.message, cors);
             return;
         }
         if spec.response_format.requires_json_mask() && spec.stops.iter().any(|s| !s.is_empty()) {
-            write_error(
+            write_error_with_cors(
                 out,
                 400,
                 "Bad Request",
                 "stop sequences cannot be combined with response_format json_object/json_schema",
+                cors,
             );
             return;
         }
@@ -138,9 +222,9 @@ impl CompletionRunner {
         };
 
         if spec.stream {
-            Self::execute_stream(state, meta, spec.stops, &gen_req, is_cancelled, out);
+            Self::execute_stream(state, meta, spec.stops, &gen_req, cors, is_cancelled, out);
         } else {
-            Self::execute_buffered(state, meta, spec.stops, &gen_req, is_cancelled, out);
+            Self::execute_buffered(state, meta, spec.stops, &gen_req, cors, is_cancelled, out);
         }
     }
 
@@ -149,10 +233,11 @@ impl CompletionRunner {
         meta: RunMeta<'_>,
         stops: Vec<String>,
         gen_req: &GenerateRequest,
+        cors: &CorsHeaders,
         is_cancelled: &(dyn Fn() -> bool + Sync),
         out: &mut W,
     ) {
-        if write_sse_headers(out).is_err() {
+        if write_sse_headers_with_cors(out, cors).is_err() {
             return;
         }
         let Some(mut emitter) =
@@ -169,6 +254,7 @@ impl CompletionRunner {
         );
         let mut dec =
             StreamDecoder::new(&state.tokenizer, true).with_preserve_think_tags(preserve_think);
+        let mut reasoning_tracker = ReasoningTokenTracker::new(preserve_think);
         let mut sf = StopFilter::new(stops);
         let mut hit_stop_str = false;
         let mut write_err = false;
@@ -184,6 +270,7 @@ impl CompletionRunner {
                 }
                 completion_tokens += 1;
                 let decoded = dec.push_detailed(ev.token_id);
+                reasoning_tracker.observe_token(&decoded.text, decoded.skipped);
                 if !decoded.skipped {
                     emitter.logprob_q.push(
                         &decoded.text,
@@ -228,6 +315,7 @@ impl CompletionRunner {
             String::new()
         } else {
             let rem = dec.finish();
+            reasoning_tracker.finish(&rem);
             emitter.logprob_q.flush_zero(&rem);
             let (mut t, stopped_t) = sf.push(&rem);
             if stopped_t {
@@ -244,13 +332,15 @@ impl CompletionRunner {
             outcome.finish_reason,
             emitter.tool_call_count(),
         );
-        write_stream_terminal(
-            out,
-            &meta,
-            finish_reason,
-            emitter.tool_call_count(),
+        let stats = UsageTimings {
+            prompt_tokens: meta.prompt_tokens,
             completion_tokens,
-        );
+            cached_tokens: 0,
+            reasoning_tokens: reasoning_tracker.count().min(completion_tokens),
+            prefill_secs: outcome.prefill_secs,
+            decode_secs: outcome.decode_secs,
+        };
+        write_stream_terminal(out, &meta, finish_reason, emitter.tool_call_count(), stats);
     }
 
     fn execute_buffered<W: Write + Send>(
@@ -258,6 +348,7 @@ impl CompletionRunner {
         meta: RunMeta<'_>,
         stops: Vec<String>,
         gen_req: &GenerateRequest,
+        cors: &CorsHeaders,
         is_cancelled: &(dyn Fn() -> bool + Sync),
         out: &mut W,
     ) {
@@ -269,6 +360,7 @@ impl CompletionRunner {
         );
         let mut dec =
             StreamDecoder::new(&state.tokenizer, true).with_preserve_think_tags(preserve_think);
+        let mut reasoning_tracker = ReasoningTokenTracker::new(preserve_think);
         let mut sf = StopFilter::new(stops);
         let mut lp_q = StreamLogprobQueue::default();
         let mut kept_lps: Vec<StreamLogprobItem> = Vec::new();
@@ -285,6 +377,7 @@ impl CompletionRunner {
                 }
                 completion_tokens += 1;
                 let decoded = dec.push_detailed(ev.token_id);
+                reasoning_tracker.observe_token(&decoded.text, decoded.skipped);
                 if !decoded.skipped {
                     lp_q.push(
                         &decoded.text,
@@ -308,12 +401,27 @@ impl CompletionRunner {
             Ok(o) => o,
             Err(e) => {
                 if !is_cancelled() {
-                    let (status, reason) = if matches!(e, RuntimeError::InvalidInput(_)) {
-                        (400, "Bad Request")
-                    } else {
-                        (500, "Internal Server Error")
-                    };
-                    write_error(out, status, reason, &e.to_string());
+                    match &e {
+                        RuntimeError::ContextLengthExceeded { .. } => {
+                            let param = match meta.kind {
+                                OutputKind::ChatCompletion { .. } => "messages",
+                                OutputKind::TextCompletion { .. } => "prompt",
+                            };
+                            write_context_exceeded_error(out, param, &e.to_string(), cors);
+                        }
+                        RuntimeError::InvalidInput(_) => {
+                            write_error_with_cors(out, 400, "Bad Request", &e.to_string(), cors);
+                        }
+                        _ => {
+                            write_error_with_cors(
+                                out,
+                                500,
+                                "Internal Server Error",
+                                &e.to_string(),
+                                cors,
+                            );
+                        }
+                    }
                 }
                 return;
             }
@@ -324,6 +432,7 @@ impl CompletionRunner {
 
         if !hit_stop_str {
             let rem = dec.finish();
+            reasoning_tracker.finish(&rem);
             lp_q.flush_zero(&rem);
             let (safe_rem, stopped_t) = sf.push(&rem);
             raw_text.push_str(&safe_rem);
@@ -337,7 +446,14 @@ impl CompletionRunner {
             }
         }
 
-        let usage = usage_json(meta.prompt_tokens, completion_tokens);
+        let stats = UsageTimings {
+            prompt_tokens: meta.prompt_tokens,
+            completion_tokens,
+            cached_tokens: 0,
+            reasoning_tokens: reasoning_tracker.count().min(completion_tokens),
+            prefill_secs: outcome.prefill_secs,
+            decode_secs: outcome.decode_secs,
+        };
         match build_buffered_response(
             &state.tokenizer,
             &meta,
@@ -346,10 +462,12 @@ impl CompletionRunner {
             gen_req.sampling.logprobs,
             hit_stop_str,
             outcome.finish_reason,
-            usage,
+            stats,
         ) {
-            Ok(resp) => write_json_response(out, 200, "OK", &resp),
-            Err(e) => write_error(out, 500, "Internal Server Error", &e.to_string()),
+            Ok(resp) => write_json_response_with_cors(out, 200, "OK", &resp, cors),
+            Err(e) => {
+                write_error_with_cors(out, 500, "Internal Server Error", &e.to_string(), cors)
+            }
         }
     }
 }
@@ -384,7 +502,7 @@ fn write_stream_terminal<W: Write>(
     meta: &RunMeta<'_>,
     finish_reason: &str,
     tool_call_count: usize,
-    completion_tokens: usize,
+    stats: UsageTimings,
 ) {
     if finish_reason != "length"
         && meta
@@ -412,7 +530,7 @@ fn write_stream_terminal<W: Write>(
         return;
     }
     if meta.include_usage {
-        let usage = hdr.usage_chunk(usage_json(meta.prompt_tokens, completion_tokens));
+        let usage = hdr.usage_chunk(usage_json(stats), timings_json(stats));
         if write_sse_data(out, &usage).is_err() {
             return;
         }
@@ -421,14 +539,17 @@ fn write_stream_terminal<W: Write>(
 }
 
 fn write_sse_error_frame<W: Write>(out: &mut W, e: &RuntimeError) {
+    let err_type = match e {
+        RuntimeError::InvalidInput(_) | RuntimeError::ContextLengthExceeded { .. } => {
+            "invalid_request_error"
+        }
+        _ => "server_error",
+    };
     let err_frame = json!({
         "error": {
             "message": e.to_string(),
-            "type": if matches!(e, RuntimeError::InvalidInput(_)) {
-                "invalid_request_error"
-            } else {
-                "server_error"
-            },
+            "type": err_type,
+            "param": null,
             "code": e.code()
         }
     });
@@ -445,8 +566,10 @@ fn build_buffered_response(
     want_logprobs: bool,
     hit_stop_str: bool,
     outcome_reason: FinishReason,
-    usage: Value,
+    stats: UsageTimings,
 ) -> Result<Value, RuntimeError> {
+    let usage = usage_json(stats);
+    let timings = timings_json(stats);
     match meta.kind {
         OutputKind::TextCompletion { echo_text } => {
             let finish_reason = resolve_finish_reason(hit_stop_str, outcome_reason, 0);
@@ -473,7 +596,8 @@ fn build_buffered_response(
                     "logprobs": logprobs_val,
                     "finish_reason": finish_reason
                 }],
-                "usage": usage
+                "usage": usage,
+                "timings": timings
             }))
         }
         OutputKind::ChatCompletion { thinking_enabled } => {
@@ -541,7 +665,8 @@ fn build_buffered_response(
                 "created": meta.created,
                 "model": meta.model_id,
                 "choices": [Value::Object(choice)],
-                "usage": usage
+                "usage": usage,
+                "timings": timings
             }))
         }
     }

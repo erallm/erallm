@@ -9,11 +9,17 @@ use erallm_tokenizer::{
     parse_chat_options, parse_tool_choice, render_qwen4_chat_template, validate_tools, ToolChoice,
     ToolSchemaHints,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-use crate::http::{write_error, write_json_response};
+use crate::http::{
+    write_error_with_cors, write_json_response_with_cors, write_openai_error, ErrorSpec,
+};
 use crate::response_format::{parse_response_format, ResponseFormat};
-use crate::runner::{CompletionRunner, CompletionSpec, OutputKind};
+use crate::runner::{
+    check_context_limit, write_context_exceeded_error, CompletionRunner, CompletionSpec,
+    ContextLimitError, OutputKind,
+};
+use crate::security::{percent_decode, CorsHeaders};
 use crate::ServerState;
 
 const MAX_COMPLETION_LOGPROBS: usize = 5;
@@ -50,18 +56,21 @@ pub(crate) fn parse_stop_strings(v: Option<&Value>) -> Result<Vec<String>, Strin
     Err("stop must be a string, array of strings, or null".into())
 }
 
-fn parse_max_tokens(req: &Value, default_val: usize) -> Result<usize, String> {
-    let v = req
-        .get("max_completion_tokens")
-        .or_else(|| req.get("max_tokens"));
-    match v {
-        None => Ok(default_val),
-        Some(x) if x.is_null() => Ok(default_val),
-        Some(x) => x
-            .as_u64()
-            .map(|n| n as usize)
-            .ok_or_else(|| format!("max_tokens must be a non-negative integer, got {x}")),
-    }
+fn parse_explicit_max_tokens(req: &Value) -> Result<Option<(usize, &'static str)>, String> {
+    let pair = match req.get("max_completion_tokens") {
+        Some(x) if !x.is_null() => Some((x, "max_completion_tokens")),
+        _ => match req.get("max_tokens") {
+            Some(x) if !x.is_null() => Some((x, "max_tokens")),
+            _ => None,
+        },
+    };
+    let Some((x, param)) = pair else {
+        return Ok(None);
+    };
+    x.as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .map(|n| Some((n, param)))
+        .ok_or_else(|| format!("{param} must be a non-negative integer, got {x}"))
 }
 
 fn parse_optional_f64(req: &Value, key: &str, default_val: f64) -> Result<f64, String> {
@@ -253,7 +262,7 @@ pub fn parse_ignore_eos(req: &Value) -> bool {
 fn parse_sampling(
     req: &Value,
     defaults: &GenerationDefaults,
-    default_max_tokens: usize,
+    max_tokens: usize,
     logprobs: bool,
     top_logprobs: usize,
 ) -> Result<SamplingParams, String> {
@@ -262,7 +271,6 @@ fn parse_sampling(
     let mut base = SamplingParams::default();
     base.temperature = 0.0;
     defaults.apply_to(&mut base);
-    let max_tokens = parse_max_tokens(req, default_max_tokens)?;
     let temperature_f64 = parse_optional_f64(req, "temperature", f64::from(base.temperature))?;
     if !(0.0..=2.0).contains(&temperature_f64) {
         return Err(format!(
@@ -313,17 +321,85 @@ fn parse_sampling(
     Ok(sampling)
 }
 
-pub(crate) fn handle_models<W: Write>(stream: &mut W, state: &ServerState) {
+fn model_card_json(state: &ServerState) -> Value {
+    let mut card = Map::new();
+    card.insert(
+        "id".into(),
+        Value::String(state.backend.served_name().to_string()),
+    );
+    card.insert("object".into(), Value::String("model".into()));
+    card.insert("created".into(), json!(now_unix_secs()));
+    card.insert("owned_by".into(), Value::String("erallm".into()));
+    if let Some(ctx) = state.effective_max_model_len() {
+        card.insert("max_model_len".into(), json!(ctx));
+    }
+    Value::Object(card)
+}
+
+pub(crate) fn handle_models_with_cors<W: Write>(
+    stream: &mut W,
+    state: &ServerState,
+    cors: &CorsHeaders,
+) {
     let payload = json!({
         "object": "list",
-        "data": [{
-            "id": state.backend.served_name(),
-            "object": "model",
-            "created": now_unix_secs(),
-            "owned_by": "erallm"
-        }]
+        "data": [model_card_json(state)]
     });
-    write_json_response(stream, 200, "OK", &payload);
+    write_json_response_with_cors(stream, 200, "OK", &payload, cors);
+}
+
+pub(crate) fn handle_model_by_id_with_cors<W: Write>(
+    stream: &mut W,
+    raw_id: &str,
+    state: &ServerState,
+    cors: &CorsHeaders,
+) {
+    let served = state.backend.served_name();
+    let decoded = percent_decode(raw_id);
+    let matched = !raw_id.is_empty() && (raw_id == served || decoded.as_deref() == Some(served));
+    if matched {
+        write_json_response_with_cors(stream, 200, "OK", &model_card_json(state), cors);
+        return;
+    }
+    let display = decoded.as_deref().unwrap_or(raw_id);
+    let msg = format!("The model '{display}' does not exist.");
+    let spec = ErrorSpec {
+        status: 404,
+        reason: "Not Found",
+        error_type: "not_found_error",
+        param: None,
+        code: Some("model_not_found"),
+        message: &msg,
+    };
+    write_openai_error(stream, &spec, cors, &[]);
+}
+
+enum HandlerError {
+    BadRequest(String),
+    ContextExceeded(ContextLimitError),
+}
+
+impl From<String> for HandlerError {
+    fn from(s: String) -> Self {
+        Self::BadRequest(s)
+    }
+}
+
+impl From<ContextLimitError> for HandlerError {
+    fn from(e: ContextLimitError) -> Self {
+        Self::ContextExceeded(e)
+    }
+}
+
+fn write_handler_error<W: Write>(stream: &mut W, err: HandlerError, cors: &CorsHeaders) {
+    match err {
+        HandlerError::BadRequest(msg) => {
+            write_error_with_cors(stream, 400, "Bad Request", &msg, cors);
+        }
+        HandlerError::ContextExceeded(ctx) => {
+            write_context_exceeded_error(stream, ctx.param, &ctx.message, cors);
+        }
+    }
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -332,51 +408,52 @@ pub(crate) fn handle_completions<W: Write + Send>(
     body: &[u8],
     state: &ServerState,
 ) {
-    handle_completions_with_cancel(stream, body, state, &|| false);
+    let cors = state.default_cors_headers();
+    handle_completions_with_context(stream, body, state, &cors, &|| false);
 }
 
-pub(crate) fn handle_completions_with_cancel<W: Write + Send>(
+pub(crate) fn handle_completions_with_context<W: Write + Send>(
     stream: &mut W,
     body: &[u8],
     state: &ServerState,
+    cors: &CorsHeaders,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) {
     let req: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(e) => {
-            write_error(
+            write_error_with_cors(
                 stream,
                 400,
                 "Bad Request",
                 &format!("invalid JSON body: {e}"),
+                cors,
             );
             return;
         }
     };
-    let (logprobs, top_logprobs) = match parse_completion_logprobs(&req) {
-        Ok(pair) => pair,
-        Err(e) => {
-            write_error(stream, 400, "Bad Request", &e);
-            return;
-        }
-    };
-    let stops = match parse_stop_strings(req.get("stop")) {
+    let spec = match build_completion_spec(&req, state) {
         Ok(s) => s,
         Err(e) => {
-            write_error(stream, 400, "Bad Request", &e);
+            write_handler_error(stream, e, cors);
             return;
         }
     };
+    CompletionRunner::execute_with_context(state, spec, stream, cors, is_cancelled);
+}
+
+fn build_completion_spec(req: &Value, state: &ServerState) -> Result<CompletionSpec, HandlerError> {
+    let (logprobs, top_logprobs) = parse_completion_logprobs(req)?;
+    let stops = parse_stop_strings(req.get("stop"))?;
     let do_stream = req.get("stream").and_then(Value::as_bool).unwrap_or(false);
-    let include_usage = parse_include_usage(&req);
+    let include_usage = parse_include_usage(req);
     let echo = req.get("echo").and_then(Value::as_bool).unwrap_or(false);
 
     let tok = &state.tokenizer;
     let (prompt_ids, echo_text): (Vec<u32>, String) = match req.get("prompt") {
         Some(Value::String(s)) => (tok.encode(s, true), s.clone()),
         Some(Value::Array(arr)) if arr.is_empty() => {
-            write_error(stream, 400, "Bad Request", "prompt array must not be empty");
-            return;
+            return Err("prompt array must not be empty".to_string().into());
         }
         Some(Value::Array(arr)) if arr[0].is_u64() => {
             let mut ids = Vec::with_capacity(arr.len());
@@ -384,13 +461,7 @@ pub(crate) fn handle_completions_with_cancel<W: Write + Send>(
                 match item.as_u64() {
                     Some(id) if id <= u64::from(u32::MAX) => ids.push(id as u32),
                     _ => {
-                        write_error(
-                            stream,
-                            400,
-                            "Bad Request",
-                            "prompt token array must contain u32 IDs",
-                        );
-                        return;
+                        return Err("prompt token array must contain u32 IDs".to_string().into());
                     }
                 }
             }
@@ -406,58 +477,50 @@ pub(crate) fn handle_completions_with_cancel<W: Write + Send>(
             (tok.encode(s, true), s.to_string())
         }
         Some(Value::Array(arr)) if arr.len() > 1 && (arr[0].is_string() || arr[0].is_array()) => {
-            write_error(
-                stream,
-                400,
-                "Bad Request",
-                "batched prompts are not supported (send one prompt per request)",
+            return Err(
+                "batched prompts are not supported (send one prompt per request)"
+                    .to_string()
+                    .into(),
             );
-            return;
         }
         _ => {
-            write_error(
-                stream,
-                400,
-                "Bad Request",
-                "prompt must be a string or token ID array",
-            );
-            return;
+            return Err("prompt must be a string or token ID array"
+                .to_string()
+                .into());
         }
     };
 
-    let default_max = state.default_max_tokens(prompt_ids.len(), 256);
-    let sampling = match parse_sampling(
-        &req,
+    let explicit_max = parse_explicit_max_tokens(req)?;
+    check_context_limit(
+        state.effective_max_model_len(),
+        prompt_ids.len(),
+        explicit_max,
+        "prompt",
+    )?;
+    let max_tokens = explicit_max
+        .map(|(n, _)| n)
+        .unwrap_or_else(|| state.default_max_tokens(prompt_ids.len(), 256));
+    let sampling = parse_sampling(
+        req,
         &state.generation_defaults,
-        default_max,
+        max_tokens,
         logprobs,
         top_logprobs,
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            write_error(stream, 400, "Bad Request", &e);
-            return;
-        }
-    };
-    CompletionRunner::execute_with_cancel(
-        state,
-        CompletionSpec {
-            req_id: next_id("cmpl"),
-            created: now_unix_secs(),
-            kind: OutputKind::TextCompletion {
-                echo_text: echo.then_some(echo_text),
-            },
-            prompt_ids,
-            sampling,
-            stops,
-            stream: do_stream,
-            include_usage,
-            tool_parsing: None,
-            response_format: ResponseFormat::Text,
+    )?;
+    Ok(CompletionSpec {
+        req_id: next_id("cmpl"),
+        created: now_unix_secs(),
+        kind: OutputKind::TextCompletion {
+            echo_text: echo.then_some(echo_text),
         },
-        stream,
-        is_cancelled,
-    );
+        prompt_ids,
+        sampling,
+        stops,
+        stream: do_stream,
+        include_usage,
+        tool_parsing: None,
+        response_format: ResponseFormat::Text,
+    })
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -466,23 +529,26 @@ pub(crate) fn handle_chat_completions<W: Write + Send>(
     body: &[u8],
     state: &ServerState,
 ) {
-    handle_chat_completions_with_cancel(stream, body, state, &|| false);
+    let cors = state.default_cors_headers();
+    handle_chat_completions_with_context(stream, body, state, &cors, &|| false);
 }
 
-pub(crate) fn handle_chat_completions_with_cancel<W: Write + Send>(
+pub(crate) fn handle_chat_completions_with_context<W: Write + Send>(
     stream: &mut W,
     body: &[u8],
     state: &ServerState,
+    cors: &CorsHeaders,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) {
     let req: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(e) => {
-            write_error(
+            write_error_with_cors(
                 stream,
                 400,
                 "Bad Request",
                 &format!("invalid JSON body: {e}"),
+                cors,
             );
             return;
         }
@@ -490,14 +556,14 @@ pub(crate) fn handle_chat_completions_with_cancel<W: Write + Send>(
     let spec = match build_chat_spec(&req, state) {
         Ok(s) => s,
         Err(e) => {
-            write_error(stream, 400, "Bad Request", &e);
+            write_handler_error(stream, e, cors);
             return;
         }
     };
-    CompletionRunner::execute_with_cancel(state, spec, stream, is_cancelled);
+    CompletionRunner::execute_with_context(state, spec, stream, cors, is_cancelled);
 }
 
-fn build_chat_spec(req: &Value, state: &ServerState) -> Result<CompletionSpec, String> {
+fn build_chat_spec(req: &Value, state: &ServerState) -> Result<CompletionSpec, HandlerError> {
     let messages = req
         .get("messages")
         .and_then(Value::as_array)
@@ -513,13 +579,15 @@ fn build_chat_spec(req: &Value, state: &ServerState) -> Result<CompletionSpec, S
         if matches!(tool_choice, ToolChoice::Required | ToolChoice::Function(_)) {
             return Err(
                 "tool_choice \"required\" or named function cannot be combined with response_format json_object/json_schema"
-                    .to_string(),
+                    .to_string()
+                    .into(),
             );
         }
         if stops.iter().any(|s| !s.is_empty()) {
             return Err(
                 "stop sequences cannot be combined with response_format json_object/json_schema"
-                    .to_string(),
+                    .to_string()
+                    .into(),
             );
         }
     }
@@ -536,11 +604,20 @@ fn build_chat_spec(req: &Value, state: &ServerState) -> Result<CompletionSpec, S
         render_qwen4_chat_template(messages, tools_slice, &chat_opts).map_err(|e| e.to_string())?;
     let (logprobs, top_logprobs) = parse_chat_logprobs(req)?;
     let prompt_ids = state.tokenizer.encode(&rendered.prompt, true);
-    let default_max = state.default_max_tokens(prompt_ids.len(), 1024);
+    let explicit_max = parse_explicit_max_tokens(req)?;
+    check_context_limit(
+        state.effective_max_model_len(),
+        prompt_ids.len(),
+        explicit_max,
+        "messages",
+    )?;
+    let max_tokens = explicit_max
+        .map(|(n, _)| n)
+        .unwrap_or_else(|| state.default_max_tokens(prompt_ids.len(), 1024));
     let sampling = parse_sampling(
         req,
         &state.generation_defaults,
-        default_max,
+        max_tokens,
         logprobs,
         top_logprobs,
     )?;
