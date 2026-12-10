@@ -19,7 +19,7 @@ use erallm_runtime::{
     GenerateRequest, GenerationDefaults, GenerationDriver, ModelConfig, SamplingParams,
 };
 use erallm_server::stop::StopFilter;
-use erallm_server::{bind_and_serve, ServerState};
+use erallm_server::{serve_listener_with_shutdown, ServerState, DEFAULT_DRAIN_TIMEOUT};
 use erallm_tokenizer::{
     render_qwen4_chat_template, synthetic_byte_tokenizer, BpeTokenizer, Qwen4ChatOptions,
     StreamDecoder, ThinkingStreamSplitter,
@@ -170,26 +170,30 @@ fn run_serve(cmd: &ServeCmd) -> Result<()> {
     let spec = cmd.load.to_load_spec()?;
     let defaults = GenerationDefaults::read(&spec.checkpoint_dir)?;
     let (driver, tokenizer) = open_driver_and_tokenizer_with_spec(&cmd.load.backend, spec, false)?;
-    let max_model_len = match driver.max_context() {
-        Some(ctx) => ctx,
-        None => usize::try_from(cmd.load.max_seq).context("--max-model-len must be >= 0")?,
-    };
-    let state = ServerState::new(driver, tokenizer)
+    let mut state = ServerState::new(driver, tokenizer)
         .with_generation_defaults(defaults)
-        .with_max_model_len(max_model_len);
-    // WIRE_W2_SERVER: attach API key auth and CORS allowlist from CLI flags:
-    // let state = state.with_api_keys(api_keys).with_cors_origins(cors_origins);
-    let _ = (&api_keys, &cors_origins);
-    // WIRE_W2_SERVER: attach loopback Host header allowlist against DNS rebinding:
-    // let state = if !allowed_hosts.is_empty() { state.with_allowed_hosts(allowed_hosts) } else { state };
-    let _ = &allowed_hosts;
-    // WIRE_W2_SERVER: switch `bind_and_serve` to graceful SIGINT/SIGTERM shutdown drain:
-    // let addr = format!("{}:{}", cmd.host, cmd.port);
-    // let listener = std::net::TcpListener::bind(&addr)?;
-    // eprintln!("erallm serve listening on http://{addr} | backend={} | model={}", state.backend.backend_id(), state.backend.served_name());
-    // erallm_server::serve_listener_with_shutdown(listener, state, shutdown, std::time::Duration::from_secs(30))?;
-    let _ = &shutdown;
-    bind_and_serve(&cmd.host, cmd.port, state)?;
+        .with_api_keys(api_keys)
+        .with_cors_origins(cors_origins);
+    if state.max_model_len.is_none() && cmd.load.max_seq_explicit {
+        let explicit_len =
+            usize::try_from(cmd.load.max_seq).context("--max-model-len must be >= 0")?;
+        state = state.with_max_model_len(explicit_len);
+    }
+    if !allowed_hosts.is_empty() {
+        state = state.with_allowed_hosts(allowed_hosts);
+    }
+    let listener = std::net::TcpListener::bind((cmd.host.as_str(), cmd.port))
+        .with_context(|| format!("bind {}:{}", cmd.host, cmd.port))?;
+    let bound_addr = listener
+        .local_addr()
+        .map_or_else(|_| format!("{}:{}", cmd.host, cmd.port), |a| a.to_string());
+    eprintln!(
+        "erallm serve listening on http://{bound_addr} | backend={} | model={}",
+        state.backend.backend_id(),
+        state.backend.served_name(),
+    );
+    serve_listener_with_shutdown(listener, state, shutdown, DEFAULT_DRAIN_TIMEOUT)
+        .context("serve HTTP/SSE listener")?;
     Ok(())
 }
 
