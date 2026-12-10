@@ -26,9 +26,8 @@ from pathlib import Path
 HARD_MAX_LINES = 800
 SOURCE_EXTS = (".rs", ".py", ".cu", ".cuh", ".cpp", ".h")
 DEP_SECTIONS = ("dependencies", "build-dependencies", "dev-dependencies")
-HOSTED_RUNNERS = frozenset(
-    {"ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-14"}
-)
+HOSTED_RUNNERS = frozenset({"ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "macos-15"})
+RERUN_ACTIONS_WRITE = ("actions", "write", ".github/workflows/rerun-unacquired.yml:rerun")
 RELEASE_WORKFLOWS_WRITE_ALLOWLIST = frozenset(
     {f".github/workflows/release-{k}.yml" for k in ("rust", "python", "binaries")}
 )
@@ -122,7 +121,7 @@ def check_permissions(rep: Report, where: str, perms: object, allow_release: boo
         return
     allowed = {"read", "none"} | ({"write"} if allow_release else set())
     for scope, level in perms.items():
-        if level not in allowed:
+        if level not in allowed and (scope, level, where) != RERUN_ACTIONS_WRITE:
             rep.fail(f"{where}: permission `{scope}: {level}` exceeds policy")
 
 

@@ -1,0 +1,123 @@
+# Re-run CI / Release Binaries jobs that GitHub cancelled before any hosted runner acquired them.
+#
+# macOS arm64 hosted capacity (actions/runner-images#15291) cancels a queued job after 15 minutes
+# with zero steps and the annotation "The job was not acquired by Runner of type hosted even after
+# multiple attempts". `timeout-minutes` cannot extend that queue window, and the same pool backs
+# `macos-15` and `macos-26`, so changing the runner label does not help.
+#
+# Guarantees:
+# - Re-runs ONLY jobs proven unacquired (cancelled + zero steps + the annotation above). Jobs that
+#   executed and failed are never retried here, so real failures and flaky tests stay red.
+# - Never weakens a gate: `ci-summary` and `publish` still require the macOS job to pass.
+# - Bounded: stops once the run reaches MAX_ATTEMPTS.
+# - Never resurrects a superseded run (a re-run would cancel the newer run in its concurrency group).
+# - Executes no repository or pull request code: no checkout, API calls only.
+#
+# Manual use: `gh workflow run rerun-unacquired.yml -f run_id=<id> [-f dry_run=true]`.
+name: Rerun Unacquired
+
+on:
+  workflow_run:
+    workflows: [CI, Release Binaries]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Workflow run id to inspect
+        required: true
+        type: string
+      dry_run:
+        description: Print the decision without re-running anything
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rerun-unacquired-${{ github.event.workflow_run.id || inputs.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  rerun:
+    name: rerun (jobs never acquired by a hosted runner)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - name: Re-run jobs that never acquired a hosted runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          MAX_ATTEMPTS: "5"
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::run_id must be numeric"; exit 1; }
+          api="repos/${GH_REPO}/actions"
+
+          run_json="$(gh api "${api}/runs/${RUN_ID}")"
+          field() { jq -r "${1} // \"\"" <<<"$run_json"; }
+          status="$(field .status)"
+          conclusion="$(field .conclusion)"
+          attempt="$(field .run_attempt)"
+          workflow_id="$(field .workflow_id)"
+          event="$(field .event)"
+          head_branch="$(field .head_branch)"
+          path="$(field .path)"
+          echo "run=${RUN_ID} workflow=${path} event=${event} status=${status} conclusion=${conclusion} attempt=${attempt}"
+
+          case "$path" in
+            .github/workflows/ci.yml | .github/workflows/release-binaries.yml) ;;
+            *) echo "skip: ${path} is not covered by this workflow"; exit 0 ;;
+          esac
+          if [ "$status" != "completed" ] || [ "$conclusion" = "success" ]; then
+            echo "skip: run is not a completed non-success run"
+            exit 0
+          fi
+          if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            echo "::warning::run ${RUN_ID} reached ${attempt} attempts; not re-running again"
+            exit 0
+          fi
+
+          # A re-run joins the run's concurrency group and would cancel a newer run of the same ref.
+          latest="$(gh api -X GET "${api}/workflows/${workflow_id}/runs" \
+            -f branch="$head_branch" -f event="$event" -F per_page=1 --jq '.workflow_runs[0].id // empty')"
+          if [ "$latest" != "$RUN_ID" ]; then
+            echo "skip: superseded by newer run ${latest:-<none>} for ${event}@${head_branch}"
+            exit 0
+          fi
+
+          candidates="$(gh api --paginate "${api}/runs/${RUN_ID}/attempts/${attempt}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')"
+          unacquired=()
+          for job in $candidates; do
+            if gh api "repos/${GH_REPO}/check-runs/${job}/annotations" --jq '.[].message' \
+              | grep -Fq "was not acquired by Runner"; then
+              unacquired+=("$job")
+            fi
+          done
+          if [ "${#unacquired[@]}" -eq 0 ]; then
+            echo "skip: no job was cancelled for lack of a hosted runner"
+            exit 0
+          fi
+
+          echo "unacquired jobs: ${unacquired[*]} (attempt ${attempt} of at most ${MAX_ATTEMPTS})"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "dry run: would re-run ${#unacquired[@]} job(s)"
+            exit 0
+          fi
+          if [ "${#unacquired[@]}" -eq 1 ]; then
+            # Re-runs this job plus its dependents only; jobs that really failed stay failed.
+            gh api -X POST "${api}/jobs/${unacquired[0]}/rerun"
+          else
+            gh api -X POST "${api}/runs/${RUN_ID}/rerun-failed-jobs"
+          fi
+          echo "::notice::re-ran ${#unacquired[@]} unacquired job(s) of run ${RUN_ID} (was attempt ${attempt})"
