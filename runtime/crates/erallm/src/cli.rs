@@ -14,20 +14,20 @@ use erallm_tokenizer::{normalize_reasoning_effort, resolve_reasoning_effort};
 
 pub use crate::help::HelpTopic;
 pub use crate::hf_resolve::resolve_model_ref;
-pub use crate::serve_opts::{default_allowed_hosts, non_loopback_no_key_warning};
+pub use crate::serve_opts::{non_loopback_no_key_warning, resolve_allowed_hosts};
 
 /// Deprecation warning emitted on stderr when `--max-seq` is passed.
 pub const DEPRECATION_MAX_SEQ: &str =
-    "warning: --max-seq is deprecated and will be removed in v0.2.0; use --max-model-len instead";
-/// Deprecation warning emitted on stderr when `--checkpoint` is passed.
+    "warning: --max-seq is deprecated (scheduled for removal after the 0.x deprecation window; see RELEASES.md); use --max-model-len instead";
+/// Deprecation warning emitted on stderr when `--checkpoint` is passed on `run`/`serve`/`bench`.
 pub const DEPRECATION_CHECKPOINT: &str =
-    "warning: --checkpoint is deprecated and will be removed in v0.2.0; pass <MODEL> as a positional argument instead";
+    "warning: --checkpoint is deprecated on this subcommand (scheduled for removal after the 0.x deprecation window; see RELEASES.md); pass <MODEL> as a positional argument instead";
 /// Deprecation warning emitted on stderr when `--served-name` is passed.
 pub const DEPRECATION_SERVED_NAME: &str =
-    "warning: --served-name is deprecated and will be removed in v0.2.0; use --served-model-name instead";
-/// Deprecation warning emitted on stderr when `erallm run` defaults to `"Hello"` on a TTY.
+    "warning: --served-name is deprecated (scheduled for removal after the 0.x deprecation window; see RELEASES.md); use --served-model-name instead";
+/// Deprecation warning emitted on stderr when `erallm run` defaults to `"Hello"`.
 pub const DEPRECATION_DEFAULT_HELLO_PROMPT: &str =
-    "warning: defaulting prompt to \"Hello\" is deprecated and will launch interactive chat in v0.2.0; pass a prompt or pipe stdin";
+    "warning: defaulting prompt to \"Hello\" is deprecated and will require an explicit prompt or stdin in v0.2.0";
 
 /// Top-level `erallm` CLI command.
 #[derive(Clone, Debug, PartialEq)]
@@ -260,6 +260,7 @@ pub struct ServeCmd {
     pub api_keys: Vec<String>,
     pub api_key_files: Vec<PathBuf>,
     pub cors_origins: Vec<String>,
+    pub allowed_hosts: Vec<String>,
 }
 
 impl ServeCmd {
@@ -398,6 +399,7 @@ fn parse_serve(args: &[String]) -> Result<Command> {
     let mut api_keys: Vec<String> = Vec::new();
     let mut api_key_files: Vec<PathBuf> = Vec::new();
     let mut cors_origins: Vec<String> = Vec::new();
+    let mut allowed_hosts: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -430,6 +432,13 @@ fn parse_serve(args: &[String]) -> Result<Command> {
                     }
                     cors_origins.push(origin.to_string());
                 }
+                "--allowed-host" => {
+                    let h = next_val(args, &mut i, "--allowed-host")?.trim();
+                    if h.is_empty() {
+                        bail!("--allowed-host must not be empty");
+                    }
+                    allowed_hosts.push(h.to_string());
+                }
                 other => bail!("serve: unknown argument '{other}'"),
             }
         }
@@ -443,6 +452,7 @@ fn parse_serve(args: &[String]) -> Result<Command> {
         api_keys,
         api_key_files,
         cors_origins,
+        allowed_hosts,
     }))
 }
 
@@ -659,7 +669,7 @@ fn parse_check(args: &[String]) -> Result<Command> {
     let mut model: Option<String> = None;
     let mut offline = false;
     let mut json = false;
-    let mut deprecations = Vec::new();
+    let deprecations = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -690,7 +700,7 @@ fn parse_check(args: &[String]) -> Result<Command> {
                 if v.is_empty() {
                     bail!("--checkpoint must not be empty");
                 }
-                push_deprecation(&mut deprecations, DEPRECATION_CHECKPOINT);
+                // `erallm check --checkpoint <dir>` stays supported per RELEASES.md (no deprecation).
                 model = Some(v.to_string());
             }
             "--offline" => offline = bool_flag(arg)?,

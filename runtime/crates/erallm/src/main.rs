@@ -27,7 +27,7 @@ use erallm_tokenizer::{
 use serde_json::{json, Value};
 
 use cli::{
-    default_allowed_hosts, non_loopback_no_key_warning, parse_args_os, BenchCmd, CheckCmd, Command,
+    non_loopback_no_key_warning, parse_args_os, resolve_allowed_hosts, BenchCmd, CheckCmd, Command,
     LoadArgs, RunCmd, ServeCmd, DEPRECATION_DEFAULT_HELLO_PROMPT,
 };
 
@@ -160,7 +160,7 @@ fn open_driver_and_tokenizer(
 fn run_serve(cmd: &ServeCmd) -> Result<()> {
     let api_keys = cmd.resolve_api_keys()?;
     let cors_origins = cmd.cors_origins.clone();
-    let allowed_hosts = default_allowed_hosts(&cmd.host);
+    let allowed_hosts = resolve_allowed_hosts(&cmd.host, &cmd.allowed_hosts);
     if let Some(warning) = non_loopback_no_key_warning(&cmd.host, &api_keys) {
         eprintln!("{warning}");
     }

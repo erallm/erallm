@@ -236,10 +236,36 @@ fn run_prompt_input_handles_explicit_piped_stdin_and_tty_deprecation() {
     assert_eq!(p, "Hello");
     assert_eq!(w, Some(DEPRECATION_DEFAULT_HELLO_PROMPT));
 
-    // Loopback host allowlist must include non-127.0.0.1 loopback binds like 127.0.0.2.
-    let allowed = default_allowed_hosts("127.0.0.2");
+    // Loopback host allowlist must include non-127.0.0.1 loopback binds like 127.0.0.2,
+    // and `--allowed-host` extends or disables (`*`) the allowlist cleanly.
+    let allowed = serve_opts::default_allowed_hosts("127.0.0.2");
     assert!(allowed.contains(&"127.0.0.2".to_string()), "{allowed:?}");
     assert!(allowed.contains(&"127.0.0.1".to_string()), "{allowed:?}");
+
+    let extended = resolve_allowed_hosts("127.0.0.1", &["host.docker.internal".into()]);
+    assert!(extended.contains(&"host.docker.internal".to_string()));
+    assert!(extended.contains(&"127.0.0.1".to_string()));
+    assert!(resolve_allowed_hosts("127.0.0.1", &["*".into()]).is_empty());
+
+    match parse_args(&vec_s(&[
+        "serve",
+        "m",
+        "--allowed-host",
+        "host.docker.internal",
+        "--allowed-host",
+        "tunnel.example.com",
+    ]))
+    .unwrap()
+    {
+        Command::Serve(s) => {
+            assert_eq!(
+                s.allowed_hosts,
+                vec!["host.docker.internal", "tunnel.example.com"]
+            );
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+    assert!(parse_args(&vec_s(&["serve", "m", "--allowed-host", ""])).is_err());
 }
 
 #[test]

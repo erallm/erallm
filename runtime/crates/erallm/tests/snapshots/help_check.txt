@@ -7,7 +7,7 @@ ARGUMENTS:
   <MODEL>                   Optional Checkpoint directory or Hugging Face reference to validate (0 GPU)
 
 CHECK OPTIONS:
-  --checkpoint <dir>        Deprecated alias for <MODEL> (removed in v0.2.0)
+  --checkpoint <dir>        Alias for <MODEL> (supported alongside positional <MODEL>)
   --offline                 Do not download Hugging Face models; use local cache only
   --json                    Emit a single machine-readable JSON object
   --dump-msl <dir>          Export parameterized Metal audit shaders (0 GPU)

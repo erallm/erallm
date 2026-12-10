@@ -97,3 +97,24 @@ pub fn default_allowed_hosts(host: &str) -> Vec<String> {
         Vec::new()
     }
 }
+
+/// Resolve the effective `Host` header allowlist from the bind address plus explicit
+/// `--allowed-host` entries (`"*"` disables `Host` filtering).
+pub fn resolve_allowed_hosts(bind_host: &str, extra_hosts: &[String]) -> Vec<String> {
+    if extra_hosts.iter().any(|h| h.trim() == "*") {
+        return Vec::new();
+    }
+    let mut allowed = default_allowed_hosts(bind_host);
+    for raw in extra_hosts {
+        let trimmed = raw.trim();
+        let unbracketed = trimmed
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase();
+        if !unbracketed.is_empty() && !allowed.iter().any(|h| h == &unbracketed) {
+            allowed.push(unbracketed);
+        }
+    }
+    allowed
+}
