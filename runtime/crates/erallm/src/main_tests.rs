@@ -223,7 +223,11 @@ fn run_prompt_input_handles_explicit_piped_stdin_and_tty_deprecation() {
     assert_eq!(w, None);
 
     assert!(resolve_run_prompt_input(None, false, || Ok("\n\r\n".into())).is_err());
-    assert!(resolve_run_prompt_input(None, false, || Ok(String::new())).is_err());
+
+    // Immediate EOF (e.g. stdin redirected from /dev/null) preserves 0.1.x fallback + warning.
+    let (p, w) = resolve_run_prompt_input(None, false, || Ok(String::new())).unwrap();
+    assert_eq!(p, "Hello");
+    assert_eq!(w, Some(DEPRECATION_DEFAULT_HELLO_PROMPT));
 
     let (p, w) = resolve_run_prompt_input(None, true, || {
         panic!("TTY fallback must not block reading stdin")
@@ -231,6 +235,11 @@ fn run_prompt_input_handles_explicit_piped_stdin_and_tty_deprecation() {
     .unwrap();
     assert_eq!(p, "Hello");
     assert_eq!(w, Some(DEPRECATION_DEFAULT_HELLO_PROMPT));
+
+    // Loopback host allowlist must include non-127.0.0.1 loopback binds like 127.0.0.2.
+    let allowed = default_allowed_hosts("127.0.0.2");
+    assert!(allowed.contains(&"127.0.0.2".to_string()), "{allowed:?}");
+    assert!(allowed.contains(&"127.0.0.1".to_string()), "{allowed:?}");
 }
 
 #[test]

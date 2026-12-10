@@ -435,3 +435,100 @@ fn constant_time_eq_and_host_parser_edge_cases() {
     assert!(extract_host_portion("host:abc").is_none());
     assert!(extract_host_portion("a:b:c").is_none());
 }
+
+#[test]
+fn auth_and_host_reject_before_100_continue_and_absolute_read_deadline_fires() {
+    let state = make_state("auth-test", "ok")
+        .with_api_keys(vec!["top-secret".into()])
+        .with_allowed_hosts(vec!["127.0.0.1".into(), "localhost".into()]);
+
+    // 1. Unauthenticated request with Expect: 100-continue and huge Content-Length gets 401
+    // immediately without receiving 100 Continue or uploading the body.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let st = state.clone();
+    let h1 = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        handle_connection_with_timeouts(
+            stream,
+            &st,
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        );
+    });
+    let mut c1 = TcpStream::connect(addr).unwrap();
+    c1.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    c1.write_all(
+        b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nExpect: 100-continue\r\nContent-Length: 1048576\r\n\r\n",
+    )
+    .unwrap();
+    let mut resp1 = String::new();
+    c1.read_to_string(&mut resp1).unwrap();
+    assert!(
+        resp1.starts_with("HTTP/1.1 401 "),
+        "expected immediate 401 without 100 Continue, got: {resp1}"
+    );
+    assert!(!resp1.contains("100 Continue"), "{resp1}");
+    h1.join().unwrap();
+
+    // 2. Disallowed Host with Expect: 100-continue gets 403 immediately without 100 Continue.
+    let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let st2 = state.clone();
+    let h2 = std::thread::spawn(move || {
+        let (stream, _) = listener2.accept().unwrap();
+        handle_connection_with_timeouts(
+            stream,
+            &st2,
+            Duration::from_millis(500),
+            Duration::from_secs(2),
+        );
+    });
+    let mut c2 = TcpStream::connect(addr2).unwrap();
+    c2.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    c2.write_all(
+        b"POST /v1/chat/completions HTTP/1.1\r\nHost: evil.example\r\nAuthorization: Bearer top-secret\r\nExpect: 100-continue\r\nContent-Length: 1048576\r\n\r\n",
+    )
+    .unwrap();
+    let mut resp2 = String::new();
+    c2.read_to_string(&mut resp2).unwrap();
+    assert!(
+        resp2.starts_with("HTTP/1.1 403 "),
+        "expected immediate 403 without 100 Continue, got: {resp2}"
+    );
+    assert!(!resp2.contains("100 Continue"), "{resp2}");
+    h2.join().unwrap();
+
+    // 3. Slow trickle body upload exceeds absolute read deadline (even though individual
+    // writes arrive faster than read_timeout) and terminates with HTTP 408.
+    let listener3 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr3 = listener3.local_addr().unwrap();
+    let h3 = std::thread::spawn(move || {
+        let (stream, _) = listener3.accept().unwrap();
+        handle_connection_with_timeouts(
+            stream,
+            &state,
+            Duration::from_millis(250),
+            Duration::from_secs(2),
+        );
+    });
+    let mut c3 = TcpStream::connect(addr3).unwrap();
+    c3.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    c3.write_all(
+        b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer top-secret\r\nContent-Length: 100\r\n\r\n",
+    )
+    .unwrap();
+    for _ in 0..8 {
+        if c3.write_all(b"a").is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(55));
+    }
+    let mut resp3 = String::new();
+    let _ = c3.read_to_string(&mut resp3);
+    assert!(
+        resp3.starts_with("HTTP/1.1 408 "),
+        "expected 408 Request Timeout on slow trickle upload, got: {resp3}"
+    );
+    h3.join().unwrap();
+}

@@ -11,7 +11,7 @@ mod signal;
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use erallm_runtime::{
@@ -197,20 +197,7 @@ fn run_serve(cmd: &ServeCmd) -> Result<()> {
     Ok(())
 }
 
-/// Fresh non-zero OS-keyed RNG seed when `--seed` is omitted on `erallm run`.
-fn os_random_seed() -> u64 {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = RandomState::new().build_hasher();
-    h.write_u128(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-    );
-    h.finish().max(1)
-}
-
-/// Resolve the user prompt for `erallm run` from explicit CLI arg, piped stdin, or TTY fallback.
+/// Resolve the user prompt for `erallm run` from explicit CLI arg, piped stdin, or legacy fallback.
 fn resolve_run_prompt_input<F>(
     explicit: Option<&str>,
     stdin_is_terminal: bool,
@@ -224,6 +211,13 @@ where
     }
     if !stdin_is_terminal {
         let raw = read_stdin().context("read prompt from stdin")?;
+        if raw.is_empty() {
+            // Immediate EOF (e.g., `/dev/null` in non-interactive scripts) preserves 0.1.x fallback.
+            return Ok((
+                String::from("Hello"),
+                Some(DEPRECATION_DEFAULT_HELLO_PROMPT),
+            ));
+        }
         let trimmed = raw.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             bail!("run: prompt read from stdin is empty");
@@ -256,8 +250,10 @@ fn run_generate(cmd: &RunCmd) -> Result<()> {
     let (driver, tokenizer) = open_driver_and_tokenizer_with_spec(&cmd.load.backend, spec, false)?;
     let prompt_ids = tokenizer.encode(&prompt_text, true);
     // Leave `stop_ids` empty so `GenerationDriver` uses the authoritative checkpoint EOS list
-    // whenever `ignore_eos == false`.
-    let rng_seed = cmd.seed.unwrap_or_else(os_random_seed);
+    // whenever `ignore_eos == false`. Preserve 0.1.x fixed default seed when `--seed` is omitted.
+    let rng_seed = cmd
+        .seed
+        .unwrap_or_else(|| SamplingParams::default().rng_seed);
     let sampling = cmd.build_sampling_params(rng_seed);
     let req = GenerateRequest::new(prompt_ids, sampling);
     let mut dec = StreamDecoder::new(&tokenizer, true).with_preserve_think_tags(thinking);

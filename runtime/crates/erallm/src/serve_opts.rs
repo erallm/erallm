@@ -82,7 +82,17 @@ pub fn non_loopback_no_key_warning(host: &str, api_keys: &[String]) -> Option<St
 /// Default `Host` header allowlist protecting loopback binds from DNS rebinding.
 pub fn default_allowed_hosts(host: &str) -> Vec<String> {
     if is_loopback_host(host) {
-        vec!["127.0.0.1".into(), "localhost".into(), "::1".into()]
+        let mut allowed = vec!["127.0.0.1".into(), "localhost".into(), "::1".into()];
+        let trimmed = host.trim();
+        let unbracketed = trimmed
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase();
+        if !unbracketed.is_empty() && !allowed.iter().any(|h| h == &unbracketed) {
+            allowed.push(unbracketed);
+        }
+        allowed
     } else {
         Vec::new()
     }

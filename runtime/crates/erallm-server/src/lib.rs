@@ -298,8 +298,9 @@ pub fn handle_connection_with_timeouts(
         return;
     }
 
-    let req = match http::read_http_request_checked(&mut stream) {
-        Ok(Some(r)) => r,
+    let read_deadline = Instant::now() + read_timeout;
+    let (mut req, pending_body) = match http::read_http_head_checked(&mut stream, read_deadline) {
+        Ok(Some(pair)) => pair,
         Ok(None) => return,
         Err(err) => {
             http::write_error_with_cors(
@@ -324,6 +325,7 @@ pub fn handle_connection_with_timeouts(
             message: "Host header is not allowed.",
         };
         http::write_openai_error(&mut stream, &spec, &cors, &[]);
+        finish_early_reject(&mut stream);
         return;
     }
     if req.method == "OPTIONS" {
@@ -337,6 +339,7 @@ pub fn handle_connection_with_timeouts(
                 message: "Origin is not allowed by CORS policy.",
             };
             http::write_openai_error(&mut stream, &spec, &cors, &[]);
+            finish_early_reject(&mut stream);
         } else {
             http::write_cors_preflight_with_cors(&mut stream, &cors);
         }
@@ -352,8 +355,17 @@ pub fn handle_connection_with_timeouts(
             message: "Invalid or missing API key.",
         };
         http::write_openai_error(&mut stream, &spec, &cors, &[("WWW-Authenticate", "Bearer")]);
+        finish_early_reject(&mut stream);
         return;
     }
+    req.body = match http::read_http_body_checked(&mut stream, pending_body) {
+        Ok(b) => b,
+        Err(err) => {
+            http::write_error_with_cors(&mut stream, err.status, err.reason, &err.message, &cors);
+            finish_early_reject(&mut stream);
+            return;
+        }
+    };
     dispatch_request(&mut stream, &req, state, &cors);
 }
 

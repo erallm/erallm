@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -91,6 +92,55 @@ impl HttpParseError {
             message: message.into(),
         }
     }
+
+    fn request_timeout(message: impl Into<String>) -> Self {
+        Self {
+            status: 408,
+            reason: "Request Timeout",
+            message: message.into(),
+        }
+    }
+}
+
+pub(crate) struct DeadlineStream {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl DeadlineStream {
+    fn new(stream: TcpStream, deadline: Instant) -> Self {
+        Self { stream, deadline }
+    }
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(rem) = self.deadline.checked_duration_since(Instant::now()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "request read deadline exceeded",
+            ));
+        };
+        if rem.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "request read deadline exceeded",
+            ));
+        }
+        self.stream.set_read_timeout(Some(rem))?;
+        self.stream.read(buf)
+    }
+}
+
+fn map_read_io_err(context: &str, e: io::Error) -> HttpParseError {
+    if matches!(
+        e.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    ) {
+        HttpParseError::request_timeout(format!("{context}: request read deadline exceeded"))
+    } else {
+        HttpParseError::bad_request(format!("{context}: {e}"))
+    }
 }
 
 /// Structured OpenAI-format JSON error specification for response writers.
@@ -115,7 +165,7 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> Result<LineRea
         let buf = match reader.fill_buf() {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(HttpParseError::bad_request(format!("read HTTP line: {e}"))),
+            Err(e) => return Err(map_read_io_err("read HTTP line", e)),
         };
         if buf.is_empty() {
             if out.is_empty() {
@@ -274,25 +324,33 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, HttpParseErr
         body.resize(start + sz, 0);
         reader
             .read_exact(&mut body[start..])
-            .map_err(|e| HttpParseError::bad_request(format!("read chunk body: {e}")))?;
+            .map_err(|e| map_read_io_err("read chunk body", e))?;
         let mut crlf = [0u8; 2];
         reader
             .read_exact(&mut crlf)
-            .map_err(|e| HttpParseError::bad_request(format!("read chunk delimiter: {e}")))?;
+            .map_err(|e| map_read_io_err("read chunk delimiter", e))?;
     }
     Ok(body)
 }
 
-/// Read one HTTP/1.1 request from `stream` with strict bounded request-line and header limits,
-/// returning a structured [`HttpParseError`] (414 / 431 / 413 / 400) on violation.
-pub(crate) fn read_http_request_checked(
+/// Deferred HTTP request body state parsed only after `Host`, CORS, and API-key checks succeed.
+pub(crate) struct PendingBody {
+    reader: BufReader<DeadlineStream>,
+    content_length: Option<usize>,
+    chunked: bool,
+    expect_continue: bool,
+}
+
+/// Read only the HTTP/1.1 request line and bounded headers under an absolute `deadline`, without
+/// sending `100 Continue` or allocating/reading the request body.
+pub(crate) fn read_http_head_checked(
     stream: &mut TcpStream,
-) -> Result<Option<HttpRequest>, HttpParseError> {
-    let mut reader = BufReader::new(
-        stream
-            .try_clone()
-            .map_err(|e| HttpParseError::bad_request(format!("clone stream: {e}")))?,
-    );
+    deadline: Instant,
+) -> Result<Option<(HttpRequest, PendingBody)>, HttpParseError> {
+    let cloned = stream
+        .try_clone()
+        .map_err(|e| HttpParseError::bad_request(format!("clone stream: {e}")))?;
+    let mut reader = BufReader::new(DeadlineStream::new(cloned, deadline));
     let req_line = match read_bounded_line(&mut reader, MAX_REQUEST_LINE_BYTES)? {
         LineRead::Eof => return Ok(None),
         LineRead::TooLong => {
@@ -324,39 +382,60 @@ pub(crate) fn read_http_request_checked(
             }
         }
     }
-    if parsed.expect_continue {
+    Ok(Some((
+        HttpRequest {
+            method,
+            path,
+            headers: parsed.headers,
+            body: Vec::new(),
+        },
+        PendingBody {
+            reader,
+            content_length: parsed.content_length,
+            chunked: parsed.chunked,
+            expect_continue: parsed.expect_continue,
+        },
+    )))
+}
+
+/// Send `100 Continue` (if requested) and read the HTTP body under the shared absolute deadline.
+pub(crate) fn read_http_body_checked(
+    stream: &mut TcpStream,
+    mut pending: PendingBody,
+) -> Result<Vec<u8>, HttpParseError> {
+    if pending.expect_continue {
         let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         let _ = stream.flush();
     }
-
-    let body = if parsed.chunked {
-        read_chunked_body(&mut reader)?
-    } else if let Some(len) = parsed.content_length {
+    if pending.chunked {
+        read_chunked_body(&mut pending.reader)
+    } else if let Some(len) = pending.content_length {
         if len > 0 {
             let mut buf = vec![0u8; len];
-            reader
+            pending
+                .reader
                 .read_exact(&mut buf)
-                .map_err(|e| HttpParseError::bad_request(format!("read body: {e}")))?;
-            buf
+                .map_err(|e| map_read_io_err("read body", e))?;
+            Ok(buf)
         } else {
-            Vec::new()
+            Ok(Vec::new())
         }
     } else {
-        Vec::new()
-    };
-
-    Ok(Some(HttpRequest {
-        method,
-        path,
-        headers: parsed.headers,
-        body,
-    }))
+        Ok(Vec::new())
+    }
 }
 
 /// Read one HTTP/1.1 request from `stream` (supports `Content-Length`, chunked transfer encoding,
 /// `Expect: 100-continue`, and bounded request-line/header limits).
 pub fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>, String> {
-    read_http_request_checked(stream).map_err(|e| e.message)
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let Some((mut req, pending)) =
+        read_http_head_checked(stream, deadline).map_err(|e| e.message)?
+    else {
+        return Ok(None);
+    };
+    req.body = read_http_body_checked(stream, pending).map_err(|e| e.message)?;
+    Ok(Some(req))
 }
 
 /// Build an OpenAI-formatted JSON error envelope with optional `param` and string `code`.
