@@ -1,6 +1,6 @@
 # EraLLM
 
-> Open-source (Apache-2.0) low-bit LLM quantization, a language-neutral checkpoint format contract, and a native Rust inference runtime for NVIDIA CUDA and Apple Metal. v0.1.3 is live on GitHub Releases (prebuilt macOS Metal and Linux nocuda binaries), crates.io (`erallm`), PyPI (`erallm`, installing `erallm-format` and `erallm-quant`, plus `erallm-eval`) and the verified HuggingFace org `erallm-dev` (4.2bpw and 3.3bpw checkpoints).
+> Open-source (Apache-2.0) low-bit LLM quantization, a language-neutral checkpoint format contract, and a native Rust inference runtime for NVIDIA CUDA and Apple Metal. v0.1.4 is live on GitHub Releases (prebuilt macOS Metal and Linux nocuda binaries), crates.io (`erallm`), PyPI (`erallm`, installing `erallm-format` and `erallm-quant`, plus `erallm-eval`) and the verified HuggingFace org `erallm-dev` (4.2bpw and 3.3bpw checkpoints).
 
 ## Measured results (Qwen4-35B-A3B, 56.38B parameters)
 
@@ -14,7 +14,7 @@
 
 ## Quick commands
 
-Install v0.1.3 (prebuilt binaries and SHA256SUMS.txt: https://github.com/erallm/erallm/releases/tag/v0.1.3):
+Install v0.1.4 (prebuilt binaries and SHA256SUMS.txt: https://github.com/erallm/erallm/releases/tag/v0.1.4):
 
 ```bash
 cargo install --locked erallm
@@ -63,7 +63,7 @@ curl -sS http://127.0.0.1:8080/v1/chat/completions \
 
 - [Site](https://erallm.dev/): results, hardware matrix, method, install, roadmap, methodology
 - [Source](https://github.com/erallm/erallm): format/, quant/, runtime/, eval/
-- [Releases (v0.1.3)](https://github.com/erallm/erallm/releases/tag/v0.1.3): prebuilt macOS arm64 Metal and Linux x86_64/arm64 nocuda binaries with SHA256SUMS.txt
+- [Releases (v0.1.4)](https://github.com/erallm/erallm/releases/tag/v0.1.4): prebuilt macOS arm64 Metal and Linux x86_64/arm64 nocuda binaries with SHA256SUMS.txt
 - [crates.io](https://crates.io/crates/erallm): `cargo install --locked erallm`
 - [PyPI](https://pypi.org/project/erallm/): `uv pip install erallm` (erallm-format and erallm-quant; erallm-eval published separately)
 - [Quickstart](https://github.com/erallm/erallm/blob/main/docs/quickstart.md): 5-minute build, 0-GPU check, mock server and checkpoint run
