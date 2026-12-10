@@ -136,7 +136,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "erallm"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "erallm-cuda",
@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "erallm-assets"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "erallm-format",
  "libc",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "erallm-cuda"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "erallm-assets",
  "erallm-format",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "erallm-format"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "erallm-metal"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "erallm-assets",
  "erallm-format",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "erallm-runtime"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "erallm-format",
  "serde",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "erallm-server"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "erallm-format",
  "erallm-runtime",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "erallm-tokenizer"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "serde_json",
  "thiserror",

@@ -6,7 +6,15 @@ All notable changes to EraLLM public interfaces, defaults, and format contracts 
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-10
 
+### Changed
+- `format,runtime,docs`: Accelerate `erallm-format` SHA-256 verification via hardware-capable `sha2` (cutting `ple_table.bin` startup verification overhead without weakening fail-closed integrity checks), disable prompt prefix caching by default in `erallm bench` (opt in via `--prefix-cache`) so repeated benchmark iterations measure true uncached prefill, use `wait -n` scheduling in `erallm-cuda/csrc/build_static.sh` to avoid head-of-line compilation stalls, and align `README.md` / `docs/quickstart.md` with `v0.1.3` env and HF Hub resolution behavior.
+
+### Fixed
+- `format,quant,runtime,docs,scripts`: Harden HTTP request framing, bounded incremental body reads, IPv6 host binding, Hugging Face CLI argument validation, pre-filter token logprobs, decode timing denominators, and checkpoint/safetensors/PLE validation across `erallm-format`, `erallm-assets`, `erallm-runtime`, `erallm-server`, `erallm-metal`, `erallm-cuda`, and `erallm-quant`. Fix `Q4PLES1` flag documentation order, align `v0.1.3` docs and verification scripts, drop unused `erallm-format` (`erallm-tokenizer`) and `numpy` (`erallm-format` Python) dependencies, and prune dead code across Metal, CUDA, runtime, and quant modules.
+- `runtime,quant,docs,scripts`: Harden asset reconciliation arithmetic, strict chunked HTTP size-line validation, BPE token-ID bounds and merge-rank ordering, atomic no-follow Metal FRT1 cache I/O, bounded layer-range parsing, staged shard cleanup, PLE contiguity verification, and PR changeset path checks across `erallm-assets`, `erallm-server`, `erallm-tokenizer`, `erallm-metal`, `erallm-quant`, and `scripts/release.py`. Fix documentation anchors and stale references, remove unreferenced doc assets, and prune dead Metal, CUDA, runtime, and quant code.
+- `runtime,quant,format,docs,scripts`: Fix graceful `SIGINT`/`SIGTERM` shutdown on Metal `erallm serve`, recursive Hugging Face snapshot materialization for nested checkpoint shards, CUDA bundle-view provenance lifetime and unaligned host upload handling, CUDA Linux/aarch64 `build.rs` target detection, `erallm-assets` checked size arithmetic, `Q4PLES1` per-head codebook verification, empty calibration-pool guards, and strict changeset frontmatter validation. Optimize Metal MoE/FRT1 load I/O, runtime sampler/logprobs and BPE hot paths, and `ple_table.bin` SHA-256 deduplication; prune dead Metal/quant code and align release and API docs.
 
 ## [0.1.3] - 2026-12-10
 
