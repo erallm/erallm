@@ -584,54 +584,6 @@ def safe_yaqa_select_lo_batched_fast(
     return [o for o in out if o is not None], stats
 
 
-def compute_output_hessian(
-    fisher_layer: dict[str, Any],
-    wgu_e: Any,
-    wdn_e: Any,
-    *,
-    expert_idx: int,
-    xp_f: Any,
-    gp_f: Any,
-    ho_dn_prior: Any,
-    tau: float = hessian.DEFAULT_TAU_SHG,
-    damp: float = hessian.DEFAULT_DAMP,
-    acc_chunk: int = 8192,
-    return_cv_splits: bool = True,
-    seq_len: int = 511,
-    xp_f0: Any | None = None,
-    gp_f0: Any | None = None,
-    ho_dn_prior_0: Any | None = None,
-    xp_f1: Any | None = None,
-    gp_f1: Any | None = None,
-    ho_dn_prior_1: Any | None = None,
-    fp32_gram: bool = False,
-) -> dict[str, Any]:
-    """High-level wrapper over `expert_h_out_fisher_q4` using a `load_layer_fisher` dict."""
-    return expert_h_out_fisher_q4(
-        fisher_layer["mm"],
-        fisher_layer["g"],
-        fisher_layer["r_idx"][int(expert_idx)],
-        fisher_layer["r_w"][int(expert_idx)],
-        wgu_e,
-        wdn_e,
-        xp_f,
-        gp_f,
-        ho_dn_prior,
-        tau=float(tau),
-        damp=float(damp),
-        acc_chunk=int(acc_chunk),
-        return_cv_splits=bool(return_cv_splits),
-        seq_len=int(seq_len),
-        Xp_f0=xp_f0,
-        Gp_f0=gp_f0,
-        HO_dn_prior_0=ho_dn_prior_0,
-        Xp_f1=xp_f1,
-        Gp_f1=gp_f1,
-        HO_dn_prior_1=ho_dn_prior_1,
-        fp32_gram=bool(fp32_gram),
-    )
-
-
 def select_output_ldl(
     h_out_data: dict[str, Any],
     svh: Any,

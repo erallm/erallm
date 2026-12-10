@@ -28,7 +28,6 @@ from .io_atomic import (
     Q4PLES1_MAGIC,
     Q4PLES1_VERSION,
     RMSNORM_PLUS_ONE_SUFFIXES,
-    TILE,
     TRELLIS_W15_DIGEST_U32,
     TRELLIS_W15_WINDOW,
     dual_units,
@@ -328,15 +327,3 @@ def expected_dense_stq_kn(base: str, cfg: dict[str, Any]) -> tuple[int, int] | N
     if base.endswith(".mlp.shared_expert.down_proj"):
         return (sh_i, d)
     return None
-
-
-def stq_dense_bytes(k: int, n: int, rate_n: int = 96) -> int:
-    if k % 128 != 0 or n % 128 != 0:
-        raise ValueError(f"stq_dense_bytes requires k,n multiples of 128, got ({k}, {n})")
-    return (k // TILE) * (n // TILE) * rate_n * 2 + (k + n) * 2
-
-
-def affine_bytes(n: int, k: int, bits: int = 8, gs: int = 64) -> int:
-    if k % gs != 0 or (k * bits) % 32 != 0:
-        raise ValueError(f"affine_bytes invalid (n={n}, k={k}, bits={bits}, gs={gs})")
-    return n * (k * bits // 8) + 2 * n * (k // gs) * 2

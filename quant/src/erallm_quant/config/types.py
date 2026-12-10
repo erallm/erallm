@@ -286,8 +286,10 @@ class DenseConfig:
         validate_safe_component(self.ple_arm, "dense.ple_arm")
         _req(_is_int(self.embed_bits) and self.embed_bits == 8, "dense.embed_bits must be 8")
         _req(
-            _is_finite_num(self.mtp_expert_bpw) and float(self.mtp_expert_bpw) > 0.0,
-            "dense.mtp_expert_bpw must be finite and > 0",
+            _is_finite_num(self.mtp_expert_bpw)
+            and float(self.mtp_expert_bpw) > 0.0
+            and round(float(self.mtp_expert_bpw)) in (2, 3, 4, 5, 6),
+            f"dense.mtp_expert_bpw must round to a supported trellis rate k in [2, 6], got {self.mtp_expert_bpw!r}",
         )
         _req(
             _is_int(self.expert_max_k) and 2 <= self.expert_max_k <= 6,

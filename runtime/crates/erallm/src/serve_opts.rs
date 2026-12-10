@@ -53,13 +53,18 @@ pub fn resolve_api_keys_with(
     Ok(keys)
 }
 
-/// Whether `host` targets loopback (`127.0.0.1`, `::1`, `localhost`, or any loopback IP).
-pub fn is_loopback_host(host: &str) -> bool {
+/// Strip surrounding whitespace and optional IPv6 brackets (`"[::1]"` -> `"::1"`) for binding.
+pub fn normalize_bind_host(host: &str) -> &str {
     let trimmed = host.trim();
-    let unbracketed = trimmed
+    trimmed
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(trimmed);
+        .unwrap_or(trimmed)
+}
+
+/// Whether `host` targets loopback (`127.0.0.1`, `::1`, `localhost`, or any loopback IP).
+pub fn is_loopback_host(host: &str) -> bool {
+    let unbracketed = normalize_bind_host(host);
     if unbracketed.eq_ignore_ascii_case("localhost") {
         return true;
     }
@@ -83,12 +88,7 @@ pub fn non_loopback_no_key_warning(host: &str, api_keys: &[String]) -> Option<St
 pub fn default_allowed_hosts(host: &str) -> Vec<String> {
     if is_loopback_host(host) {
         let mut allowed = vec!["127.0.0.1".into(), "localhost".into(), "::1".into()];
-        let trimmed = host.trim();
-        let unbracketed = trimmed
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(trimmed)
-            .to_ascii_lowercase();
+        let unbracketed = normalize_bind_host(host).to_ascii_lowercase();
         if !unbracketed.is_empty() && !allowed.iter().any(|h| h == &unbracketed) {
             allowed.push(unbracketed);
         }

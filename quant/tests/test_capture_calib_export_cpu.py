@@ -16,9 +16,10 @@ import numpy as np
 import pytest
 
 import erallm_format
-from erallm_quant import calib, capture, driver, export, seq
+from erallm_quant import calib, capture, driver, export, hessian, seq
 from erallm_quant.config import PRESETS_DIR, load_config
 from erallm_quant.driver import env_lock
+from erallm_quant.seq import state as seq_state
 
 
 def _make_synth_calib_infra(infra_dir: Path) -> None:
@@ -253,3 +254,136 @@ def test_driver_site_lock_busy_vram_admission_and_scoped_env(tmp_path: Path) -> 
             assert os.environ["W3_FAST_LDL_FP32"] == "1"
             assert os.environ["TRITON_CACHE_DIR"] == str(tmp_path / "cache" / "_triton")
         assert os.environ["W3_FAST_LDL_FP32"] == "0"
+
+
+def test_q4ples1_table_validates_header_before_metadata_read(tmp_path: Path) -> None:
+    _, mult, mask = seq.trellis_w15_pair_for_bpp(4.0)
+    pairs_16 = np.tile(np.array([[mult, mask]], dtype=np.uint32), (16, 1))
+    n_rows = 16
+    hdr_and_meta = export.pack_ple_bin_header(
+        512,
+        n_rows,
+        4,
+        pairs_16,
+        np.zeros((16, 128), dtype=np.uint8),
+        np.ones((16,), dtype=np.float32),
+        np.full((16,), -6.0, dtype=np.float32),
+        np.full((16,), 0.05, dtype=np.float32),
+    )
+    valid_p = tmp_path / "valid_ple.bin"
+    valid_p.write_bytes(hdr_and_meta + bytes(n_rows * 64 + n_rows))
+    tbl = seq.Q4Ples1Table(
+        valid_p,
+        head_sizes=[1] * 16,
+        head_offsets=list(range(16)),
+        allowed_read_roots=(tmp_path,),
+    )
+    try:
+        assert tbl.hdr["n_heads"] == 16
+        assert tbl.total_rows == n_rows
+    finally:
+        tbl.close()
+
+    base_fields = list(
+        struct.unpack(seq.PLE_BIN_HEADER_FMT, hdr_and_meta[: seq.PLE_BIN_HEADER_BYTES])
+    )
+    # Corruptions on a 64-byte file must fail fast without attempting huge reads.
+    mutations: list[tuple[int, int]] = [
+        (10, 1 << 40),  # huge codes_offset
+        (2, 0),  # n_heads == 0
+        (3, 0),  # head_dim == 0
+        (6, 63),  # code_bytes != code_bits // 8
+        (12, 0xDEADBEEF),  # digest_u32 mismatch
+        (14, 1),  # reserved word _res1 != 0
+        (15, 1),  # reserved word _res2 != 0
+    ]
+    for idx, val in mutations:
+        mut = list(base_fields)
+        mut[idx] = val
+        bad_hdr = struct.pack(seq.PLE_BIN_HEADER_FMT, *mut)
+        with pytest.raises(ValueError):
+            seq.unpack_ple_bin_header(bad_hdr)
+        bad_p = tmp_path / f"bad_hdr_{idx}.bin"
+        bad_p.write_bytes(bad_hdr)
+        with pytest.raises(ValueError):
+            seq.Q4Ples1Table(bad_p, allowed_read_roots=(tmp_path,))
+
+    # Valid 64B header on truncated file (missing metadata/payload) fails size check before read.
+    trunc_p = tmp_path / "trunc_ple.bin"
+    trunc_p.write_bytes(hdr_and_meta[: seq.PLE_BIN_HEADER_BYTES])
+    with pytest.raises(ValueError, match="file size mismatch"):
+        seq.Q4Ples1Table(trunc_p, allowed_read_roots=(tmp_path,))
+
+
+def test_init_seq_state_closes_q_reader_on_mid_init_failure(tmp_path: Path) -> None:
+    ckpt_dir = tmp_path / "ckpt"
+    ckpt_dir.mkdir()
+    (ckpt_dir / "manifest.json").write_text("{}", encoding="utf-8")
+
+    fake_manifest = types.SimpleNamespace(
+        architecture=types.SimpleNamespace(
+            topology={"hc_count": 1, "ple_layer_ids": []},
+            num_layers=1,
+            hidden_size=4,
+        ),
+        aux_containers={},
+        tensors={
+            "language_model.model.embed_tokens.weight": types.SimpleNamespace(
+                shard="model-00001-of-00001.safetensors",
+                groups=None,
+                codec="bf16",
+                bits=None,
+                group_size=None,
+            )
+        },
+    )
+    fake_torch = types.SimpleNamespace(device=lambda s: s)
+
+    class _FakeReader:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    # Case 1: failure inside dequant_exported_dense_or_affine closes q_reader.
+    r1 = _FakeReader()
+    with (
+        mock.patch.object(seq_state, "open_checkpoint", return_value=fake_manifest),
+        mock.patch.object(capture, "validate_required_topology_keys", return_value=None),
+        mock.patch.object(hessian, "_check_cuda_tf32_off", return_value=None),
+        mock.patch.object(capture.ShardedSafetensorsReader, "from_files", return_value=r1),
+        mock.patch.object(
+            seq_state, "dequant_exported_dense_or_affine", side_effect=RuntimeError("boom")
+        ),
+        pytest.raises(RuntimeError, match="boom"),
+    ):
+        seq_state.init_seq_state(
+            ckpt_dir,
+            np.zeros((1, 2), dtype=np.int64),
+            torch_mod=fake_torch,
+            allowed_read_roots=(tmp_path,),
+        )
+    assert r1.closed is True
+
+    # Case 2: failure after dequant (out-of-range seq token id) still closes q_reader.
+    r2 = _FakeReader()
+    with (
+        mock.patch.object(seq_state, "open_checkpoint", return_value=fake_manifest),
+        mock.patch.object(capture, "validate_required_topology_keys", return_value=None),
+        mock.patch.object(hessian, "_check_cuda_tf32_off", return_value=None),
+        mock.patch.object(capture.ShardedSafetensorsReader, "from_files", return_value=r2),
+        mock.patch.object(
+            seq_state,
+            "dequant_exported_dense_or_affine",
+            return_value=np.zeros((2, 4), dtype=np.uint16),
+        ),
+        pytest.raises(IndexError),
+    ):
+        seq_state.init_seq_state(
+            ckpt_dir,
+            np.array([[99]], dtype=np.int64),
+            torch_mod=fake_torch,
+            allowed_read_roots=(tmp_path,),
+        )
+    assert r2.closed is True

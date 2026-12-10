@@ -11,7 +11,6 @@ keywords.workspace = true
 categories = ["science", "text-processing"]
 
 [dependencies]
-erallm-format = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 unicode-normalization = { workspace = true }

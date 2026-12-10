@@ -192,53 +192,49 @@ def init_seq_state(
     q_reader = capture.ShardedSafetensorsReader.from_files(
         [base_p / s for s in shard_names], allowed_read_roots=base_roots
     )
-    emb_reader: capture.ShardedSafetensorsReader = q_reader
-    emb_close = False
-    if ov_dir is not None:
-        ov_roots = roots or (ov_dir,)
-        emb_reader = capture.ShardedSafetensorsReader.from_single_file(
-            ov_dir / "root.safetensors", allowed_read_roots=ov_roots
-        )
-        emb_close = True
     try:
-        emb_q = dequant_exported_dense_or_affine(
-            emb_reader,
-            "language_model.model.embed_tokens",
-            q_quant,
-            torch_mod=torch_mod,
-            device=dev,
-            stq_cache=stq_cache,
-            col_chunk=8192,
-        )
-    except BaseException:
-        if emb_close:
-            emb_reader.close()
-        q_reader.close()
-        raise
-    if emb_close:
-        emb_reader.close()
+        emb_reader: capture.ShardedSafetensorsReader = q_reader
+        emb_close = False
+        if ov_dir is not None:
+            ov_roots = roots or (ov_dir,)
+            emb_reader = capture.ShardedSafetensorsReader.from_single_file(
+                ov_dir / "root.safetensors", allowed_read_roots=ov_roots
+            )
+            emb_close = True
+        try:
+            emb_q = dequant_exported_dense_or_affine(
+                emb_reader,
+                "language_model.model.embed_tokens",
+                q_quant,
+                torch_mod=torch_mod,
+                device=dev,
+                stq_cache=stq_cache,
+                col_chunk=8192,
+            )
+        finally:
+            if emb_close:
+                emb_reader.close()
 
-    if use_state_mmap and mmap_dir is not None:
-        h_q: Any = create_exclusive_memmap(
-            mmap_dir,
-            "h_q.mmap",
-            dtype=np.uint16,
-            shape=(n_cal_seq, n_cal_len, hc * d_hid),
-            candidate_root=candidate_root,
-            allowed_write_roots=allowed_write_roots,
-            forbidden_roots=forbidden_roots,
-        )
-    else:
-        h_q = np.empty((n_cal_seq, n_cal_len, hc * d_hid), dtype=np.uint16)
-    for c0 in range(0, n_cal_seq, 64):
-        c1 = min(c0 + 64, n_cal_seq)
-        h_q[c0:c1] = np.tile(emb_q[seqs[c0:c1]], (1, 1, hc))
-    if use_state_mmap:
-        h_q.flush()
-    del emb_q
+        if use_state_mmap and mmap_dir is not None:
+            h_q: Any = create_exclusive_memmap(
+                mmap_dir,
+                "h_q.mmap",
+                dtype=np.uint16,
+                shape=(n_cal_seq, n_cal_len, hc * d_hid),
+                candidate_root=candidate_root,
+                allowed_write_roots=allowed_write_roots,
+                forbidden_roots=forbidden_roots,
+            )
+        else:
+            h_q = np.empty((n_cal_seq, n_cal_len, hc * d_hid), dtype=np.uint16)
+        for c0 in range(0, n_cal_seq, 64):
+            c1 = min(c0 + 64, n_cal_seq)
+            h_q[c0:c1] = np.tile(emb_q[seqs[c0:c1]], (1, 1, hc))
+        if use_state_mmap:
+            h_q.flush()
+        del emb_q
 
-    ple_q_u16: Any = None
-    try:
+        ple_q_u16: Any = None
         if has_ple:
             assert ple_bin_p is not None and ple_eos_id is not None
             ple_c = capture.derive_ple_constants(
@@ -300,22 +296,22 @@ def init_seq_state(
                     ple_q_u16.flush()
             finally:
                 ple_tbl_q.close()
+
+        sb_parts = [
+            f"manifest={_sha256_file(manifest_p)[:16]}",
+            f"ple={_sha256_file(ple_bin_p)[:16]}" if ple_bin_p is not None else "ple=none",
+        ]
+        if ov_dir is not None:
+            sb_parts.append(f"sb_root={_sha256_file(ov_dir / 'root.safetensors')[:16]}")
+        else:
+            for sf_name in shard_names:
+                sf_b = base_p / sf_name
+                if sf_b.is_file():
+                    sb_parts.append(f"base_shard={_file_stat_sig(sf_b)}")
+        base_sig = hashlib.sha256("|".join(sb_parts).encode("utf-8")).hexdigest()[:20]
     except BaseException:
         q_reader.close()
         raise
-
-    sb_parts = [
-        f"manifest={_sha256_file(manifest_p)[:16]}",
-        f"ple={_sha256_file(ple_bin_p)[:16]}" if ple_bin_p is not None else "ple=none",
-    ]
-    if ov_dir is not None:
-        sb_parts.append(f"sb_root={_sha256_file(ov_dir / 'root.safetensors')[:16]}")
-    else:
-        for sf_name in shard_names:
-            sf_b = base_p / sf_name
-            if sf_b.is_file():
-                sb_parts.append(f"base_shard={_file_stat_sig(sf_b)}")
-    base_sig = hashlib.sha256("|".join(sb_parts).encode("utf-8")).hexdigest()[:20]
 
     return SeqQuantState(
         h_q=h_q,

@@ -99,6 +99,24 @@ impl EmbedHostTable {
                 "EmbedHostTable: quantized '{w_name}' missing '{b_name}'"
             ))
         })?;
+        if w_desc.dtype_name != "U32" {
+            return Err(FormatError::Contract(format!(
+                "EmbedHostTable: quantized '{w_name}' expected dtype U32, got {}",
+                w_desc.dtype_name
+            )));
+        }
+        if s_desc.dtype_name != "BF16" {
+            return Err(FormatError::Contract(format!(
+                "EmbedHostTable: '{s_name}' expected dtype BF16, got {}",
+                s_desc.dtype_name
+            )));
+        }
+        if b_desc.dtype_name != "BF16" {
+            return Err(FormatError::Contract(format!(
+                "EmbedHostTable: '{b_name}' expected dtype BF16, got {}",
+                b_desc.dtype_name
+            )));
+        }
         if s_desc.shape.len() != 2 || b_desc.shape != s_desc.shape || s_desc.shape[0] != vocab_size
         {
             return Err(FormatError::Contract(format!(

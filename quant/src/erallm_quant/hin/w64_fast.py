@@ -19,8 +19,6 @@ from .w64_ref import (
     woodbury_eig_clamped_solve,
 )
 
-_QP_CPP = kernels.QP_CPP_SRC
-
 
 def _load_qp_ext() -> Any:
     if kernels.select_qp_backend(force_np=False) != "cpp_ext":

@@ -608,3 +608,42 @@ fn error_json_supports_optional_string_code_and_numeric_fallback() {
     assert_eq!(numeric["error"]["code"], 404);
     assert!(numeric["error"]["param"].is_null());
 }
+
+#[test]
+fn timings_predicted_per_second_uses_decode_step_count() {
+    use crate::wire::{timings_json, UsageTimings};
+
+    // 1-token reply has 0 decode steps (token #0 is timed in prefill_secs), so TPS must be 0.0.
+    let one = timings_json(UsageTimings {
+        prompt_tokens: 10,
+        completion_tokens: 1,
+        cached_tokens: 0,
+        reasoning_tokens: 0,
+        prefill_secs: 0.01,
+        decode_secs: 5e-6,
+    });
+    assert_eq!(one["predicted_n"], 1);
+    assert_eq!(one["predicted_per_second"], 0.0);
+
+    // 5-token reply has 4 timed decode steps -> 4 / 0.5 = 8.0 tok/s.
+    let five = timings_json(UsageTimings {
+        prompt_tokens: 10,
+        completion_tokens: 5,
+        cached_tokens: 0,
+        reasoning_tokens: 0,
+        prefill_secs: 0.01,
+        decode_secs: 0.5,
+    });
+    assert_eq!(five["predicted_n"], 5);
+    assert!((five["predicted_per_second"].as_f64().unwrap() - 8.0).abs() < 1e-9);
+
+    let zero = timings_json(UsageTimings {
+        prompt_tokens: 10,
+        completion_tokens: 0,
+        cached_tokens: 0,
+        reasoning_tokens: 0,
+        prefill_secs: 0.01,
+        decode_secs: 0.1,
+    });
+    assert_eq!(zero["predicted_per_second"], 0.0);
+}

@@ -12,8 +12,9 @@ use crate::cli::{
     DEPRECATION_CHECKPOINT, DEPRECATION_MAX_SEQ, DEPRECATION_SERVED_NAME,
 };
 use crate::hf_resolve::resolve_model_ref_offline_only;
-use crate::serve_opts::default_allowed_hosts;
-use crate::serve_opts::{is_loopback_host, load_api_key_file};
+use crate::serve_opts::{
+    default_allowed_hosts, is_loopback_host, load_api_key_file, normalize_bind_host,
+};
 
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
@@ -301,20 +302,22 @@ fn max_model_len_alias_and_max_seq_deprecation() {
 
 #[test]
 fn check_positional_model_and_bench_json_flag() {
-    match parse_args(&v(&["check", "my_ckpt", "--json", "--offline"])).unwrap() {
+    let cmd = parse_args(&v(&["check", "my_ckpt", "--json", "--offline"])).unwrap();
+    assert!(cmd.deprecation_warnings().is_empty());
+    match cmd {
         Command::Check(c) => {
             assert_eq!(c.model.as_deref(), Some("my_ckpt"));
             assert!(c.json);
             assert!(c.offline);
-            assert!(c.deprecations.is_empty());
         }
         other => panic!("unexpected: {other:?}"),
     }
-    match parse_args(&v(&["check", "--checkpoint", "legacy_ckpt"])).unwrap() {
+    let cmd_legacy = parse_args(&v(&["check", "--checkpoint", "legacy_ckpt"])).unwrap();
+    // `erallm check --checkpoint` stays supported per RELEASES.md (no deprecation).
+    assert!(cmd_legacy.deprecation_warnings().is_empty());
+    match cmd_legacy {
         Command::Check(c) => {
             assert_eq!(c.model.as_deref(), Some("legacy_ckpt"));
-            // `erallm check --checkpoint` stays supported per RELEASES.md (no deprecation).
-            assert!(c.deprecations.is_empty());
         }
         other => panic!("unexpected: {other:?}"),
     }
@@ -432,4 +435,40 @@ fn bench_prefix_cache_defaults_off_and_accepts_opt_in() {
         panic!("expected Bench");
     };
     assert!(on.prefix_cache);
+}
+
+#[test]
+fn load_args_reject_non_positive_max_model_len_and_negative_device_id() {
+    for sub in ["serve", "run", "bench"] {
+        for bad in [
+            vec![sub, "--backend", "mock", "--max-model-len", "0"],
+            vec![sub, "--backend", "mock", "--max-model-len", "-1"],
+            vec![sub, "--backend", "mock", "--max-seq", "0"],
+            vec![sub, "--backend", "mock", "--max-seq", "-4"],
+            vec![sub, "--backend", "mock", "--device-id", "-1"],
+        ] {
+            assert!(
+                parse_args(&v(&bad)).is_err(),
+                "expected parse error for {bad:?}"
+            );
+        }
+        assert!(parse_args(&v(&[
+            sub,
+            "--backend",
+            "mock",
+            "--max-model-len",
+            "1",
+            "--device-id",
+            "0"
+        ]))
+        .is_ok());
+    }
+}
+
+#[test]
+fn normalize_bind_host_strips_ipv6_brackets_and_whitespace() {
+    assert_eq!(normalize_bind_host("127.0.0.1"), "127.0.0.1");
+    assert_eq!(normalize_bind_host("::1"), "::1");
+    assert_eq!(normalize_bind_host("[::1]"), "::1");
+    assert_eq!(normalize_bind_host(" [::1] "), "::1");
 }

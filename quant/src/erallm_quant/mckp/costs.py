@@ -281,27 +281,6 @@ def combine_costs(
     return _require_finite_array(out, "costs")
 
 
-def orig_costs_from_npz(
-    z: Mapping[str, Any],
-    lam_ood: float = DEFAULT_LAM_OOD,
-) -> tuple[np.ndarray, tuple[tuple[int, int], ...]]:
-    """Compute exact production cost matrix and pair tuple from mckp_costs_L*.npz."""
-    costs = combine_costs(
-        z["e_in"], z["e_ood"], float(z["sig_in"]), float(z["sig_ood"]), lam_ood=float(lam_ood)
-    )
-    pairs_arr = np.asarray(z["pairs"])
-    if (
-        pairs_arr.ndim != 2
-        or pairs_arr.shape[1] != 2
-        or not np.issubdtype(pairs_arr.dtype, np.integer)
-    ):
-        raise ValueError(
-            f"costs pairs array must be integer [P, 2], got shape={pairs_arr.shape}, dtype={pairs_arr.dtype}"
-        )
-    pairs = tuple((int(r[0]), int(r[1])) for r in pairs_arr)
-    return costs, pairs
-
-
 def _ref_pair_index(active_pairs: tuple[tuple[int, int], ...]) -> int:
     """Pick canonical lowest non-2-bit symmetric pair as anchor: (3,3) if present, else (4,4)/(5,5)."""
     for cand in ((3, 3), (4, 4), (5, 5)):

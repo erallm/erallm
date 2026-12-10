@@ -412,7 +412,10 @@ impl StqModelSchema {
                 .ok_or_else(|| format!("missing {wk} for {k}"))?;
             let wc = *w.shape.last().ok_or_else(|| format!("{wk}: empty shape"))?;
             let ng = *sc.shape.last().ok_or_else(|| format!("{k}: empty shape"))?;
-            let n: usize = w.shape[..w.shape.len() - 1].iter().product();
+            let n: usize = w.shape[..w.shape.len() - 1]
+                .iter()
+                .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+                .ok_or_else(|| format!("{wk}: shape product overflow"))?;
             let cfg_gs = affine_overrides_gs
                 .get(base)
                 .copied()
@@ -426,12 +429,15 @@ impl StqModelSchema {
                     ));
                 }
             }
+            let k_dim = ng
+                .checked_mul(gs)
+                .ok_or_else(|| format!("{base}: affine k overflow (ng={ng}, gs={gs})"))?;
             affine_tensors.insert(
                 base.to_string(),
                 AffineTensorMeta {
                     name: base.to_string(),
                     n,
-                    k: ng * gs,
+                    k: k_dim,
                     bits,
                     gs,
                 },

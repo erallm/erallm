@@ -566,6 +566,8 @@ fn resolve_step_tokens(output: StepOutput, ctx: &mut DecodeCtx<'_>) -> Result<Ve
             if let Some(mask_mu) = ctx.logit_mask {
                 apply_logit_mask_safe(&mut logits, mask_mu)?;
             }
+            let pre_filter_logits =
+                (ctx.sampling.logprobs && ctx.sampling.has_logit_filters()).then(|| logits.clone());
             apply_logit_filters_in_place(&mut logits, ctx.sampling);
             let tok = sample_logits(
                 &logits,
@@ -580,8 +582,9 @@ fn resolve_step_tokens(output: StepOutput, ctx: &mut DecodeCtx<'_>) -> Result<Ve
                 )));
             }
             let logprob = if ctx.sampling.logprobs {
+                let lp_logits = pre_filter_logits.as_deref().unwrap_or(&logits);
                 Some(Box::new(compute_token_logprob(
-                    &logits,
+                    lp_logits,
                     tok,
                     ctx.sampling.top_logprobs,
                 )?))

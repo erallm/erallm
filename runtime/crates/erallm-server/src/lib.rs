@@ -208,37 +208,46 @@ impl PeerDisconnectMonitor {
         let _ = probe.set_read_timeout(Some(PEER_POLL_INTERVAL));
         let c_bg = Arc::clone(&cancelled);
         let d_bg = Arc::clone(&done);
-        let thread = std::thread::spawn(move || {
-            let mut buf = [0u8; 512];
-            while !d_bg.load(Ordering::Acquire) {
-                match probe.read(&mut buf) {
-                    // Read EOF (FIN) is indistinguishable from a valid HTTP/1.1 write-half-close
-                    // (`shutdown(Shutdown::Write)` while awaiting the response). Stop reading
-                    // without cancelling; failed writes or transport resets establish abandonment.
-                    Ok(0) => break,
-                    // Drain any surplus pipelined bytes on this `Connection: close` socket so
-                    // unread data can never hide a subsequent transport reset.
-                    Ok(n) if n == buf.len() => std::thread::sleep(Duration::from_millis(1)),
-                    Ok(_) => {}
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::WouldBlock
-                                | io::ErrorKind::TimedOut
-                                | io::ErrorKind::Interrupted
-                        ) => {}
-                    Err(_) => {
-                        c_bg.store(true, Ordering::Release);
-                        break;
+        let thread = match std::thread::Builder::new()
+            .name("erallm-peer-watch".into())
+            .spawn(move || {
+                let mut buf = [0u8; 512];
+                while !d_bg.load(Ordering::Acquire) {
+                    match probe.read(&mut buf) {
+                        // Read EOF (FIN) is indistinguishable from a valid HTTP/1.1 write-half-close
+                        // (`shutdown(Shutdown::Write)` while awaiting the response). Stop reading
+                        // without cancelling; failed writes or transport resets establish abandonment.
+                        Ok(0) => break,
+                        // Drain any surplus pipelined bytes on this `Connection: close` socket so
+                        // unread data can never hide a subsequent transport reset.
+                        Ok(n) if n == buf.len() => std::thread::sleep(Duration::from_millis(1)),
+                        Ok(_) => {}
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::WouldBlock
+                                    | io::ErrorKind::TimedOut
+                                    | io::ErrorKind::Interrupted
+                            ) => {}
+                        Err(_) => {
+                            c_bg.store(true, Ordering::Release);
+                            break;
+                        }
                     }
                 }
+            }) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                eprintln!("erallm-server: failed to spawn peer monitor thread: {e}");
+                None
             }
-        });
+        };
+        let wake_stream = if thread.is_some() { wake_stream } else { None };
         Self {
             cancelled,
             done,
             wake_stream,
-            thread: Some(thread),
+            thread,
         }
     }
 
@@ -559,12 +568,23 @@ pub fn serve_listener(listener: TcpListener, state: ServerState) {
     let _ = serve_listener_with_shutdown(listener, state, shutdown, DEFAULT_DRAIN_TIMEOUT);
 }
 
+pub(crate) fn bind_tcp_listener(host: &str, port: u16) -> io::Result<TcpListener> {
+    let trimmed = host.trim();
+    let bind_host = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    TcpListener::bind((bind_host, port))
+}
+
 /// Bind `host:port` and serve OpenAI-compatible HTTP/SSE traffic.
 pub fn bind_and_serve(host: &str, port: u16, state: ServerState) -> Result<()> {
-    let addr = format!("{host}:{port}");
-    let listener = TcpListener::bind(&addr)?;
+    let listener = bind_tcp_listener(host, port)?;
+    let bound_addr = listener
+        .local_addr()
+        .map_or_else(|_| format!("{host}:{port}"), |a| a.to_string());
     eprintln!(
-        "erallm serve listening on http://{addr} | backend={} | model={}",
+        "erallm serve listening on http://{bound_addr} | backend={} | model={}",
         state.backend.backend_id(),
         state.backend.served_name(),
     );

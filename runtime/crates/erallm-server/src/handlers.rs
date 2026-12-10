@@ -402,7 +402,7 @@ fn write_handler_error<W: Write>(stream: &mut W, err: HandlerError, cors: &CorsH
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn handle_completions<W: Write + Send>(
     stream: &mut W,
     body: &[u8],
@@ -523,7 +523,7 @@ fn build_completion_spec(req: &Value, state: &ServerState) -> Result<CompletionS
     })
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn handle_chat_completions<W: Write + Send>(
     stream: &mut W,
     body: &[u8],

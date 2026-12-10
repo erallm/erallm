@@ -110,7 +110,7 @@ You should see:
 
 ```json
 {"status":"ok"}
-{"id":"chatcmpl-...","object":"chat.completion","created":...,"model":"minimal_checkpoint","choices":[{"index":0,"message":{"role":"assistant","content":"","reasoning_content":"Hello fr"},"finish_reason":"length"}],"usage":{"prompt_tokens":67,"completion_tokens":8,"total_tokens":75}}
+{"id":"chatcmpl-...","object":"chat.completion","created":...,"model":"minimal_checkpoint","choices":[{"index":0,"message":{"role":"assistant","content":"","reasoning_content":"Hello fr"},"finish_reason":"length"}],"usage":{"prompt_tokens":67,"completion_tokens":8,"total_tokens":75,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":8}},"timings":{"cache_n":0,"prompt_n":67,"prompt_ms":...,"prompt_per_second":...,"predicted_n":8,"predicted_ms":...,"predicted_per_second":...}}
 ```
 
 Not what you got?

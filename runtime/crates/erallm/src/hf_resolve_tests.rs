@@ -47,6 +47,11 @@ fn parse_hf_ref_validates_segments_and_revisions() {
         "org/repo:/leading",
         "org/repo:trailing/",
         "org/repo:",
+        "-org/repo",
+        "--local-dir/x",
+        "org/-repo",
+        "org/repo:--local-dir",
+        "org/repo:-v1",
     ] {
         assert!(parse_hf_ref(bad).is_none(), "expected None for {bad}");
     }
@@ -316,7 +321,12 @@ fn hf_cli_delegation_verifies_manifest_and_returns_snapshot() {
     fs::write(snap_dir.join("manifest.json"), b"{}").unwrap();
 
     let stub = bin_dir.join("hf");
-    let script = format!("#!/bin/sh\necho \"{}\"\n", snap_dir.display());
+    let args_log = root.join("hf_args.txt");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\necho \"{}\"\n",
+        args_log.display(),
+        snap_dir.display()
+    );
     fs::write(&stub, script).unwrap();
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -336,6 +346,27 @@ fn hf_cli_delegation_verifies_manifest_and_returns_snapshot() {
     )
     .unwrap();
     assert_eq!(resolved, snap_dir);
+    let logged_args = fs::read_to_string(&args_log).unwrap();
+    assert_eq!(
+        logged_args.lines().collect::<Vec<_>>(),
+        vec!["download", "erallm-dev/demo", "--revision=v2"]
+    );
+
+    // Defensively reject flag-like HfRef even if constructed bypassing parse_hf_ref.
+    let bad_rev = HfRef {
+        org: "erallm-dev",
+        name: "demo",
+        repo: "erallm-dev/demo",
+        rev: Some("--local-dir"),
+    };
+    assert!(download_via_hf_cli(&stub, &bad_rev).is_err());
+    let bad_repo = HfRef {
+        org: "--local-dir",
+        name: "demo",
+        repo: "--local-dir/demo",
+        rev: None,
+    };
+    assert!(download_via_hf_cli(&stub, &bad_repo).is_err());
 
     // Missing manifest.json in downloaded dir must fail closed.
     fs::remove_file(snap_dir.join("manifest.json")).unwrap();

@@ -14,8 +14,8 @@ from typing import Any
 
 import numpy as np
 
-from erallm_quant import hessian, mckp
-from erallm_quant.mckp import MAX_GROUPS_PER_LAYER, UNION_PAIRS
+from erallm_quant import hessian
+from erallm_quant.mckp import UNION_PAIRS
 
 OOD_PER_DOMAIN = 96
 
@@ -265,63 +265,3 @@ def compute_mckp_union_tables_q4(
             f"compute_mckp_union_tables_q4 produced non-finite signal sums: {sig_in_sum}, {sig_ood_sum}"
         )
     return e_in, e_ood, sig_in_sum, sig_ood_sum
-
-
-def compute_output_error_tables(
-    wgu: Any,
-    wdn: Any,
-    mm: Any,
-    offs: dict[str, tuple[int, int]],
-    r_idx: list[np.ndarray],
-    r_w: list[np.ndarray],
-    gu_by_k: dict[int, Any],
-    dn_by_k: dict[int, Any],
-    dev: Any,
-    torch_mod: Any,
-    *,
-    pairs: tuple[tuple[int, int], ...],
-    max_tok: int = 16384,
-    ood_per_dom: int = OOD_PER_DOMAIN,
-) -> tuple[np.ndarray, np.ndarray, float, float]:
-    """In-process SwiGLU output-error tables (replaces production adapter)."""
-    return compute_mckp_union_tables_q4(
-        wgu,
-        wdn,
-        mm,
-        offs,
-        r_idx,
-        r_w,
-        gu_by_k,
-        dn_by_k,
-        dev,
-        torch_mod,
-        pairs=pairs,
-        max_tok=int(max_tok),
-        ood_per_dom=int(ood_per_dom),
-    )
-
-
-def solve_cross_layer_allocation(
-    layer_costs: list[np.ndarray],
-    pairs: tuple[tuple[int, int], ...],
-    layer_sensitivities: np.ndarray | list[float],
-    total_units: int,
-    u_ref_per_layer: int,
-    u_min: int,
-    u_max: int,
-    *,
-    step: int = 32,
-    max_groups: int = MAX_GROUPS_PER_LAYER,
-) -> dict[str, Any]:
-    """In-process legacy sensitivity-weighted cross-layer DP (delegates to pure `erallm_quant.mckp`)."""
-    return mckp.solve_cross_layer_unit_allocation(
-        layer_costs,
-        pairs,
-        layer_sensitivities,
-        int(total_units),
-        int(u_ref_per_layer),
-        int(u_min),
-        int(u_max),
-        step=int(step),
-        max_groups=int(max_groups),
-    )

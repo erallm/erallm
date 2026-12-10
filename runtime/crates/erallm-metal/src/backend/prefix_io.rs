@@ -384,6 +384,16 @@ fn restore_mtp_layer(
     Ok(())
 }
 
+/// Verify that a stamped prefix snapshot belongs to `expected_engine_id` (non-zero).
+pub(crate) fn check_snapshot_origin(stamped_engine_id: u64, expected_engine_id: u64) -> Result<()> {
+    if expected_engine_id == 0 || stamped_engine_id != expected_engine_id {
+        return Err(RuntimeError::Runtime(format!(
+            "Metal prefix snapshot origin mismatch (snap={stamped_engine_id}, engine={expected_engine_id})"
+        )));
+    }
+    Ok(())
+}
+
 /// Restore a validated prefix snapshot into live `StorageModeShared` Metal buffers.
 pub(crate) fn restore_snapshot(
     stamped: &StampedPrefixSnapshot<MetalPrefixSnapshot>,
@@ -393,12 +403,7 @@ pub(crate) fn restore_snapshot(
     mtp: Option<&crate::mtp::Mtp>,
 ) -> Result<()> {
     let tmax = crate::eng::tmax();
-    if expected_engine_id == 0 || stamped.origin_engine_id != expected_engine_id {
-        return Err(RuntimeError::Runtime(format!(
-            "Metal prefix snapshot origin mismatch (snap={}, engine={expected_engine_id})",
-            stamped.origin_engine_id
-        )));
-    }
+    check_snapshot_origin(stamped.origin_engine_id, expected_engine_id)?;
     let snap = &stamped.payload;
     let prefix_len = stamped.prefix_len;
     snap.validate_for_restore(prefix_len, expected_fp, tmax)?;
@@ -582,4 +587,23 @@ pub(crate) fn collect_memory_stats(
         v.metadata = metadata;
         v
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_snapshot_origin;
+
+    #[test]
+    fn check_snapshot_origin_rejects_zero_and_foreign_engine_id() {
+        assert!(check_snapshot_origin(42, 42).is_ok());
+        let err_zero = check_snapshot_origin(0, 0).unwrap_err().to_string();
+        assert!(err_zero.contains("origin mismatch"), "{err_zero}");
+        let err_expected_zero = check_snapshot_origin(7, 0).unwrap_err().to_string();
+        assert!(
+            err_expected_zero.contains("origin mismatch"),
+            "{err_expected_zero}"
+        );
+        let err_foreign = check_snapshot_origin(7, 8).unwrap_err().to_string();
+        assert!(err_foreign.contains("snap=7, engine=8"), "{err_foreign}");
+    }
 }

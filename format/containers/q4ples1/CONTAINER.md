@@ -12,7 +12,7 @@
 - Bytes `16..18`: `code_bits` (`u16`), positive multiple of `8`. Runtime decoders additionally require `3 <= code_bytes <= 4096`.
 - Bytes `18..20`: `code_bytes` (`u16`), MUST equal `code_bits / 8`.
 - Bytes `20..22`: `scale_bits` (`u16`), MUST equal `8`.
-- Bytes `22..24`: `flags` (`u16`), feature bitmask (`bit 0 = 1`: `MEAN_FP8`, `bit 1 = 2`: `UNIFORM_F`, `bit 2 = 4`: `VALIN_UNIT_NORM`).
+- Bytes `22..24`: `flags` (`u16`), feature bitmask (`bit 0 = 1`: `MEAN_FP8`, `bit 1 = 2`: `VALIN_UNIT_NORM`, `bit 2 = 4`: `UNIFORM_F`).
 - Bytes `24..32`: `total_rows` (`u64`), positive total row count.
 - Bytes `32..40`: `codes_offset` (`u64`), MUST equal `64 + n_heads * (8 + head_dim + 4 + 8)` (`2432` bytes for `16x128`).
 - Bytes `40..48`: `scales_offset` (`u64`), MUST equal `codes_offset + total_rows * code_bytes`.

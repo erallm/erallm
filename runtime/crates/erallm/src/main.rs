@@ -27,8 +27,8 @@ use erallm_tokenizer::{
 use serde_json::{json, Value};
 
 use cli::{
-    non_loopback_no_key_warning, parse_args_os, resolve_allowed_hosts, BenchCmd, CheckCmd, Command,
-    RunCmd, ServeCmd, DEPRECATION_DEFAULT_HELLO_PROMPT,
+    non_loopback_no_key_warning, normalize_bind_host, parse_args_os, resolve_allowed_hosts,
+    BenchCmd, CheckCmd, Command, RunCmd, ServeCmd, DEPRECATION_DEFAULT_HELLO_PROMPT,
 };
 
 fn main() -> Result<()> {
@@ -167,15 +167,18 @@ fn run_serve(cmd: &ServeCmd) -> Result<()> {
         .with_api_keys(api_keys)
         .with_cors_origins(cors_origins);
     if state.max_model_len.is_none() && cmd.load.max_seq_explicit {
-        let explicit_len =
-            usize::try_from(cmd.load.max_seq).context("--max-model-len must be >= 0")?;
+        let explicit_len = usize::try_from(cmd.load.max_seq)
+            .ok()
+            .filter(|&n| n >= 1)
+            .context("--max-model-len must be >= 1")?;
         state = state.with_max_model_len(explicit_len);
     }
     if !allowed_hosts.is_empty() {
         state = state.with_allowed_hosts(allowed_hosts);
     }
-    let listener = std::net::TcpListener::bind((cmd.host.as_str(), cmd.port))
-        .with_context(|| format!("bind {}:{}", cmd.host, cmd.port))?;
+    let bind_host = normalize_bind_host(&cmd.host);
+    let listener = std::net::TcpListener::bind((bind_host, cmd.port))
+        .with_context(|| format!("bind {bind_host}:{}", cmd.port))?;
     let bound_addr = listener
         .local_addr()
         .map_or_else(|_| format!("{}:{}", cmd.host, cmd.port), |a| a.to_string());

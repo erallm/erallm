@@ -18,7 +18,7 @@ The root `Cargo.toml` manages `format/rust` and `runtime/crates/*` under a stric
 | Layer | Crates | Unsafe Policy | Dependency Rule |
 |---|---|---|---|
 | **L0** | `erallm-format` | `#![forbid(unsafe_code)]` | 0 workspace dependencies (strict leaf) |
-| **L1** | `erallm-runtime`, `erallm-assets`, `erallm-tokenizer` | `#![forbid(unsafe_code)]` (`erallm-assets` denies unsafe except its audited `mmap` module and the `pub unsafe fn` mmap constructors in `safetensors.rs`, `ple/`, and `host_assets/ple_decoder.rs`, each with a `# Safety` contract) | Depend only on L0 (`erallm-format`); L1 crates never depend on each other |
+| **L1** | `erallm-runtime`, `erallm-assets`, `erallm-tokenizer` | `#![forbid(unsafe_code)]` (`erallm-assets` denies unsafe except its audited `mmap` module and the `pub unsafe fn` mmap constructors in `safetensors.rs`, `ple/`, and `host_assets/ple_decoder.rs`, each with a `# Safety` contract) | Depend at most on L0 (`erallm-format`); L1 crates never depend on each other |
 | **L2** | `erallm-metal`, `erallm-cuda`, `erallm-server` | Metal/CUDA FFI isolated; `erallm-server` `#![forbid(unsafe_code)]` | Depend only on L0..L1; independent L2 crates never depend on each other |
 | **L3** | `erallm` | `#![forbid(unsafe_code)]` | Adapter sink CLI binary (`erallm run|serve|bench|check`), 0 workspace dependents |
 
@@ -28,7 +28,7 @@ The root `pyproject.toml` manages three pure-Python/optional-CUDA packages with 
 
 | Package | Path | Allowed Internal Imports | Heavy Optional Extras |
 |---|---|---|---|
-| `erallm-format` | `format/python` | None (leaf) | None (`numpy` only) |
+| `erallm-format` | `format/python` | None (leaf) | None (stdlib only) |
 | `erallm-quant` | `quant` | `erallm_format` | `[torch]` (tested with CPU-only `torch` wheel in the `python-torch` CI job; omitted in base `python` CI and local `check.sh full`) |
 | `erallm-eval` | `eval` | `erallm_format` | None |
 

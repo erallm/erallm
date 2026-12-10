@@ -144,6 +144,7 @@ RTX 4090: final exported checkpoints, mean of 2 warm runs, 128 generated tokens,
 | `quant/` | Python `erallm-quant` | Encodes a reference model into a native v1 checkpoint by a reproducible recipe |
 | `runtime/` | Rust `erallm-*` crates, `erallm` CLI | Runs a checkpoint on Metal, CUDA or mock backends |
 | `eval/` | Python `erallm-eval` | Evaluation protocol and paired-bootstrap statistics skeleton |
+| `python/erallm/` | Python `erallm` meta-package | Convenience installer for `erallm-format` and `erallm-quant` tooling (does not ship the Rust runtime) |
 | `website/` | Void + React, static | Source of [erallm.dev](https://erallm.dev) |
 
 Supported environment variables: `ERALLM_API_KEY` (runtime auth), `ERALLM_CUDA_LIB_DIR` (build), `ERALLM_QUANT_SITE` (python), `ERALLM_PYTHON` and `ERALLM_TEST_ASSETS` (test). Any other `ERALLM_*` variable is an unstable internal knob.

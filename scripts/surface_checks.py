@@ -23,6 +23,8 @@ import tempfile
 from html.parser import HTMLParser
 from pathlib import Path
 
+from commit_check import PUBLIC_CODENAME_RE
+
 LOCK_REL = "docs/contract/commands.lock"
 SHELL_LANGS = frozenset({"bash", "sh", "shell", "console"})
 REGISTERED_BINARIES = frozenset({"erallm"})
@@ -31,28 +33,24 @@ SHELL_SPLIT_TOKENS = frozenset({"&&", "||", ";", "|", "&", "\n"})
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 
 FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
-
-# Piecewise regexes so hygiene_checks.py privacy scan never self-triggers.
-PUB_CODENAME_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:"
-    + r"Q3"
-    + r"8_[A-Za-z0-9_]+"
-    + r"|wa"
-    + r"ve[0-9]+"
-    + r"|st"
-    + r"age-b"
-    + r"|v2_"
-    + r"high|v2_"
-    + r"compact"
-    + r"|Ti"
-    + r"er [AB]"
-    + r"|ev"
-    + r"orun|ev"
-    + r"ostack|sp"
-    + r"ec1|q"
-    + r"4c"
-    + r")(?![A-Za-z0-9])",
-    re.IGNORECASE,
+PUB_CODENAME_RE = PUBLIC_CODENAME_RE
+VOID_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
 )
 BARE_SPEC_RE = re.compile(r"(?<![A-Za-z0-9_/`-])spec(?![A-Za-z0-9_/`-])", re.IGNORECASE)
 URL_RE = re.compile(r"https?://\S+")
@@ -232,17 +230,23 @@ class _PreExtractor(HTMLParser):
         self._buf: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        if tag_l in VOID_TAGS:
+            return
         attr_names = {k.lower() for k, _ in attrs}
         inherited = self._planned_stack[-1] if self._planned_stack else False
         is_planned = inherited or ("data-planned" in attr_names)
         self._planned_stack.append(is_planned)
-        if tag.lower() == "pre":
+        if tag_l == "pre":
             self._in_pre = True
             self._pre_planned = is_planned
             self._buf = []
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.lower() == "pre" and self._in_pre:
+        tag_l = tag.lower()
+        if tag_l in VOID_TAGS:
+            return
+        if tag_l == "pre" and self._in_pre:
             self.blocks.append((self._pre_planned, "".join(self._buf)))
             self._in_pre = False
             self._buf = []
@@ -412,6 +416,15 @@ def cmd_self_test(_: argparse.Namespace) -> int:
             "<pre><code>erallm run erallm-dev/demo</code></pre>", encoding="utf-8"
         )
         assert main(["site-commands", str(root / "dist"), "--lock", str(lock)]) == 1
+
+        # Void tags (<br> and <br/>) inside data-planned must not leak planned=True or pop parent
+        for void_tag in ("<br>", "<br/>"):
+            (root / "dist/index.html").write_text(
+                f"<div data-planned>{void_tag}<pre><code>erallm run erallm-dev/demo</code></pre></div>"
+                "<pre><code>erallm run erallm-dev/demo</code></pre>",
+                encoding="utf-8",
+            )
+            assert main(["site-commands", str(root / "dist"), "--lock", str(lock)]) == 1
 
         # Terms check catches bare spec and codenames
         (root / "README.md").write_text("Clean Checkpoint doc.\n", encoding="utf-8")

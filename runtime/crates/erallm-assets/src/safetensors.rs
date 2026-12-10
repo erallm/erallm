@@ -281,6 +281,12 @@ impl SafetensorsStore {
                     )));
                 }
 
+                if tensors.contains_key(name) {
+                    return Err(FormatError::Contract(format!(
+                        "duplicate tensor {name:?} across safetensors shards (shard {})",
+                        path.display()
+                    )));
+                }
                 tensors.insert(
                     name.clone(),
                     TensorDescriptor {

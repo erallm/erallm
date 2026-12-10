@@ -94,10 +94,6 @@ def _eye_like(d: int, dtype: Any, dev: Any) -> Any:
 # =============================================================================
 # 1. Exact Sylvester H128 FWHT Butterfly & Hessian Rotation (CPU + optional CUDA)
 # =============================================================================
-_FWHT_CUDA = kernels.FWHT_CUDA_SRC
-_FWHT_CPP = kernels.FWHT_CPP_DECL
-
-
 def _load_fwht_ext() -> Any:
     return kernels.load_kernel("fwht128")
 
@@ -698,14 +694,3 @@ def compute_expert_shg(
         need_dn=bool(need_dn),
         fp32_gram=bool(fp32_gram),
     )
-
-
-def shrink_and_damp(
-    h_emp: Any | None,
-    n_e: float,
-    h_prior: Any,
-    *,
-    tau: float = DEFAULT_TAU_SHG,
-    damp: float = DEFAULT_DAMP,
-) -> Any:
-    return damped_h(shrink_h(h_emp, float(n_e), h_prior, float(tau)), float(damp))

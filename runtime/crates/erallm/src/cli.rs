@@ -14,7 +14,9 @@ use erallm_tokenizer::{normalize_reasoning_effort, resolve_reasoning_effort};
 
 pub use crate::help::HelpTopic;
 pub use crate::hf_resolve::resolve_model_ref;
-pub use crate::serve_opts::{non_loopback_no_key_warning, resolve_allowed_hosts};
+pub use crate::serve_opts::{
+    non_loopback_no_key_warning, normalize_bind_host, resolve_allowed_hosts,
+};
 
 /// Deprecation warning emitted on stderr when `--max-seq` is passed.
 pub const DEPRECATION_MAX_SEQ: &str =
@@ -53,8 +55,7 @@ impl Command {
             Self::Serve(c) => &c.load.deprecations,
             Self::Run(c) => &c.load.deprecations,
             Self::Bench(c) => &c.load.deprecations,
-            Self::Check(c) => &c.deprecations,
-            Self::Version | Self::Help(_) => &[],
+            Self::Check(_) | Self::Version | Self::Help(_) => &[],
         }
     }
 }
@@ -222,6 +223,12 @@ impl LoadArgs {
                 self.prefill_m
             );
         }
+        if self.max_seq_explicit && self.max_seq <= 0 {
+            bail!("--max-model-len must be >= 1, got {}", self.max_seq);
+        }
+        if self.device_id < 0 {
+            bail!("--device-id must be >= 0, got {}", self.device_id);
+        }
         if self.model.is_none() && self.backend != "mock" {
             bail!("missing <MODEL> (a local Checkpoint directory; see `erallm <COMMAND> --help`)");
         }
@@ -345,7 +352,6 @@ pub struct CheckCmd {
     pub model: Option<String>,
     pub offline: bool,
     pub json: bool,
-    pub deprecations: Vec<&'static str>,
 }
 
 impl CheckCmd {
@@ -673,7 +679,6 @@ fn parse_check(args: &[String]) -> Result<Command> {
     let mut model: Option<String> = None;
     let mut offline = false;
     let mut json = false;
-    let deprecations = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -720,6 +725,5 @@ fn parse_check(args: &[String]) -> Result<Command> {
         model,
         offline,
         json,
-        deprecations,
     }))
 }

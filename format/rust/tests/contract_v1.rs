@@ -753,3 +753,26 @@ fn open_checkpoint_rejects_symlinked_manifest() {
         .to_string();
     assert!(msg.contains("regular file"), "{msg}");
 }
+
+#[test]
+fn open_checkpoint_rejects_inner_and_trailing_curdir_segments() {
+    let td = TestDir::new("curdir_segments");
+    write_full_moe_checkpoint(td.path());
+    let sub = td.path().join("sub");
+    fs::create_dir_all(&sub).expect("create sub");
+    fs::copy(td.path().join("shard_00001.bin"), sub.join("shard.bin")).expect("copy shard");
+    let orig = fs::read_to_string(td.path().join("manifest.json")).expect("read manifest");
+
+    for bad in ["sub/./shard.bin", "shard_00001.bin/.", "./shard_00001.bin"] {
+        let mutated = orig.replacen(
+            "\"shard\": \"shard_00001.bin\"",
+            &format!("\"shard\": \"{bad}\""),
+            1,
+        );
+        fs::write(td.path().join("manifest.json"), &mutated).expect("write manifest");
+        let msg = open_checkpoint(td.path())
+            .expect_err(&format!("expected curdir rejection for `{bad}`"))
+            .to_string();
+        assert!(msg.contains("safe relative filename"), "{bad}: {msg}");
+    }
+}

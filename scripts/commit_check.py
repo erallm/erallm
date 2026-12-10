@@ -84,7 +84,7 @@ _RFC1918_RE = re.compile(
     + r")(?!(?:\.[0-9]|[0-9]))",
     re.ASCII,
 )
-PRIVACY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+STRUCTURAL_PRIVACY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("host-user-path", re.compile(r"/" + r"Users/[A-Za-z0-9._-]+/")),
     ("host-home-path", re.compile(r"/" + r"home/[A-Za-z0-9._-]+/")),
     ("host-mnt-path", re.compile(r"/" + r"mnt/[A-Za-z0-9._-]+/")),
@@ -92,28 +92,31 @@ PRIVACY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("t3-scratch", re.compile(r"\.t" + r"3/")),
     ("lan-host", re.compile(r"\b[a-z0-9-]+\.la" + r"n\b")),
     ("rfc1918-ip", _RFC1918_RE),
-    (
-        "internal-codename",
-        re.compile(
-            r"(?<![A-Za-z0-9])(?:"
-            + r"Q3"
-            + r"8_[A-Za-z0-9_]+"
-            + r"|wa"
-            + r"ve[0-9]+"
-            + r"|st"
-            + r"age-b"
-            + r"|v2_"
-            + r"high|v2_"
-            + r"compact"
-            + r"|Ti"
-            + r"er [AB]"
-            + r"|ev"
-            + r"orun|ev"
-            + r"ostack"
-            + r")(?![A-Za-z0-9])",
-            re.IGNORECASE,
-        ),
-    ),
+)
+PUBLIC_CODENAME_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    + r"Q3"
+    + r"8_[A-Za-z0-9_]+"
+    + r"|wa"
+    + r"ve[0-9]+"
+    + r"|st"
+    + r"age-b"
+    + r"|v2_"
+    + r"high|v2_"
+    + r"compact"
+    + r"|Ti"
+    + r"er [AB]"
+    + r"|ev"
+    + r"orun|ev"
+    + r"ostack|sp"
+    + r"ec1|q"
+    + r"4c"
+    + r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+PRIVACY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    *STRUCTURAL_PRIVACY_PATTERNS,
+    ("internal-codename", PUBLIC_CODENAME_RE),
     (
         "personal-email",
         re.compile(

@@ -46,7 +46,6 @@ fi
 
 mkdir -p "${OUT_DIR}/obj"
 
-COMMON_INC="-I${SCRIPT_DIR}/include -I${SCRIPT_DIR}/src"
 NVCC_FLAGS=(
     -ccbin "${CUDAHOSTCXX}"
     -arch="${CUDA_ARCH}"
@@ -57,7 +56,8 @@ NVCC_FLAGS=(
     -Xptxas="-v,-warn-spills"
     -DERALLM_HAS_CUDA=1
     -DERALLM_GDN_CHUNK_WY_MMA_ENABLED="${ERALLM_GDN_CHUNK_WY_MMA_ENABLED}"
-    ${COMMON_INC}
+    "-I${SCRIPT_DIR}/include"
+    "-I${SCRIPT_DIR}/src"
 )
 
 UNITS=(

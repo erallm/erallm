@@ -120,7 +120,6 @@ fn check_self_test_and_mock_run_execute_0gpu() {
         model: None,
         offline: false,
         json: false,
-        deprecations: Vec::new(),
     })
     .expect("0-gpu self check");
 

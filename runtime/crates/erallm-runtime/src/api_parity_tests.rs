@@ -512,3 +512,99 @@ fn driver_strict_logit_mask_fails_closed_on_empty_logits_and_premature_eof() {
         .expect_err("empty backend batch before strict mask completes must fail closed");
     assert!(eof_err.to_string().contains("complete state"));
 }
+
+struct BlockTokenMask(usize);
+
+impl LogitMask for BlockTokenMask {
+    fn mask_logits(&mut self, logits: &mut [f32]) {
+        if self.0 < logits.len() {
+            logits[self.0] = f32::NEG_INFINITY;
+        }
+    }
+
+    fn accept_token(&mut self, _token_id: u32) {}
+}
+
+#[test]
+fn logprobs_computed_post_mask_and_pre_top_k_min_p_filters() {
+    let logits = vec![2.0f32, 1.0, 0.5, 0.0];
+    let expected_unmasked = compute_token_logprob(&logits, 0, 4).unwrap();
+
+    // 1. Both top_k=1 and min_p=0.9 filter out tokens 1..3 before sampling, but logprobs must
+    // still reflect the full unmasked distribution (not logprob=0.0 or truncated top_logprobs).
+    for (top_k, min_p) in [(1usize, 0.0f32), (0usize, 0.9f32)] {
+        let mock = MockStepDevice::new("m-lp", tiny_cfg(4), vec![], vec![])
+            .with_scripted_logits(vec![logits.clone()]);
+        let drv = GenerationDriver::new(Box::new(mock));
+        let mut events = Vec::new();
+        drv.generate_stream(
+            &GenerateRequest::new(
+                vec![0],
+                SamplingParams {
+                    temperature: 1.0,
+                    top_p: 1.0,
+                    top_k,
+                    min_p,
+                    rng_seed: 42,
+                    max_tokens: 1,
+                    logprobs: true,
+                    top_logprobs: 4,
+                    ..Default::default()
+                },
+            ),
+            &mut |ev| {
+                events.push(ev);
+                true
+            },
+        )
+        .unwrap();
+        let lp = events[0].logprob.as_ref().expect("logprob emitted");
+        assert_eq!(lp.token_id, 0);
+        assert!(
+            (lp.logprob - expected_unmasked.logprob).abs() < 1e-6,
+            "top_k={top_k} min_p={min_p}: got {} expected {}",
+            lp.logprob,
+            expected_unmasked.logprob
+        );
+        assert_eq!(lp.top_logprobs, expected_unmasked.top_logprobs);
+    }
+
+    // 2. With a LogitMask blocking token 1 AND top_k=1, logprobs must stay post-mask (excluding
+    // token 1) while remaining pre-filter (keeping tokens 0, 2, 3 in normalization and top_logprobs).
+    let mut masked_logits = logits.clone();
+    masked_logits[1] = f32::NEG_INFINITY;
+    let expected_masked = compute_token_logprob(&masked_logits, 0, 4).unwrap();
+
+    let mock_m = MockStepDevice::new("m-lp-mask", tiny_cfg(4), vec![], vec![])
+        .with_scripted_logits(vec![logits]);
+    let drv_m = GenerationDriver::new(Box::new(mock_m));
+    let mut masked_events = Vec::new();
+    drv_m
+        .generate_stream(
+            &GenerateRequest::new(
+                vec![0],
+                SamplingParams {
+                    temperature: 1.0,
+                    top_p: 1.0,
+                    top_k: 1,
+                    rng_seed: 7,
+                    max_tokens: 1,
+                    logprobs: true,
+                    top_logprobs: 4,
+                    ..Default::default()
+                },
+            )
+            .with_logit_mask(Box::new(BlockTokenMask(1))),
+            &mut |ev| {
+                masked_events.push(ev);
+                true
+            },
+        )
+        .unwrap();
+    let lp_m = masked_events[0].logprob.as_ref().expect("logprob emitted");
+    assert_eq!(lp_m.token_id, 0);
+    assert!((lp_m.logprob - expected_masked.logprob).abs() < 1e-6);
+    assert_eq!(lp_m.top_logprobs.len(), 3);
+    assert!(lp_m.top_logprobs.iter().all(|&(id, _)| id != 1));
+    assert_eq!(lp_m.top_logprobs, expected_masked.top_logprobs);
+}

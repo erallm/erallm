@@ -584,6 +584,96 @@ mod tests {
         );
         assert!(open_dir(&mismatch).is_err());
 
+        // 7. Duplicate tensor key across shards must fail closed instead of silently overwriting.
+        let dup_dir = dir.join("dup_shards");
+        std::fs::create_dir_all(&dup_dir).unwrap();
+        write_test_safetensors(
+            &dup_dir.join("a.safetensors"),
+            &[("w", "BF16", &[2], &[0u8; 4])],
+        );
+        write_test_safetensors(
+            &dup_dir.join("b.safetensors"),
+            &[("w", "BF16", &[2], &[1u8; 4])],
+        );
+        let dup_err = open_dir(&dup_dir).expect_err("duplicate tensor across shards must fail");
+        assert!(
+            dup_err.to_string().contains("duplicate tensor"),
+            "{dup_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn q4ples1_open_lazy_validates_mapped_length_and_embed_checks_affine_dtypes() {
+        let dir = test_scratch_dir("assets_ple_embed_checks");
+
+        // 1. Q4Ples1Table::open_lazy validates header bounds against the single mapped buffer.
+        let head_dim = 128usize;
+        let code_bytes = 32usize;
+        let total_rows = 4usize;
+        let codes_off = Q4Ples1Header::codes_base_offset(head_dim);
+        let hdr = Q4Ples1Header {
+            path: dir.join("ple_trunc.bin"),
+            version: Q4PLES1_VERSION,
+            num_heads: 16,
+            head_dim,
+            window_l: Q4PLES1_WINDOW_L,
+            code_bits: code_bytes * 8,
+            code_bytes,
+            scale_bits: 8,
+            flags: Q4PLES1_FLAG_MEAN_FP8 | Q4PLES1_FLAG_VALIN_UNIT_NORM | Q4PLES1_FLAG_UNIFORM_F,
+            total_rows,
+            codes_offset: codes_off,
+            scales_offset: codes_off + total_rows * code_bytes,
+            trellis_digest: TRELLIS_W15_DIGEST_U32,
+            weight_scale: 1.0,
+            meta_crc32: 0,
+            head_mult_mask: [TRELLIS_W15[0]; 16],
+            head_mean_fp8: vec![0u8; 16 * head_dim],
+            head_mean_scale: [0.05; 16],
+            head_scale_lo_step: [(-3.0, 0.02); 16],
+        };
+        let blob = hdr
+            .serialize_split_planes(&vec![0u8; total_rows * code_bytes], &vec![0u8; total_rows])
+            .unwrap();
+        std::fs::write(&hdr.path, &blob[..blob.len() - 1]).unwrap();
+        // SAFETY: test-owned scratch file stays unmodified while mapped.
+        let trunc_err = unsafe { Q4Ples1Table::open_lazy(&hdr.path) }
+            .expect_err("truncated Q4PLES1 table must fail on open_lazy");
+        assert!(
+            trunc_err.to_string().contains("exceeds file length"),
+            "{trunc_err}"
+        );
+
+        // 2. EmbedHostTable::from_store enforces U32 weight + BF16 scales/biases dtypes.
+        let w_bytes = vec![0u8; 2 * 4 * 4]; // [2, 4] U32/F32 = 32 bytes (4-bit gs=32 => d=32, ng=1)
+        let sb_bytes = vec![0u8; 2 * 2]; // [2, 1] BF16/F16 = 4 bytes
+        for (tag, w_dt, s_dt, b_dt, expect_ok) in [
+            ("valid", "U32", "BF16", "BF16", true),
+            ("bad_w", "F32", "BF16", "BF16", false),
+            ("bad_s", "U32", "F16", "BF16", false),
+            ("bad_b", "U32", "BF16", "F16", false),
+        ] {
+            let sub = dir.join(tag);
+            std::fs::create_dir_all(&sub).unwrap();
+            write_test_safetensors(
+                &sub.join("embed.safetensors"),
+                &[
+                    ("emb.weight", w_dt, &[2, 4], &w_bytes),
+                    ("emb.scales", s_dt, &[2, 1], &sb_bytes),
+                    ("emb.biases", b_dt, &[2, 1], &sb_bytes),
+                ],
+            );
+            let store = open_dir(&sub).unwrap();
+            let res = EmbedHostTable::from_store(&store, "emb", Some(32));
+            assert_eq!(
+                res.is_ok(),
+                expect_ok,
+                "case {tag} ({w_dt}/{s_dt}/{b_dt}): {res:?}"
+            );
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -102,9 +102,11 @@ impl<'a> Loader<'a> {
             nr
         };
         let (qo, qd) = a.alloc(np * nc * n * 4);
-        let qd =
-            unsafe { std::slice::from_raw_parts_mut(qd.as_mut_ptr() as *mut u32, np * nc * n) };
+        let qd_ptr = qd.as_mut_ptr();
+        let qd_len = qd.len();
         let (so, sd) = a.alloc(ng * n * dsz);
+        // SAFETY: `qo` and `so` are disjoint 256B-aligned regions within `Arena`'s buffer.
+        let qd = unsafe { std::slice::from_raw_parts_mut(qd_ptr, qd_len) };
         let mut r0 = 0;
         for (p, (ps, _)) in parts.iter().zip(&infos) {
             let nr = ps[2];
@@ -112,10 +114,10 @@ impl<'a> Loader<'a> {
                 self.read(&format!("{p}.{pn}")),
                 self.read(&format!("{p}.{dn}")),
             );
-            let q: &[u32] =
-                unsafe { std::slice::from_raw_parts(q.as_ptr() as *const u32, q.len() / 4) };
             for bc in 0..np * nc {
-                qd[bc * n + r0..bc * n + r0 + nr].copy_from_slice(&q[bc * nr..(bc + 1) * nr]);
+                let dst0 = (bc * n + r0) * 4;
+                let src0 = bc * nr * 4;
+                qd[dst0..dst0 + nr * 4].copy_from_slice(&q[src0..src0 + nr * 4]);
             }
             for g in 0..ng {
                 sd[(g * n + r0) * dsz..(g * n + r0 + nr) * dsz]
@@ -124,7 +126,7 @@ impl<'a> Loader<'a> {
             r0 += nr;
         }
         for bc in 0..np * nc {
-            qd[bc * n + r0..(bc + 1) * n].fill(0);
+            qd[(bc * n + r0) * 4..(bc + 1) * n * 4].fill(0);
         }
         for g in 0..ng {
             sd[(g * n + r0) * dsz..(g + 1) * n * dsz].fill(0);

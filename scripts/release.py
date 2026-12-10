@@ -29,14 +29,6 @@ from commit_check import ALLOWED_SCOPES, BOT_AUTHORS, scan_privacy
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 BUMP_LEVELS = ("none", "patch", "minor")
 CATEGORIES = ("added", "changed", "fixed", "deprecated", "removed", "security")
-CATEGORY_TITLES = {
-    "added": "Added",
-    "changed": "Changed",
-    "fixed": "Fixed",
-    "deprecated": "Deprecated",
-    "removed": "Removed",
-    "security": "Security",
-}
 
 INTERNAL_CRATES = (
     "erallm-format",
@@ -147,9 +139,7 @@ def _parse_frontmatter_lines(lines: list[str], rel: str) -> dict[str, object]:
     return meta
 
 
-def parse_changeset(path: Path, root: Path) -> Changeset:
-    rel = str(path.relative_to(root))
-    text = path.read_text(encoding="utf-8")
+def parse_changeset_text(text: str, rel: str, path: Path) -> Changeset:
     lines = text.splitlines()
     if len(lines) < 3 or lines[0].strip() != "---":
         raise ValueError(f"{rel}: missing YAML frontmatter (`---`)")
@@ -194,6 +184,10 @@ def parse_changeset(path: Path, root: Path) -> Changeset:
         scopes=scopes,
         summary=body,
     )
+
+
+def parse_changeset(path: Path, root: Path) -> Changeset:
+    return parse_changeset_text(path.read_text(encoding="utf-8"), str(path.relative_to(root)), path)
 
 
 def load_changesets(root: Path) -> tuple[list[Changeset], list[str]]:
@@ -259,9 +253,16 @@ def check_repo(root: Path, *, expect_tag: str | None = None) -> tuple[SemVer | N
             if expected_pin not in deps:
                 errors.append(f"{rel}: dependencies must include `{expected_pin}`")
         if rel == "python/erallm/pyproject.toml":
-            quant_pin = f"erallm-quant>={ws_ver},<{ws_ver.upper_compat_bound()}"
+            upper = ws_ver.upper_compat_bound()
+            quant_pin = f"erallm-quant>={ws_ver},<{upper}"
             if quant_pin not in pp.get("project", {}).get("dependencies", []):
                 errors.append(f"{rel}: dependencies must include `{quant_pin}`")
+            opt_deps = pp.get("project", {}).get("optional-dependencies", {})
+            for extra, pkg in (("torch", "erallm-quant[torch]"), ("eval", "erallm-eval")):
+                pin = f"{pkg}>={ws_ver},<{upper}"
+                extra_list = opt_deps.get(extra, []) if isinstance(opt_deps, dict) else []
+                if pin not in extra_list:
+                    errors.append(f"{rel}: optional-dependencies.{extra} must include `{pin}`")
 
     for init_rel in INIT_VERSION_FILES:
         init_path = root / init_rel
@@ -347,7 +348,7 @@ def update_manifests(root: Path, new_ver: SemVer, release_date: str) -> None:
         )
     cargo_path.write_text(cargo_txt, encoding="utf-8")
 
-    # 2. All 4 pyproject.toml files
+    # 2. All 5 pyproject.toml files
     for rel in PYPROJECT_FILES:
         pp_path = root / rel
         txt = pp_path.read_text(encoding="utf-8")
@@ -417,7 +418,7 @@ def render_changelog_section(
     blocks: list[str] = [f"## [{new_ver}] - {release_date}"]
     for cat in CATEGORIES:
         if grouped[cat]:
-            blocks.append(f"\n### {CATEGORY_TITLES[cat]}\n" + "\n".join(grouped[cat]))
+            blocks.append(f"\n### {cat.title()}\n" + "\n".join(grouped[cat]))
     extra = existing_unreleased.strip()
     if extra:
         blocks.append("\n" + extra)
@@ -499,24 +500,18 @@ def _changed_files_from_git(
     root: Path, base: str, head: str, *, diff_filter: str = ""
 ) -> list[str]:
     extra = [f"--diff-filter={diff_filter}"] if diff_filter else []
-    for sep in (f"{base}...{head}",):
+    last_err = ""
+    for diff_args in ([f"{base}...{head}"], [base, head]):
         proc = subprocess.run(
-            ["git", "-C", str(root), "diff", "--name-only", *extra, sep],
+            ["git", "-C", str(root), "diff", "--name-only", *extra, *diff_args],
             capture_output=True,
             text=True,
             check=False,
         )
         if proc.returncode == 0:
             return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-    proc = subprocess.run(
-        ["git", "-C", str(root), "diff", "--name-only", *extra, base, head],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"git diff failed: {proc.stderr.strip()}")
-    return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        last_err = proc.stderr.strip()
+    raise RuntimeError(f"git diff failed: {last_err}")
 
 
 def is_code_trigger_path(rel: str) -> bool:
@@ -558,8 +553,15 @@ def cmd_check_pr(args: argparse.Namespace) -> int:
         return 1
     for rel in cs_hits:
         p = root / rel
+        if not SLUG_RE.match(p.stem):
+            print(f"  FAIL: {rel}: filename must be lowercase kebab-case", file=sys.stderr)
+            return 1
         if p.is_file():
-            parse_changeset(p, root)
+            try:
+                parse_changeset(p, root)
+            except ValueError as exc:
+                print(f"  FAIL: {exc}", file=sys.stderr)
+                return 1
     print(
         f"[changeset-pr] ok: found {len(cs_hits)} valid changeset(s) for {len(code_hits)} code file(s)"
     )
@@ -577,15 +579,19 @@ def cmd_new(args: argparse.Namespace) -> int:
     if out.exists() and not args.force:
         print(f"ERROR: {out} already exists (pass --force to overwrite)", file=sys.stderr)
         return 1
-    out.parent.mkdir(parents=True, exist_ok=True)
     scopes_line = f"scopes: [{', '.join(args.scope)}]\n" if args.scope else ""
     breaking_line = "breaking: true\n" if args.breaking else ""
     content = (
         f"---\nbump: {args.bump}\ncategory: {args.category}\n"
         f"{scopes_line}{breaking_line}---\n\n{args.summary.strip()}\n"
     )
+    try:
+        parse_changeset_text(content, str(out.relative_to(root)), out)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(content, encoding="utf-8")
-    parse_changeset(out, root)
     print(f"[release-new] created {out.relative_to(root)}")
     return 0
 
@@ -643,103 +649,79 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
 def cmd_self_test(_: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        (root / "format/python").mkdir(parents=True)
-        (root / "quant").mkdir(parents=True)
-        (root / "eval").mkdir(parents=True)
-        (root / "python/erallm/src/erallm").mkdir(parents=True)
         (root / ".changesets").mkdir(parents=True)
-
-        deps_block = "\n".join(
-            f'{c} = {{ version = "0.1.0", path = "x" }}' for c in INTERNAL_CRATES
-        )
-        (root / "Cargo.toml").write_text(
-            f'[workspace.package]\nversion = "0.1.0"\n\n[workspace.dependencies]\n{deps_block}\n',
-            encoding="utf-8",
-        )
-        (root / "pyproject.toml").write_text(
-            '[project]\nname = "w"\nversion = "0.1.0"\n', encoding="utf-8"
-        )
-        (root / "format/python/pyproject.toml").write_text(
-            '[project]\nname = "erallm-format"\nversion = "0.1.0"\n', encoding="utf-8"
-        )
-        for rel, pkg in (
-            ("quant/pyproject.toml", "erallm-quant"),
-            ("eval/pyproject.toml", "erallm-eval"),
-        ):
-            (root / rel).write_text(
-                f'[project]\nname = "{pkg}"\nversion = "0.1.0"\ndependencies = [\n    "erallm-format>=0.1.0,<0.2.0",\n]\n',
-                encoding="utf-8",
-            )
-        (root / "python/erallm/pyproject.toml").write_text(
+        deps = "\n".join(f'{c} = {{ version = "0.1.0", path = "x" }}' for c in INTERNAL_CRATES)
+        meta_orig = (
             '[project]\nname = "erallm"\nversion = "0.1.0"\ndependencies = [\n'
             '    "erallm-format>=0.1.0,<0.2.0",\n    "erallm-quant>=0.1.0,<0.2.0",\n]\n'
             '[project.optional-dependencies]\ntorch = [\n    "erallm-quant[torch]>=0.1.0,<0.2.0",\n]\n'
-            'eval = [\n    "erallm-eval>=0.1.0,<0.2.0",\n]\n',
-            encoding="utf-8",
+            'eval = [\n    "erallm-eval>=0.1.0,<0.2.0",\n]\n'
         )
-        for init_rel in INIT_VERSION_FILES:
-            p_init = root / init_rel
-            p_init.parent.mkdir(parents=True, exist_ok=True)
-            p_init.write_text('__version__ = "0.1.0"\n', encoding="utf-8")
-        (root / "CITATION.cff").write_text(
-            'cff-version: 1.2.0\nversion: "0.1.0"\ndate-released: "2026-12-09"\n', encoding="utf-8"
-        )
-        (root / "CHANGELOG.md").write_text(
-            "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-09\n\n### Added\n- Initial.\n",
-            encoding="utf-8",
-        )
+        seed_files = {
+            "Cargo.toml": f'[workspace.package]\nversion = "0.1.0"\n\n[workspace.dependencies]\n{deps}\n',
+            "pyproject.toml": '[project]\nname = "w"\nversion = "0.1.0"\n',
+            "format/python/pyproject.toml": '[project]\nname = "erallm-format"\nversion = "0.1.0"\n',
+            "quant/pyproject.toml": '[project]\nname = "erallm-quant"\nversion = "0.1.0"\ndependencies = [\n    "erallm-format>=0.1.0,<0.2.0",\n]\n',
+            "eval/pyproject.toml": '[project]\nname = "erallm-eval"\nversion = "0.1.0"\ndependencies = [\n    "erallm-format>=0.1.0,<0.2.0",\n]\n',
+            "python/erallm/pyproject.toml": meta_orig,
+            "CITATION.cff": 'cff-version: 1.2.0\nversion: "0.1.0"\ndate-released: "2026-12-09"\n',
+            "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-09\n\n### Added\n- Initial.\n",
+            **{init_rel: '__version__ = "0.1.0"\n' for init_rel in INIT_VERSION_FILES},
+        }
+        for rel, body in seed_files.items():
+            _write_text(root / rel, body)
 
         ver, errs = check_repo(root)
         assert ver == SemVer(0, 1, 0) and not errs, errs
 
+        meta_pp = root / "python/erallm/pyproject.toml"
+        for old, new in (
+            ("erallm-eval>=0.1.0,<0.2.0", "erallm-eval>=0.0.1,<0.1.0"),
+            ("erallm-quant[torch]>=0.1.0,<0.2.0", "erallm-quant[torch]>=0.0.1,<0.1.0"),
+        ):
+            meta_pp.write_text(meta_orig.replace(old, new), encoding="utf-8")
+            assert check_repo(root)[1], f"expected optional-dep drift failure for {old}"
+        meta_pp.write_text(meta_orig, encoding="utf-8")
+
         def _pr(files: list[str], labels: str = "") -> int:
-            return cmd_check_pr(
-                argparse.Namespace(
-                    repo=str(root),
-                    changed_files=files,
-                    base="",
-                    head="",
-                    labels=labels,
-                    author="alice",
-                )
+            ns = argparse.Namespace(
+                repo=str(root), changed_files=files, base="", head="", labels=labels, author="alice"
             )
+            return cmd_check_pr(ns)
+
+        def _new(slug: str, scope: str, summary: str) -> int:
+            argv = ["new", "--repo", str(root), "--bump", "patch", "--category", "fixed"]
+            return main([*argv, "--slug", slug, "--scope", scope, "--summary", summary])
 
         assert _pr(["website/pages/index.tsx"]) == 0
         assert _pr(["runtime/crates/erallm/src/main.rs"]) == 1
         assert _pr(["python/erallm/pyproject.toml"]) == 1
         assert _pr(["runtime/crates/erallm/src/main.rs"], "skip-changelog") == 0
+        assert _pr(["format/rust/src/lib.rs", ".changesets/BAD_SLUG.md"]) == 1
 
-        assert (
-            main(
-                [
-                    "new",
-                    "--repo",
-                    str(root),
-                    "--bump",
-                    "patch",
-                    "--category",
-                    "fixed",
-                    "--slug",
-                    "fix-header-check",
-                    "--scope",
-                    "format",
-                    "--summary",
-                    "Validate empty shard headers cleanly.",
-                ]
-            )
-            == 0
-        )
+        assert _new("bad-scope", "nonexistent", "Should fail before write.") == 1
+        assert not (root / ".changesets/bad-scope.md").exists()
+
+        bad_cs = root / ".changesets/broken-entry.md"
+        _write_text(bad_cs, "---\nbump: nope\ncategory: fixed\n---\n\nBad.\n")
+        assert _pr(["format/rust/src/lib.rs", ".changesets/broken-entry.md"]) == 1
+        bad_cs.unlink()
+
+        assert _new("fix-header-check", "format", "Validate empty shard headers cleanly.") == 0
         assert _pr(["format/rust/src/lib.rs", ".changesets/fix-header-check.md"]) == 0
         assert main(["prepare", "--repo", str(root), "--date", "2026-12-10", "--no-lock"]) == 0
         ver2, errs2 = check_repo(root, expect_tag="v0.1.1")
         assert ver2 == SemVer(0, 1, 1) and not errs2, errs2
         assert "## [0.1.1] - 2026-12-10" in (root / "CHANGELOG.md").read_text(encoding="utf-8")
-    print(
-        "[release-self-test] ok: lockstep check, PR path gate, and 0.1.0 -> 0.1.1 prepare verified"
-    )
+    print("[release-self-test] ok: lockstep, optional-deps, PR gate, and prepare verified")
     return 0
 
 

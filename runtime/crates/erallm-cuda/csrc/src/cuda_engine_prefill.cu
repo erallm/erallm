@@ -159,24 +159,6 @@ void ErallmCudaEngine::cublas_gemm_f16_tn(const uint16_t* A, const uint16_t* V_t
              "cublasGemmEx(f16_tn)");
 }
 
-void ErallmCudaEngine::cublas_bmm_f16_tn(const uint16_t* A, const uint16_t* V_tn, uint16_t* C,
-                                         uint32_t B, uint32_t M, uint32_t N, uint32_t K,
-                                         cudaStream_t stream) {
-  chk_cublas(cublasSetStream(cublas, stream), "cublasSetStream");
-  const float alpha = 1.0f;
-  const float beta = 0.0f;
-  const long long strideV = static_cast<long long>(N) * K;
-  const long long strideA = static_cast<long long>(M) * K;
-  const long long strideC = static_cast<long long>(M) * N;
-  chk_cublas(
-      cublasGemmStridedBatchedEx(cublas, CUBLAS_OP_T, CUBLAS_OP_N, static_cast<int>(N),
-                                 static_cast<int>(M), static_cast<int>(K), &alpha, V_tn, CUDA_R_16F,
-                                 static_cast<int>(K), strideV, A, CUDA_R_16F, static_cast<int>(K),
-                                 strideA, &beta, C, CUDA_R_16F, static_cast<int>(N), strideC,
-                                 static_cast<int>(B), CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
-      "cublasGemmStridedBatchedEx(f16_tn)");
-}
-
 void ErallmCudaEngine::stq_prefill_gemm(const float* x_f32, const StqMatrixGpu& smat, float* y_out,
                                         uint32_t T, cudaStream_t stream) {
   const uint32_t K = smat.K;

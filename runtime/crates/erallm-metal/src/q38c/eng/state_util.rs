@@ -456,8 +456,6 @@ pub fn rsh() -> usize {
     ne() + 2 * crate::model_cfg::global_cfg().sh_inter
 }
 
-#[allow(dead_code)]
-pub fn unused(_: &Packed, _: &QMat) {}
 /// the FRT3 expert kernels are compiled when a route-A overlay (Q38_DENSE3) is configured
 pub fn moe3_kernels() -> bool {
     std::env::var("Q38_DENSE3").is_ok() || crate::moe_frt::moe_mix().is_some()

@@ -44,14 +44,6 @@ TRELLIS_W15_DIGEST = CODEBOOK_DIGEST_PREFIX
 TRELLIS_W15_DIGEST_U32 = CODEBOOK_DIGEST_U32
 STQ_SUPPORTED_RATES: tuple[int, ...] = (32, 42, 48, 52, 56, 64, 72, 80, 96)
 NW_BY_K: dict[int, int] = dict(trellis.NW_BY_K)
-K_BY_NW: dict[int, int] = {v: k for k, v in NW_BY_K.items()}
-
-EXPERT_ARM_META: dict[str, dict[str, Any]] = {
-    "exp_4p00_mckp": {"units_per_layer": 3072, "avg_bpw": 4.00, "max_k": 6},
-    "exp_3p10_loost": {"units_per_layer": 2384, "avg_bpw": 3.1042, "max_k": 5},
-    "exp_3p00_mckp": {"units_per_layer": 2304, "avg_bpw": 3.00, "max_k": 5},
-    "exp_2p75_mckp": {"units_per_layer": 2112, "avg_bpw": 2.75, "max_k": 4},
-}
 
 PLE_ARM_META: dict[str, dict[str, Any]] = {
     "u_5p10_f5": {
@@ -90,7 +82,6 @@ PLE_ARM_META: dict[str, dict[str, Any]] = {
         "uniform_f": 2,
     },
 }
-PLE_CANON_TO_KEY: dict[str, str] = {v["canon"]: k for k, v in PLE_ARM_META.items()}
 
 
 # Exact 12 HF `1 + w` RMSNorm suffixes folded into `w_out = f32_to_bf16(w_hf + 1.0)`.
@@ -120,7 +111,6 @@ Q4PLES1_SHARED_META_BYTES = seq.PLE_SHARED_META_BYTES
 Q4PLES1_CODES_OFFSET = seq.PLE_CODES_BASE_OFFSET
 PLE_EXPECTED_VOCAB_SIZES: tuple[int, ...] = seq.PLE_HEAD_VOCAB_SIZES
 PLE_EXPECTED_OFFSETS: tuple[int, ...] = seq.PLE_HEAD_OFFSETS
-PLE_ACTIVE_ROWS = int(sum(PLE_EXPECTED_VOCAB_SIZES))  # 160,002,692
 
 QWEN4_PRETOKENIZE_REGEX = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}|"
@@ -207,29 +197,6 @@ def atomic_write_json(
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, p)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
-        raise
-
-
-def atomic_write_bytes(
-    path: str | Path,
-    data: bytes,
-    *,
-    allowed_write_roots: Iterable[str | Path] = (),
-    forbidden_roots: Iterable[str | Path] = (),
-) -> None:
-    p = _check_write_roots(Path(path), allowed_write_roots, forbidden_roots=forbidden_roots)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".part", dir=str(p.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, p)
