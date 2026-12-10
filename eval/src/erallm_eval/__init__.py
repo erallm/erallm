@@ -4,6 +4,6 @@ from __future__ import annotations
 
 from erallm_eval.protocol import Evidence, Protocol, Subject, paired_bootstrap_ratio
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = ["Evidence", "Protocol", "Subject", "paired_bootstrap_ratio"]

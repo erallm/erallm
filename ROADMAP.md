@@ -20,8 +20,8 @@ Measured today: one **Reference Model** (`Qwen/Qwen4-35B-A3B`), on a single NVID
 | `erallm-quant` and `erallm-eval` on Windows | Planned | Path handling, file locking and the CLI process seam on Windows. |
 | Vulkan or DirectML **Backend** on Windows | Exploring | A new **Backend** is one adapter crate behind the coarse backend seam ([ADR-0006](docs/adr/0006-coarse-backend-seam.md)). |
 | Linux arm64 with NVIDIA CUDA (Grace, DGX Spark, Jetson) | Exploring | GPU-free CI already verifies **Checkpoint** conformance on arm64 Linux; no CUDA device run on arm64 yet. |
-| Package releases: `erallm` on crates.io, `erallm-quant` and `erallm-eval` on PyPI | Done | Live at `v0.1.1` on crates.io and PyPI (OIDC + PEP 740 attestations; [ADR-0004](docs/adr/0004-single-brand-public-surface.md)). |
-| Prebuilt binaries on GitHub Releases and a Homebrew formula | In progress | GitHub Releases ships macOS arm64 Metal and Linux x86_64/arm64 `-nocuda` tarballs (`v0.1.1`); Homebrew formula exploring. |
+| Package releases: `erallm` on crates.io, `erallm-quant` and `erallm-eval` on PyPI | Done | Live at `v0.1.2` on crates.io and PyPI (OIDC + PEP 740 attestations; [ADR-0004](docs/adr/0004-single-brand-public-surface.md)). |
+| Prebuilt binaries on GitHub Releases and a Homebrew formula | In progress | GitHub Releases ships macOS arm64 Metal and Linux x86_64/arm64 `-nocuda` tarballs (`v0.1.2`); Homebrew formula exploring. |
 
 ## Runtime and serving
 
