@@ -18,6 +18,7 @@ VALID_CURV_TRANSFORMS: tuple[str, ...] = ("linear", "sqrt", "log1p")
 VALID_CROSS_LAYER_KINDS: tuple[str, ...] = ("qe02b_fisher",)
 
 # Exact Wave-1 / Wave-3 decoupled SwiGLU MCKP pair grids
+PAIRS_5P50: tuple[tuple[int, int], ...] = tuple((kg, kd) for kg in (5, 6) for kd in (5, 6))
 PAIRS_4P00: tuple[tuple[int, int], ...] = tuple((kg, kd) for kg in (3, 4, 5) for kd in (4, 5, 6))
 PAIRS_3P00: tuple[tuple[int, int], ...] = tuple((kg, kd) for kg in (2, 3, 4) for kd in (2, 3, 4, 5))
 PAIRS_2P75: tuple[tuple[int, int], ...] = tuple((kg, kd) for kg in (2, 3, 4) for kd in (2, 3, 4))
@@ -100,6 +101,8 @@ def pair_grid_def(
     name: str,
 ) -> tuple[tuple[tuple[int, int], ...], tuple[int, ...], tuple[int, ...]]:
     """Map canonical mechanism pair grid name -> (pairs, rates_gu, rates_dn)."""
+    if name == "grid_4pair_gu5to6_dn5to6":
+        return PAIRS_5P50, (5, 6), (5, 6)
     if name == "grid_9pair_gu3to5_dn4to6":
         return PAIRS_4P00, (3, 4, 5), (4, 5, 6)
     if name == "grid_5pair_gu4to5_dn4to6":

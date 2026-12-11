@@ -22,16 +22,21 @@ PROD_MAX_GROUPS = 8
 SITE_ENV = "ERALLM_QUANT_SITE"
 
 # Canonical mechanism-named decoupled SwiGLU MCKP pair grids
+GRID_4PAIR_GU5TO6_DN5TO6 = "grid_4pair_gu5to6_dn5to6"
 GRID_9PAIR_GU3TO5_DN4TO6 = "grid_9pair_gu3to5_dn4to6"
 GRID_5PAIR_GU4TO5_DN4TO6 = "grid_5pair_gu4to5_dn4to6"
 GRID_9PAIR_GU2TO4_DN2TO4 = "grid_9pair_gu2to4_dn2to4"
 GRID_17PAIR_GU2TO5_DN2TO6 = "grid_17pair_gu2to5_dn2to6"
 
 VALID_PAIR_GRIDS: tuple[str, ...] = (
+    GRID_4PAIR_GU5TO6_DN5TO6,
     GRID_9PAIR_GU3TO5_DN4TO6,
     GRID_5PAIR_GU4TO5_DN4TO6,
     GRID_9PAIR_GU2TO4_DN2TO4,
     GRID_17PAIR_GU2TO5_DN2TO6,
+)
+_PAIRS_GU5TO6_DN5TO6: tuple[tuple[int, int], ...] = tuple(
+    (kg, kd) for kg in (5, 6) for kd in (5, 6)
 )
 _PAIRS_GU3TO5_DN4TO6: tuple[tuple[int, int], ...] = tuple(
     (kg, kd) for kg in (3, 4, 5) for kd in (4, 5, 6)
@@ -50,6 +55,7 @@ _PAIRS_GU2TO4_DN2TO5: tuple[tuple[int, int], ...] = tuple(
     (kg, kd) for kg in (2, 3, 4) for kd in (2, 3, 4, 5)
 )
 PAIR_GRID_PAIRS: dict[str, tuple[tuple[int, int], ...]] = {
+    GRID_4PAIR_GU5TO6_DN5TO6: _PAIRS_GU5TO6_DN5TO6,
     GRID_9PAIR_GU3TO5_DN4TO6: _PAIRS_GU3TO5_DN4TO6,
     GRID_5PAIR_GU4TO5_DN4TO6: _PAIRS_GU4TO5_DN4TO6,
     GRID_9PAIR_GU2TO4_DN2TO4: _PAIRS_GU2TO4_DN2TO4,

@@ -11,6 +11,7 @@ import pytest
 
 from erallm_quant import cli_alloc, mckp
 from erallm_quant.config import (
+    GRID_4PAIR_GU5TO6_DN5TO6,
     GRID_5PAIR_GU4TO5_DN4TO6,
     GRID_9PAIR_GU2TO4_DN2TO4,
     GRID_9PAIR_GU3TO5_DN4TO6,
@@ -45,6 +46,7 @@ def _synth_costs_npz(
 
 def test_mechanism_pair_grids_and_name_invariance() -> None:
     expected = {
+        GRID_4PAIR_GU5TO6_DN5TO6: (4, (5, 6), (5, 6)),
         GRID_9PAIR_GU3TO5_DN4TO6: (9, (3, 4, 5), (4, 5, 6)),
         GRID_5PAIR_GU4TO5_DN4TO6: (5, (4, 5), (4, 5, 6)),
         GRID_9PAIR_GU2TO4_DN2TO4: (9, (2, 3, 4), (2, 3, 4)),
