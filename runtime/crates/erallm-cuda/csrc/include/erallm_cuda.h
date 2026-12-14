@@ -73,6 +73,10 @@ typedef struct ErallmCudaModelConfig {
   int32_t default_quant_bits;
   int32_t default_quant_group_size;
   uint64_t host_ram_ple_embed_bytes;
+  // 1 = the 12 plus-one RMSNorm families store zero-centred HF `w` (`norm_convention = "zero_centred"`): the loader
+  // uploads `1.0f + w` in FP32. 0 = folded `bf16(1 + w)` (default v1). `linear_attn.norm.weight` is never shifted.
+  int32_t norm_zero_centred;
+  int32_t reserved_cfg;  // must be 0
 } ErallmCudaModelConfig;
 
 typedef int32_t (*ErallmEmbedLookupBf16Fn)(void* ctx, const uint32_t* token_ids, size_t n,
@@ -112,7 +116,9 @@ typedef struct ErallmCudaMemStats {
   int32_t reserved;
 } ErallmCudaMemStats;
 
-ErallmCudaEngine* erallm_cuda_engine_create_v2(const ErallmCudaBundleView* view, char* err_buf,
+/* `_v3`: 248-byte ErallmCudaBundleView (144-byte config with `norm_zero_centred`). The `_v2` symbol (240-byte
+ * view) is intentionally not exported, so a stale caller fails to link instead of reading shifted pointers. */
+ErallmCudaEngine* erallm_cuda_engine_create_v3(const ErallmCudaBundleView* view, char* err_buf,
                                                size_t err_cap);
 
 void erallm_cuda_engine_destroy(ErallmCudaEngine* eng);

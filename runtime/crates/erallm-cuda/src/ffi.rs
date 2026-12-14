@@ -152,6 +152,11 @@ pub struct ErallmCudaModelConfig {
     pub default_quant_group_size: i32,
     /// Resident host RAM bytes occupied by Rust `EmbedHostTable` + `PleHostEngine`.
     pub host_ram_ple_embed_bytes: u64,
+    /// `1` when the plus-one RMSNorm weights are stored zero-centred (`norm_convention =
+    /// "zero_centred"`): the loader adds `1.0` in FP32. `0` = folded `bf16(1 + w)`.
+    pub norm_zero_centred: i32,
+    /// Reserved (must be 0).
+    pub reserved_cfg: i32,
 }
 
 /// Host callback: look up `n` token IDs into `[n, hidden_size]` BF16 (`0` = ok, non-zero = error).
@@ -171,7 +176,7 @@ pub type ErallmPleStepBatchBf16Fn = unsafe extern "C" fn(
     dst_bf16: *mut u16,
 ) -> i32;
 
-/// Complete zero-copy checkpoint bundle passed to `erallm_cuda_engine_create_v2`.
+/// Complete zero-copy checkpoint bundle passed to `erallm_cuda_engine_create_v3`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct ErallmCudaBundleView {
@@ -263,7 +268,7 @@ pub fn decode_c_err_buf(buf: &[c_char]) -> String {
 #[cfg(feature = "cuda")]
 #[allow(missing_docs)]
 extern "C" {
-    pub fn erallm_cuda_engine_create_v2(
+    pub fn erallm_cuda_engine_create_v3(
         view: *const ErallmCudaBundleView,
         err_buf: *mut c_char,
         err_cap: usize,

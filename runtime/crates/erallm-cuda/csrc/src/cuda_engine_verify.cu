@@ -161,24 +161,31 @@ bool ErallmCudaEngine::run_layer_verify_m(const LayerWeightsGpu& lw, uint32_t l_
   //    kernels with the M = 1 decode splits, so every row is bit-identical to serial decode.
   const vx::VxWs vw = vx_ws_view();
   if (lw.is_linear) {
-    trellis::BatchedDenseDesc b{};
-    b.n_projs = 2u;
-    b.blk_offsets[0] = 0u;
-    b.n_cols[0] = lw.gdn_in_proj_qkv.N;
-    b.blk_offsets[1] = lw.gdn_in_proj_qkv.N >> 7u;
-    b.trellis_p[0] = lw.gdn_in_proj_qkv.trellis_u32.ptr();
-    b.suh_p[0] = lw.gdn_in_proj_qkv.suh_f16.ptr();
-    b.svh_p[0] = lw.gdn_in_proj_qkv.svh_f16.ptr();
-    b.y_out_p[0] = sp.gdn_qkv_m.ptr();
-    b.n_cols[1] = lw.gdn_in_proj_z.N;
-    b.blk_offsets[2] = b.blk_offsets[1] + (lw.gdn_in_proj_z.N >> 7u);
-    b.trellis_p[1] = lw.gdn_in_proj_z.trellis_u32.ptr();
-    b.suh_p[1] = lw.gdn_in_proj_z.suh_f16.ptr();
-    b.svh_p[1] = lw.gdn_in_proj_z.svh_f16.ptr();
-    b.y_out_p[1] = sp.gdn_z_m.ptr();
-    chk_cuda(vx::launch_vx_batched_gemv(lw.gdn_in_proj_qkv.rate_n, sp.hc_xa_f32_m.ptr(), b, M, d,
-                                        sk_gdn_in, vw, stream),
-             "launch_vx_batched_gemv(gdn_in)");
+    if (!lw.gdn_in_proj_qkv.is_stq()) {  // Recipe B dense BF16: the M-row twin of the decode GEMV
+      dense_gemv_m(lw.gdn_in_proj_qkv, sp.hc_xa_f32_m.ptr(), d, sp.gdn_qkv_m.ptr(), gdn_conv_dim, M,
+                   stream);
+      dense_gemv_m(lw.gdn_in_proj_z, sp.hc_xa_f32_m.ptr(), d, sp.gdn_z_m.ptr(), gdn_val_dim, M,
+                   stream);
+    } else {
+      trellis::BatchedDenseDesc b{};
+      b.n_projs = 2u;
+      b.blk_offsets[0] = 0u;
+      b.n_cols[0] = lw.gdn_in_proj_qkv.N;
+      b.blk_offsets[1] = lw.gdn_in_proj_qkv.N >> 7u;
+      b.trellis_p[0] = lw.gdn_in_proj_qkv.trellis_u32.ptr();
+      b.suh_p[0] = lw.gdn_in_proj_qkv.suh_f16.ptr();
+      b.svh_p[0] = lw.gdn_in_proj_qkv.svh_f16.ptr();
+      b.y_out_p[0] = sp.gdn_qkv_m.ptr();
+      b.n_cols[1] = lw.gdn_in_proj_z.N;
+      b.blk_offsets[2] = b.blk_offsets[1] + (lw.gdn_in_proj_z.N >> 7u);
+      b.trellis_p[1] = lw.gdn_in_proj_z.trellis_u32.ptr();
+      b.suh_p[1] = lw.gdn_in_proj_z.suh_f16.ptr();
+      b.svh_p[1] = lw.gdn_in_proj_z.svh_f16.ptr();
+      b.y_out_p[1] = sp.gdn_z_m.ptr();
+      chk_cuda(vx::launch_vx_batched_gemv(lw.gdn_in_proj_qkv.rate_n, sp.hc_xa_f32_m.ptr(), b, M, d,
+                                          sk_gdn_in, vw, stream),
+               "launch_vx_batched_gemv(gdn_in)");
+    }
     W6M("gdn_in", stream);
 
     chk_cuda(q4spec::launch_gdn_dc_verify_all(
@@ -196,7 +203,17 @@ bool ErallmCudaEngine::run_layer_verify_m(const LayerWeightsGpu& lw, uint32_t l_
     W6M("gdn_core", stream);
 
     const auto& wo = lw.gdn_out_proj;
-    if (gdn_dv == 128u) {
+    if (!wo.is_stq()) {
+      if (gdn_dv ==
+          128u) {  // same gated-norm producer as decode's dense path (decode has no `out_in` here)
+        chk_cuda(q4pre::launch_rms_gated_sigmoid_2d(sp.gdn_y_raw_m.ptr(), sp.gdn_z_m.ptr(),
+                                                    lw.gdn_norm.ptr(), sp.gdn_out_in_m.ptr(), M,
+                                                    gdn_nv, gdn_dv, cfg.rms_norm_eps, stream),
+                 "launch_rms_gated_sigmoid_2d(gdn_out dense verify)");
+      }
+      dense_gemv_m(wo, sp.gdn_out_in_m.ptr(), gdn_val_dim, sp.branch_out_m.ptr(), d, M, stream);
+      W6M("gdn_out", stream);
+    } else if (gdn_dv == 128u) {
       chk_cuda(vx::launch_vx_gdn_out_fused(
                    wo.rate_n, sp.gdn_y_raw_m.ptr(), sp.gdn_z_m.ptr(), lw.gdn_norm.ptr(),
                    wo.trellis_u32.ptr(), wo.suh_f16.ptr(), wo.svh_f16.ptr(), sp.branch_out_m.ptr(),
@@ -216,7 +233,22 @@ bool ErallmCudaEngine::run_layer_verify_m(const LayerWeightsGpu& lw, uint32_t l_
     float* outs[4] = {sp.qsa_q_m.ptr(), sp.qsa_k_m.ptr(), sp.qsa_v_m.ptr(), sp.qsa_idx_m.ptr()};
     const bool same_rate = mats[0]->rate_n == mats[1]->rate_n &&
                            mats[0]->rate_n == mats[2]->rate_n && mats[0]->rate_n == mats[3]->rate_n;
-    if (!is_mtp || same_rate) {
+    const bool any_dense =
+        !mats[0]->is_stq() || !mats[1]->is_stq() || !mats[2]->is_stq() || !mats[3]->is_stq();
+    if (any_dense) {  // Recipe B dense BF16 (per matrix; an MTP head may mix STQ and non-STQ)
+      for (uint32_t i = 0u; i < 4u; ++i) {
+        if (!mats[i]->is_stq()) {
+          dense_gemv_m(*mats[i], sp.hc_xa_f32_m.ptr(), d, outs[i], mats[i]->N, M, stream);
+        } else {
+          chk_cuda(vx::launch_vx_dense_gemv(mats[i]->rate_n, sp.hc_xa_f32_m.ptr(),
+                                            mats[i]->trellis_u32.ptr(), mats[i]->suh_f16.ptr(),
+                                            mats[i]->svh_f16.ptr(), outs[i], M, d, mats[i]->N,
+                                            sk_qsa_in, vw, stream),
+                   "launch_vx_dense_gemv(qsa_in mixed)");
+        }
+      }
+      W6M("qsa_in", stream);
+    } else if (!is_mtp || same_rate) {
       // Main model: always the batched kernel, exactly like `run_layer_decode` (rate of q_proj).
       trellis::BatchedDenseDesc b{};
       b.n_projs = 4u;
@@ -316,10 +348,14 @@ bool ErallmCudaEngine::run_layer_verify_m(const LayerWeightsGpu& lw, uint32_t l_
     }
 
     const auto& wo = lw.qsa_o_proj;
-    chk_cuda(vx::launch_vx_dense_gemv(wo.rate_n, sp.qsa_o_flat_m.ptr(), wo.trellis_u32.ptr(),
-                                      wo.suh_f16.ptr(), wo.svh_f16.ptr(), sp.branch_out_m.ptr(), M,
-                                      qsa_nq * qsa_hd, d, sk_qsa_out, vw, stream),
-             "launch_vx_dense_gemv(qsa_o)");
+    if (!wo.is_stq()) {
+      dense_gemv_m(wo, sp.qsa_o_flat_m.ptr(), qsa_nq * qsa_hd, sp.branch_out_m.ptr(), d, M, stream);
+    } else {
+      chk_cuda(vx::launch_vx_dense_gemv(wo.rate_n, sp.qsa_o_flat_m.ptr(), wo.trellis_u32.ptr(),
+                                        wo.suh_f16.ptr(), wo.svh_f16.ptr(), sp.branch_out_m.ptr(),
+                                        M, qsa_nq * qsa_hd, d, sk_qsa_out, vw, stream),
+               "launch_vx_dense_gemv(qsa_o)");
+    }
     W6M("qsa_out", stream);
   }
 
@@ -346,13 +382,18 @@ bool ErallmCudaEngine::run_layer_verify_m(const LayerWeightsGpu& lw, uint32_t l_
                cfg.norm_topk_prob != 0, stream),
            "launch_router_gemv_topk_shared_m");
   W6M("router", stream);
-  chk_cuda(vx::launch_vx_moe(
-               sp.hc_xa_f32_m.ptr(), sp.topk_ids_m.ptr(), sp.topk_wts_m.ptr(), lw.gate_rates.ptr(),
-               lw.gate_trellis_p.ptr(), lw.gate_suh_p.ptr(), lw.gate_svh_p.ptr(), lw.up_rates.ptr(),
-               lw.up_trellis_p.ptr(), lw.up_suh_p.ptr(), lw.up_svh_p.ptr(), lw.down_rates.ptr(),
-               lw.down_trellis_p.ptr(), lw.down_suh_p.ptr(), lw.down_svh_p.ptr(), vx_moe_bufs(),
-               sp.moe_out_m.ptr(), M, d, moe_i, ne + 1u, topk_total, sk_gu, sk_dn, stream),
+  chk_cuda(vx::launch_vx_moe(sp.hc_xa_f32_m.ptr(), sp.topk_ids_m.ptr(), sp.topk_wts_m.ptr(),
+                             lw.gate_rates.ptr(), lw.gate_trellis_p.ptr(), lw.gate_suh_p.ptr(),
+                             lw.gate_svh_p.ptr(), lw.up_rates.ptr(), lw.up_trellis_p.ptr(),
+                             lw.up_suh_p.ptr(), lw.up_svh_p.ptr(), lw.down_rates.ptr(),
+                             lw.down_trellis_p.ptr(), lw.down_suh_p.ptr(), lw.down_svh_p.ptr(),
+                             vx_moe_bufs(), sp.moe_out_m.ptr(), M, d, moe_i, moe_kernel_experts(lw),
+                             topk_total, sk_gu, sk_dn, stream),
            "launch_vx_moe");
+  if (!lw.sh_gate.is_stq()) {
+    run_dense_shared_expert_m(lw, sp.hc_xa_f32_m.ptr(), sp.topk_wts_m.ptr(), sp.moe_out_m.ptr(), M,
+                              stream);
+  }
   W6M("moe", stream);
 
   // 6. Fused MLP HC4 Write + Next Layer's Attn (or Head) RMSNorm!
@@ -381,11 +422,15 @@ void ErallmCudaEngine::run_head_verify_m(uint32_t M, bool pre_normed, cudaStream
   run_hc_forward_verify_m(sp.h_m.ptr(), head.hc_norm.ptr(), head.hc_dn, head.hc_up, nullptr,
                           nullptr, sp.hc_xa_f32_m.ptr(), nullptr, M, pre_normed, stream);
   W6M("head_hc", stream);
-  chk_cuda(vx::launch_vx_dense_gemv(head.lm_head.rate_n, sp.hc_xa_f32_m.ptr(),
-                                    head.lm_head.trellis_u32.ptr(), head.lm_head.suh_f16.ptr(),
-                                    head.lm_head.svh_f16.ptr(), sp.logits_m.ptr(), M, d, vocab_size,
-                                    sk_lm, vx_ws_view(), stream),
-           "launch_vx_dense_gemv(lm_head)");
+  if (!head.lm_head.is_stq()) {  // Recipe B affine-8b/g64 lm_head
+    dense_gemv_m(head.lm_head, sp.hc_xa_f32_m.ptr(), d, sp.logits_m.ptr(), vocab_size, M, stream);
+  } else {
+    chk_cuda(vx::launch_vx_dense_gemv(head.lm_head.rate_n, sp.hc_xa_f32_m.ptr(),
+                                      head.lm_head.trellis_u32.ptr(), head.lm_head.suh_f16.ptr(),
+                                      head.lm_head.svh_f16.ptr(), sp.logits_m.ptr(), M, d,
+                                      vocab_size, sk_lm, vx_ws_view(), stream),
+             "launch_vx_dense_gemv(lm_head)");
+  }
   W6M("lm_head", stream);
   chk_cuda(q4spec::launch_argmax_prob_m(sp.logits_m.ptr(), sp.argmax_vals_m.ptr(),
                                         sp.argmax_idxs_m.ptr(), sp.argmax_lse_m.ptr(),

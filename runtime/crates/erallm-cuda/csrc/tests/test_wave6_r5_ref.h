@@ -3,7 +3,7 @@
 // caller-device restore separately (deleted + unlinked exactly once, the drain stops, create fails via `err_buf`
 // instead of adopting the device a teardown left behind); create drains the deferred queue only after its whole
 // 0-GPU bundle / env validation (0 device calls and an unchanged queue on a null bundle or an invalid env opt-in).
-// The create / destroy sequences below mirror `erallm_cuda_engine_create_v2` + `init_from_bundle` and
+// The create / destroy sequences below mirror `erallm_cuda_engine_create_v3` + `init_from_bundle` and
 // `erallm_cuda_engine_destroy`, using the real queue, `delete_on_device`, `drain_or_throw`, `ScopedDevice` and env
 // parsers; the linked build (`ERALLM_TEST_LINK_CABI`) additionally checks the real create's drain count. The create
 // mirror owns its engine through the real device-aware `w6teardown::UnwindDeleter` + `dispose_on_unwind` (R6).
@@ -216,7 +216,7 @@ inline void dispose5(Eng5* e) noexcept {
 }
 using Owner5 = std::unique_ptr<Eng5, w6teardown::UnwindDeleter<Eng5, &dispose5>>;
 
-// Mirrors `erallm_cuda_engine_create_v2` (null view rejected first, then the engine allocated under the
+// Mirrors `erallm_cuda_engine_create_v3` (null view rejected first, then the engine allocated under the
 // device-aware owner) + `init_from_bundle` (host-only preflight, then `drain_deferred_engines_for_create`, then the
 // first device selection, `init(engine)` uploads, checked caller-device restore, release to the caller).
 template <class Validate, class Init>
@@ -224,7 +224,7 @@ Eng5* create5_with(Queue5& q, const void* view, int dev, Validate&& validate, In
                    char* err, size_t cap) {
   err[0] = '\0';
   if (view == nullptr) {
-    w6guard::format_c_err(err, cap, "erallm_cuda_engine_create_v2: view is null");
+    w6guard::format_c_err(err, cap, "erallm_cuda_engine_create_v3: view is null");
     return nullptr;
   }
   owner_queue() = &q;
@@ -232,7 +232,7 @@ Eng5* create5_with(Queue5& q, const void* view, int dev, Validate&& validate, In
     w6guard::ScopedDevice<Dev5> scope;
     Owner5 eng(new Eng5(7, dev, false));
     validate();
-    w6teardown::drain_or_throw<Dev5>(q, teardown5, "erallm_cuda_engine_create_v2");
+    w6teardown::drain_or_throw<Dev5>(q, teardown5, "erallm_cuda_engine_create_v3");
     scope.enter(dev, "cudaSetDevice(engine_create)");
     eng->initialized = true;
     init(*eng);

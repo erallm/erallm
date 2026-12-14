@@ -404,13 +404,18 @@ void ErallmCudaEngine::run_mtp_draft_lm_head(const float* x_f32) {
         });
     return;
   }
-  // Draft head: always v1 numerics (MODE_OFF); `trellis_smallm_path` verified the v1 sm80 image at init.
-  erallm::chk_cuda(
-      trellis::launch_trellis_dense_smallm_v2(
-          erallm::smallm_ws_for(*this, trellis::smv2::MODE_OFF), head.lm_head.rate_n, x_f32,
-          head.lm_head.trellis_u32.ptr(), head.lm_head.suh_f16.ptr(), head.lm_head.svh_f16.ptr(),
-          sp.logits_m.ptr(), 1u, d, vocab_size, compute_stream),
-      "launch_trellis_dense_smallm(mtp_lm_head)");
+  if (!head.lm_head
+           .is_stq()) {  // Recipe B affine-8b/g64 lm_head: the decode GEMV (FRT1 is never built)
+    dense_gemv_m(head.lm_head, x_f32, d, sp.logits_m.ptr(), vocab_size, 1u, compute_stream);
+  } else {
+    // Draft head: always v1 numerics (MODE_OFF); `trellis_smallm_path` verified the v1 sm80 image at init.
+    erallm::chk_cuda(
+        trellis::launch_trellis_dense_smallm_v2(
+            erallm::smallm_ws_for(*this, trellis::smv2::MODE_OFF), head.lm_head.rate_n, x_f32,
+            head.lm_head.trellis_u32.ptr(), head.lm_head.suh_f16.ptr(), head.lm_head.svh_f16.ptr(),
+            sp.logits_m.ptr(), 1u, d, vocab_size, compute_stream),
+        "launch_trellis_dense_smallm(mtp_lm_head)");
+  }
   erallm::chk_cuda(q4spec::launch_argmax_prob_m(sp.logits_m.ptr(), sp.argmax_vals_m.ptr(),
                                                 sp.argmax_idxs_m.ptr(), sp.argmax_lse_m.ptr(),
                                                 sp.verify_toks_dev.ptr(), sp.verify_probs_dev.ptr(),

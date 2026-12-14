@@ -195,8 +195,8 @@ void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx) {
   const std::string P = w6pre::kMtpPrefix;
   if (sp.mtp_enabled && w6pre::mtp_head_present(idx)) {
     auto& mtp = sp.mtp;
-    mtp.pre_fc_norm_emb = upload_bf16_1d_as_f32(idx, P + "pre_fc_norm_embedding.weight", d);
-    mtp.pre_fc_norm_hid = upload_bf16_1d_as_f32(idx, P + "pre_fc_norm_hidden.weight", h_dim);
+    mtp.pre_fc_norm_emb = upload_norm_plus_one_f32(idx, P + "pre_fc_norm_embedding.weight", d);
+    mtp.pre_fc_norm_hid = upload_norm_plus_one_f32(idx, P + "pre_fc_norm_hidden.weight", h_dim);
     mtp.fc_emb = load_affine_hc(idx, P + "fc_embedding", d, d);
     mtp.fc_hid = load_affine_hc(idx, P + "fc_hidden", d, d);
     for (auto* pr : {&mtp.fc_emb, &mtp.fc_hid}) {  // FP32 copies for the prefill SGEMMs
@@ -208,7 +208,7 @@ void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx) {
                "launch_affine_dequant_f32(mtp fc)");
     }
     chk_cuda(cudaStreamSynchronize(compute_stream), "sync(mtp fc dequant)");
-    mtp.mx_norm = upload_bf16_1d_as_f32(idx, P + "hyper_connection_mixer.hc_norm.weight", h_dim);
+    mtp.mx_norm = upload_norm_plus_one_f32(idx, P + "hyper_connection_mixer.hc_norm.weight", h_dim);
     mtp.mx_dn =
         load_affine_hc(idx, P + "hyper_connection_mixer.input_mix_weight_down", hc_lr, h_dim);
     mtp.mx_up = load_affine_hc(idx, P + "hyper_connection_mixer.input_mix_weight_up", h_dim, hc_lr);
@@ -217,14 +217,14 @@ void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx) {
     auto& lw = mtp.layer;
     lw.is_linear = false;
     lw.has_ple = false;
-    lw.ha_norm = upload_bf16_1d_as_f32(idx, LP + "attn_hyper_connection.hc_norm.weight", h_dim);
+    lw.ha_norm = upload_norm_plus_one_f32(idx, LP + "attn_hyper_connection.hc_norm.weight", h_dim);
     lw.ha_dn =
         load_affine_hc(idx, LP + "attn_hyper_connection.input_mix_weight_down", hc_lr, h_dim);
     lw.ha_up = load_affine_hc(idx, LP + "attn_hyper_connection.input_mix_weight_up", h_dim, hc_lr);
     lw.ha_inj =
         upload_bf16_2d(idx, LP + "attn_hyper_connection.block_inject_weight.weight", hc, h_dim);
 
-    lw.hm_norm = upload_bf16_1d_as_f32(idx, LP + "mlp_hyper_connection.hc_norm.weight", h_dim);
+    lw.hm_norm = upload_norm_plus_one_f32(idx, LP + "mlp_hyper_connection.hc_norm.weight", h_dim);
     lw.hm_dn = load_affine_hc(idx, LP + "mlp_hyper_connection.input_mix_weight_down", hc_lr, h_dim);
     lw.hm_up = load_affine_hc(idx, LP + "mlp_hyper_connection.input_mix_weight_up", h_dim, hc_lr);
     lw.hm_inj =
@@ -244,10 +244,10 @@ void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx) {
     lw.qsa_o_proj = load_stq(idx, sa + "o_proj", qsa_nq * qsa_hd, d);
     lw.qsa_index_qk_proj =
         load_stq(idx, sa + "indexer.index_qk_proj", d, (idx_nh + idx_nkv) * idx_hd);
-    lw.qsa_q_norm = upload_bf16_1d_as_f32(idx, sa + "q_norm.weight", qsa_hd);
-    lw.qsa_k_norm = upload_bf16_1d_as_f32(idx, sa + "k_norm.weight", qsa_hd);
-    lw.qsa_idx_q_norm = upload_bf16_1d_as_f32(idx, sa + "indexer.q_layernorm.weight", idx_hd);
-    lw.qsa_idx_k_norm = upload_bf16_1d_as_f32(idx, sa + "indexer.k_layernorm.weight", idx_hd);
+    lw.qsa_q_norm = upload_norm_plus_one_f32(idx, sa + "q_norm.weight", qsa_hd);
+    lw.qsa_k_norm = upload_norm_plus_one_f32(idx, sa + "k_norm.weight", qsa_hd);
+    lw.qsa_idx_q_norm = upload_norm_plus_one_f32(idx, sa + "indexer.q_layernorm.weight", idx_hd);
+    lw.qsa_idx_k_norm = upload_norm_plus_one_f32(idx, sa + "indexer.k_layernorm.weight", idx_hd);
 
     lw.w_rtr = upload_bf16_2d(idx, LP + "mlp.gate.weight", ne, d);
     lw.w_sg = upload_bf16_2d(idx, LP + "mlp.shared_expert_gate.weight", 1u, d);
@@ -293,6 +293,9 @@ void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx) {
                                " vs " + std::to_string(ne) + ")");
     }
 
+    if (lw.sh_gate.is_stq() != lw.sh_up.is_stq() || lw.sh_gate.is_stq() != lw.sh_down.is_stq()) {
+      throw std::runtime_error("MTP mlp.shared_expert: gate/up/down mix STQ and non-STQ storage");
+    }
     auto append_shared = [&](const erallm::StqMatrixGpu& sm, std::vector<int32_t>& r,
                              std::vector<int64_t>& tp, std::vector<int64_t>& su,
                              std::vector<int64_t>& sv) {

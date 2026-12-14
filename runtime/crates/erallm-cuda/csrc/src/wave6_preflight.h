@@ -10,6 +10,7 @@
 
 // clang-format off
 #include "mtp_chain_plan.h"
+#include "ple_affine8_plan.h"
 #include "qsa_v2_kernels.cuh"
 #include "wave5_decode.cuh"
 #include "wave5_hc_prefill.cuh"
@@ -106,6 +107,58 @@ bool mtp_head_present(const Idx& idx) {
   return idx.has_prefix(kMtpPrefix);
 }
 
+// Storage codec of one linear, from the bundle keys alone (shared by the preflight and the loaders). Each site holds
+// EXACTLY ONE tensor family: STQ `{.trellis, .suh, .svh}`, affine `{.weight, .scales, .biases}` or raw BF16
+// `{.weight}` (Recipe B `CODEC_RAW`). Any STQ key claims the site for STQ, so an STQ key next to `.weight` /
+// `.scales` / `.biases` (a complete triple plus a raw weight, or an orphan `.suh` next to a raw weight) is a
+// conflict, never a silent pick. Otherwise `.scales` / `.biases` -> affine, a lone `.weight` -> raw. With no key the
+// STQ lookup runs, so the missing-tensor error names `{base}.trellis`; an incomplete family names its missing key.
+enum class LinearCodec { Stq, Affine, RawBf16 };
+template <class Idx>
+const char* first_key_with_suffix(const Idx& idx, const std::string& base,
+                                  std::initializer_list<const char*> suffixes) {
+  for (const char* s : suffixes) {
+    if (idx.has(base + s)) return s;
+  }
+  return nullptr;
+}
+[[noreturn]] inline void throw_family_conflict(const std::string& base, const char* a,
+                                               const char* b) {
+  throw std::runtime_error(base + ": conflicting tensor families ('" + base + a + "' and '" + base +
+                           b +
+                           "'); each linear must carry exactly one of STQ {.trellis, .suh, "
+                           ".svh}, affine {.weight, .scales, .biases} or raw BF16 {.weight}");
+}
+template <class Idx>
+LinearCodec dense_codec(const Idx& idx, const std::string& base) {
+  const char* stq = first_key_with_suffix(idx, base, {".trellis", ".suh", ".svh"});
+  const char* other = first_key_with_suffix(idx, base, {".weight", ".scales", ".biases"});
+  if (stq != nullptr) {
+    if (other != nullptr) throw_family_conflict(base, stq, other);
+    return LinearCodec::Stq;
+  }
+  if (idx.has(base + ".scales") || idx.has(base + ".biases")) return LinearCodec::Affine;
+  if (other != nullptr) return LinearCodec::RawBf16;
+  return LinearCodec::Stq;
+}
+// Affine-or-raw sites (HC mixers, GDN in_proj_a / b, PLE key / value, MTP fc): STQ is not a permitted family, so any
+// STQ key is rejected. Raw BF16 only for a lone `{base}.weight`; otherwise the affine lookup runs (and names the
+// first missing affine tensor).
+template <class Idx>
+bool affine_site_is_raw_bf16(const Idx& idx, const std::string& base) {
+  if (const char* stq = first_key_with_suffix(idx, base, {".trellis", ".suh", ".svh"})) {
+    throw std::runtime_error(base + ": STQ tensor '" + base + stq +
+                             "' is not permitted at an affine-or-raw BF16 site");
+  }
+  return idx.has(base + ".weight") && !idx.has(base + ".scales") && !idx.has(base + ".biases");
+}
+// The non-STQ `lm_head` / trunk affine layout the CUDA dense GEMV implements.
+inline bool dense_affine_supported(int32_t bits, int32_t group_size, uint32_t k_cols) {
+  return bits == 8 && group_size == 64 && k_cols > 0u && (k_cols % 64u) == 0u;
+}
+// Rate reported for a non-STQ dense linear (`StqMatrixGpu::rate_n`, FRT1 eligibility).
+constexpr int32_t kNonStqRate = 0;
+
 // One grouped-MoE expert count against the remaining capacity, checked BEFORE the caller adds it: `eg > ne - loaded`
 // throws `msg`, so `loaded <= ne` always holds and no sum of group counts can wrap `uint32_t` (e.g. 2^31 + 2^31 + ne).
 // Shared by the preflight and the trunk / MTP loaders.
@@ -176,24 +229,65 @@ class BundlePreflight {
   void conv1d(const std::string& k, uint32_t ch, uint32_t kl) {
     V::conv1d(idx_.get(k), k.c_str(), ch, kl);
   }
-  uint32_t affine(const std::string& base, uint32_t rows, uint32_t cols) {
+  uint32_t affine_packed(const std::string& base, uint32_t rows, uint32_t cols) {
     const auto q = idx_.quant_for(base);
     const auto& w = idx_.get(base + ".weight");
     const auto& s = idx_.get(base + ".scales");
     const auto& b = idx_.get(base + ".biases");
     return V::affine(w, s, b, q.bits, q.group_size, base.c_str(), rows, cols);
   }
-  // `load_affine_hc`: affine-8b/g64 with K % 64 == 0 stays packed (is_a8), anything else is dequantized to BF16.
+  // Affine-or-raw site (`load_affine_as_bf16`): a lone `{base}.weight` is a raw BF16 [rows, cols] matrix.
+  void affine(const std::string& base, uint32_t rows, uint32_t cols) {
+    if (affine_site_is_raw_bf16(idx_, base)) {
+      bf16_2d(base + ".weight", rows, cols);
+      return;
+    }
+    (void)affine_packed(base, rows, cols);
+  }
+  // `load_affine_hc`: affine-8b/g64 with K % 64 == 0 stays packed (is_a8); anything else (another affine rate or a
+  // raw BF16 `{base}.weight`) runs as BF16.
   bool affine_hc(const std::string& base, uint32_t rows, uint32_t cols) {
+    if (affine_site_is_raw_bf16(idx_, base)) {
+      bf16_2d(base + ".weight", rows, cols);
+      return false;
+    }
     const auto q = idx_.quant_for(base);
-    const uint32_t k_cols = affine(base, rows, cols);
+    const uint32_t k_cols = affine_packed(base, rows, cols);
     return q.bits == 8 && q.group_size == 64 && (k_cols % 64u) == 0u;
   }
+  // Dense `y[N] = W[N, K] x` (`load_stq`): STQ returns its rate; raw BF16 [N, K] and affine-8b/g64 return
+  // `kNonStqRate`, so a batched pair / quad mixing STQ and non-STQ fails the rate-match checks.
   int32_t stq(const std::string& base, uint32_t K, uint32_t N) {
+    switch (dense_codec(idx_, base)) {
+      case LinearCodec::RawBf16:
+        bf16_2d(base + ".weight", N, K);
+        return kNonStqRate;
+      case LinearCodec::Affine: {
+        const auto q = idx_.quant_for(base);
+        const uint32_t k_cols = affine_packed(base, N, K);
+        if (!dense_affine_supported(q.bits, q.group_size, k_cols)) {
+          throw std::runtime_error(
+              base + ": affine dense linear needs bits=8, group_size=64, K % 64 == 0 (got bits=" +
+              std::to_string(q.bits) + ", group_size=" + std::to_string(q.group_size) + ")");
+        }
+        return kNonStqRate;
+      }
+      case LinearCodec::Stq:
+        break;
+    }
     const auto& tr = idx_.get(base + ".trellis");
     const auto& su = idx_.get(base + ".suh");
     const auto& sv = idx_.get(base + ".svh");
     return V::stq(tr, su, sv, base.c_str(), K, N);
+  }
+  // Fixed BF16 2D matrix site (block_inject_weight, router gates): reject any non-raw companion tensors.
+  void bf16_2d_raw_only(const std::string& base, uint32_t rows, uint32_t cols) {
+    if (const char* extra =
+            first_key_with_suffix(idx_, base, {".trellis", ".suh", ".svh", ".scales", ".biases"})) {
+      throw std::runtime_error(base + ": non-raw tensor '" + base + extra +
+                               "' is not permitted at a fixed BF16 site");
+    }
+    bf16_2d(base + ".weight", rows, cols);
   }
   // attn / mlp hyper-connections of one layer; returns whether all four HC linears are affine-8b.
   bool hyper_connections(const std::string& lp) {
@@ -203,7 +297,7 @@ class BundlePreflight {
       bf16_1d(p + "hc_norm.weight", g_.h_dim);
       a8 = affine_hc(p + "input_mix_weight_down", g_.hc_lr, g_.h_dim) && a8;
       a8 = affine_hc(p + "input_mix_weight_up", g_.h_dim, g_.hc_lr) && a8;
-      bf16_2d(p + "block_inject_weight.weight", g_.hc, g_.h_dim);
+      bf16_2d_raw_only(p + "block_inject_weight", g_.hc, g_.h_dim);
     }
     return a8;
   }
@@ -212,7 +306,11 @@ class BundlePreflight {
     const char* part[3] = {".trellis", ".suh", ".svh"};
     const Tv* t[9] = {};
     for (int p = 0; p < 3; ++p) {
-      for (int q = 0; q < 3; ++q) t[p * 3 + q] = &idx_.get(sw + proj[p] + gs + part[q]);
+      const std::string base = sw + proj[p] + gs;
+      if (dense_codec(idx_, base) != LinearCodec::Stq) {
+        throw std::runtime_error(base + ": MoE expert group requires STQ storage only");
+      }
+      for (int q = 0; q < 3; ++q) t[p * 3 + q] = &idx_.get(base + part[q]);
     }
     return V::moe(*t[0], *t[1], *t[2], *t[3], *t[4], *t[5], *t[6], *t[7], *t[8], g_.d, g_.moe_i);
   }
@@ -231,16 +329,20 @@ class BundlePreflight {
     bf16_1d(sa + "indexer.q_layernorm.weight", g_.idx_hd);
     bf16_1d(sa + "indexer.k_layernorm.weight", g_.idx_hd);
   }
+  // gate / up / down share one storage family: all STQ (fused as MoE slot `ne`) or all non-STQ (separate path).
   void shared_expert(const std::string& lp) {
-    (void)stq(lp + "mlp.shared_expert.gate_proj", g_.d, g_.moe_i);
-    (void)stq(lp + "mlp.shared_expert.up_proj", g_.d, g_.moe_i);
-    (void)stq(lp + "mlp.shared_expert.down_proj", g_.moe_i, g_.d);
+    const int32_t rg = stq(lp + "mlp.shared_expert.gate_proj", g_.d, g_.moe_i);
+    const int32_t ru = stq(lp + "mlp.shared_expert.up_proj", g_.d, g_.moe_i);
+    const int32_t rd = stq(lp + "mlp.shared_expert.down_proj", g_.moe_i, g_.d);
+    if ((rg == kNonStqRate) != (ru == kNonStqRate) || (rg == kNonStqRate) != (rd == kNonStqRate)) {
+      throw std::runtime_error(lp + "mlp.shared_expert: gate/up/down mix STQ and non-STQ storage");
+    }
   }
   bool layer(uint32_t l, bool linear, bool ple) {
     const std::string lp = "language_model.model.layers." + std::to_string(l) + ".";
     const bool a8 = hyper_connections(lp);
-    bf16_2d(lp + "mlp.gate.weight", g_.ne, g_.d);
-    bf16_2d(lp + "mlp.shared_expert_gate.weight", 1u, g_.d);
+    bf16_2d_raw_only(lp + "mlp.gate", g_.ne, g_.d);
+    bf16_2d_raw_only(lp + "mlp.shared_expert_gate", 1u, g_.d);
     if (linear) {
       const std::string la = lp + "linear_attn.";
       const int32_t rq = stq(la + "in_proj_qkv", g_.d, g_.gdn_conv_dim);
@@ -249,8 +351,8 @@ class BundlePreflight {
                                  "linear_attn: batched in_proj_qkv/in_proj_z STQ rate mismatch");
       }
       (void)stq(la + "out_proj", g_.gdn_val_dim, g_.d);
-      (void)affine(la + "in_proj_a", g_.gdn_nv, g_.d);
-      (void)affine(la + "in_proj_b", g_.gdn_nv, g_.d);
+      affine(la + "in_proj_a", g_.gdn_nv, g_.d);
+      affine(la + "in_proj_b", g_.gdn_nv, g_.d);
       conv1d(la + "conv1d.weight", g_.gdn_conv_dim, g_.gdn_ck);
       bf16_1d(la + "A_log", g_.gdn_nv);
       bf16_1d(la + "dt_bias", g_.gdn_nv);
@@ -259,8 +361,15 @@ class BundlePreflight {
       self_attn(lp + "self_attn.", true);
     }
     if (ple) {
-      (void)affine(lp + "ple.key_proj", g_.h_dim, g_.ple_dim);
-      (void)affine(lp + "ple.value_proj", g_.d, g_.ple_dim);
+      // Both PLE projections run `launch_affine8_gemv_pair_m` with K = ple_dim (BF16 or affine-8 rows).
+      if (!ple_a8::gemv_k_ok(g_.ple_dim)) {
+        throw std::runtime_error(lp + "ple: ple_embed_dim " + std::to_string(g_.ple_dim) +
+                                 " must be a non-zero multiple of " +
+                                 std::to_string(ple_a8::kGemvKAlign) +
+                                 " (PLE projection GEMV row width)");
+      }
+      affine(lp + "ple.key_proj", g_.h_dim, g_.ple_dim);
+      affine(lp + "ple.value_proj", g_.d, g_.ple_dim);
       bf16_1d(lp + "ple.norm_key.weight", g_.h_dim);
       bf16_1d(lp + "ple.norm_query.weight", g_.h_dim);
       bf16_1d(lp + "ple.norm_conv.weight", g_.h_dim);
@@ -299,8 +408,8 @@ class BundlePreflight {
       throw std::runtime_error(
           "ERALLM_CUDA_WAVE5_HC_SPLITK=1 requires affine-8b/g64 MTP HC linears");
     self_attn(LP + "self_attn.", false);
-    bf16_2d(LP + "mlp.gate.weight", g_.ne, g_.d);
-    bf16_2d(LP + "mlp.shared_expert_gate.weight", 1u, g_.d);
+    bf16_2d_raw_only(LP + "mlp.gate", g_.ne, g_.d);
+    bf16_2d_raw_only(LP + "mlp.shared_expert_gate", 1u, g_.d);
     shared_expert(LP);
     const std::string sw = LP + "mlp.switch_mlp.";
     uint32_t loaded = 0u;

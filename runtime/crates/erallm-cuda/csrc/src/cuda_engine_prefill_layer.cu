@@ -109,7 +109,9 @@ void ErallmCudaEngine::run_prefill_gdn_attn(const LayerWeightsGpu& lw, uint32_t 
   // cuBLAS a / b GEMMs), overlaps the latency-bound recurrence and is joined before `gdn_norm`; `z_buf` lies outside
   // the aliased GDN slot and nothing on the main stream writes `xa_f` in between.
   stq_prefill_gemm(xa_f, lw.gdn_in_proj_qkv, mixed_qkv, T, compute_stream);
-  const bool z_on_side = prefill_side_ok(kernel_env.trellis_dense_fused_all_t, T);
+  // The dense (non-STQ) GEMM pair reuses one `dense_x_hilo` scratch: never on the side stream.
+  const bool z_on_side =
+      lw.gdn_in_proj_z.is_stq() && prefill_side_ok(kernel_env.trellis_dense_fused_all_t, T);
   if (!z_on_side) stq_prefill_gemm(xa_f, lw.gdn_in_proj_z, z_buf, T, compute_stream);
   W6M("gdn_in", compute_stream);
   cublas_linear_bf16(xa_bf, lw.gdn_in_proj_a.ptr(), a_bf, T, gdn_nv, d, compute_stream);
@@ -166,7 +168,7 @@ void ErallmCudaEngine::run_prefill_gdn_attn(const LayerWeightsGpu& lw, uint32_t 
   uint16_t* x_prep = arena_ptr<uint16_t>(ab, L.stq_x_prep_off);
   float* row_scales = arena_ptr<float>(ab, L.stq_row_scales_off);
   const erallm::StqMatrixGpu& wo = lw.gdn_out_proj;
-  if (T >= 2u &&
+  if (T >= 2u && wo.is_stq() &&
       pfuse::gdn_norm_prep_plan(yc_buf, z_buf, lw.gdn_norm.ptr(), wo.suh_f16.ptr(), x_prep,
                                 row_scales, T, gdn_nv, gdn_dv, wo.K) == pfuse::GnpVerdict::launch) {
     chk_cuda(pfuse::launch_gdn_norm_prep(yc_buf, z_buf, lw.gdn_norm.ptr(), wo.suh_f16.ptr(), x_prep,
@@ -282,7 +284,8 @@ bool ErallmCudaEngine::run_prefill_mlp(const LayerWeightsGpu& lw, uint32_t T, ui
              "launch_swiglu_bf16_round_f32");
     stq_prefill_gemm(smid, lw.sh_down, sd, T, s);
   };
-  const bool shared_on_side = prefill_side_ok(kernel_env.trellis_dense_fused_all_t, T);
+  const bool shared_on_side =
+      lw.sh_gate.is_stq() && prefill_side_ok(kernel_env.trellis_dense_fused_all_t, T);
   w6c::SideDrainGuard shared_drain{
       w6c::SideSync{&side}};  // drains `side.s` on any throw before the join
   if (shared_on_side) {

@@ -565,6 +565,8 @@ pub fn build_cuda_model_config(
         default_quant_bits: to_i32(dq.bits, "default_quant_bits")?,
         default_quant_group_size: to_i32(dq.group_size, "default_quant_group_size")?,
         host_ram_ple_embed_bytes,
+        norm_zero_centred: i32::from(bundle.norm_zero_centred()),
+        reserved_cfg: 0,
     })
 }
 

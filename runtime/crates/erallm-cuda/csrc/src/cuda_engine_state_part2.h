@@ -57,13 +57,24 @@ class PinnedBuf {
   size_t count_ = 0;
 };
 
+// Storage of one dense linear `y[N] = W[N, K] x[K]`. `Stq` (trellis-w15) is the v1 layout; Recipe B checkpoints
+// also carry raw BF16 trunk linears (`Bf16`, `{base}.weight` [N, K]) and an affine-8b/g64 `lm_head` (`Affine8`,
+// `{base}.{weight,scales,biases}`). Non-STQ matrices have `rate_n == 0` and empty trellis / suh / svh buffers.
+enum class DenseKind : uint8_t { Stq = 0, Bf16 = 1, Affine8 = 2 };
+
 struct StqMatrixGpu {
   uint32_t K = 0;
   uint32_t N = 0;
   int32_t rate_n = 0;
+  DenseKind kind = DenseKind::Stq;
   DeviceBuf<uint32_t> trellis_u32;
   DeviceBuf<uint16_t> suh_f16;
   DeviceBuf<uint16_t> svh_f16;
+  DeviceBuf<uint16_t> weight_bf16;  // `Bf16`: [N, K]
+  DeviceBuf<uint32_t> a8_u32;       // `Affine8`: [N, K / 4]
+  DeviceBuf<uint16_t> a8_scales;    // `Affine8`: [N, K / 64] BF16
+  DeviceBuf<uint16_t> a8_biases;    // `Affine8`: [N, K / 64] BF16
+  bool is_stq() const { return kind == DenseKind::Stq; }
 };
 
 struct HcLinearGpu {
@@ -309,6 +320,14 @@ struct ErallmCudaEngine {
   erallm::DeviceBuf<int64_t> next_tok_buf;
 
   erallm::DeviceBuf<uint16_t> prefill_v_f16;
+  // Recipe B non-STQ dense linears (allocated only when the checkpoint has one, `cuda_engine_dense.cu`):
+  // BF16 hi / lo activation planes of the T >= 2 prefill GEMM pair, and the separate BF16 shared-expert scratch
+  // for decode / verify rows (the ragged MoE then runs routed experts only).
+  bool has_non_stq_dense = false;
+  erallm::DeviceBuf<uint16_t> dense_x_hilo;  // [2, max_prefill_t, max_dense_K]
+  erallm::DeviceBuf<float> dense_sh_gate;    // [SPEC_M_MAX, moe_i]
+  erallm::DeviceBuf<float> dense_sh_up;      // [SPEC_M_MAX, moe_i]
+  erallm::DeviceBuf<float> dense_sh_out;     // [SPEC_M_MAX, d]
   erallm::DeviceBuf<float>
       qsa_v2_scores;  // lazy prefill pool scores, then pool unions (0 B unless v2 / > 4096)
   erallm::DeviceBuf<uint8_t> prefill_arena_buf;
@@ -351,6 +370,29 @@ struct ErallmCudaEngine {
                                 uint32_t expected_K, uint32_t expected_N);
   void init_from_bundle(const ErallmCudaBundleView* view,
                         erallm::DeviceScope& dev_scope);  // enters dev_scope
+  // Plus-one RMSNorm weight (one of the 12 plus-one families): FP32 `w`, or `1.0f + w` when
+  // `cfg.norm_zero_centred` (Recipe B). Never used for `linear_attn.norm.weight`.
+  erallm::DeviceBuf<float> upload_norm_plus_one_f32(const erallm::BundleTensorIndex& idx,
+                                                    const std::string& key, uint32_t expected_len);
+
+  // Non-STQ dense linears (`cuda_engine_dense.cu`)
+  void init_dense_scratch();
+  // y[m, :] = W x[m, :] for M rows (FP32 x / y, rows `ldx` / `ldy` apart); `w` must be non-STQ.
+  void dense_gemv_m(const erallm::StqMatrixGpu& w, const float* x, uint32_t ldx, float* y,
+                    uint32_t ldy, uint32_t M, cudaStream_t stream);
+  // T-token prefill GEMM of a non-STQ matrix (T == 1: the decode GEMV; T >= 2: cuBLAS BF16 hi / lo pair).
+  void dense_prefill_gemm(const float* x_f32, const erallm::StqMatrixGpu& w, float* y_out,
+                          uint32_t T, cudaStream_t stream);
+  // Non-STQ shared expert for M decode / verify rows: out[m] += sigmoid-gate weight (router slot `topk`) *
+  // down(silu(gate x) * up x).
+  void run_dense_shared_expert_m(const erallm::LayerWeightsGpu& lw, const float* x_m,
+                                 const float* topk_wts_m, float* moe_out_m, uint32_t M,
+                                 cudaStream_t stream);
+  // Routed-expert count passed to the ragged / verify MoE kernels: `ne + 1` (shared expert fused as slot `ne`)
+  // for an STQ shared expert, `ne` (slot `ne` contributes 0) for a non-STQ one.
+  uint32_t moe_kernel_experts(const erallm::LayerWeightsGpu& lw) const {
+    return lw.sh_gate.is_stq() ? ne + 1u : ne;
+  }
 
   // Decode & CUDA Graphs (`cuda_engine_decode.cu`)
   void destroy_graphs() noexcept;
