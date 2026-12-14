@@ -738,4 +738,30 @@ mod tests {
             "{ple_codes_err}"
         );
     }
+
+    #[test]
+    fn plan_code_shards_supports_6bit_5_shard_ple_and_rejects_over_limit() {
+        // Recipe B Qwen4-35B u_6p10_f6 PLE: 160,003,086 rows x 96 code_bytes (~15.36 GB -> 5 shards).
+        let (shard_rows, num_shards) =
+            plan_code_shards(160_003_086, 96).expect("6-bit 35B PLE must plan within max shards");
+        assert_eq!(num_shards, 5);
+        assert_eq!(shard_rows % ple::Q4PLES1_PAGE_ALIGN, 0);
+        assert!(shard_rows * 96 <= ple::Q4PLES1_MAX_SHARD_BYTES);
+        assert!(shard_rows * num_shards >= 160_003_086);
+
+        // 8-bit 35B PLE: 160,003,086 rows x 128 code_bytes (~20.48 GB -> 6 shards).
+        let (_, num_shards_8b) =
+            plan_code_shards(160_003_086, 128).expect("8-bit 35B PLE must plan within max shards");
+        assert_eq!(num_shards_8b, 6);
+
+        // Exceeding 8 shards (>28.8 GB) must still fail closed.
+        let err = plan_code_shards(320_000_000, 128)
+            .expect_err("tables requiring > Q4PLES1_MAX_SHARDS must fail closed");
+        assert!(err.to_string().contains("requires"), "{err}");
+
+        // Row counts exceeding u32::MAX must fail closed before 32-bit shader indexing.
+        let row_err = plan_code_shards((u32::MAX as usize) + 1, 3)
+            .expect_err("total_rows > u32::MAX must fail closed");
+        assert!(row_err.to_string().contains("32-bit"), "{row_err}");
+    }
 }
