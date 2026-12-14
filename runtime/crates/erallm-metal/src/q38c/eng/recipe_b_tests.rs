@@ -477,3 +477,177 @@ fn zero_centred_main_library_compiles_on_metal_gpu() {
         );
     }
 }
+
+#[test]
+fn hc_generic_chunk_caps_k_sliced_widths() {
+    use super::enc_hc::hc_generic_chunk;
+    let cfg = crate::model_cfg::ModelCfg::qwen4_35b();
+    let (hc_lr, h) = (cfg.hc_lr, cfg.h());
+    let no_extra = |_: &str| false;
+
+    // Raw BF16 runs any mt in one pass.
+    let bf16_hc = hc_w(hc_lr, h, 16, false, false);
+    assert_eq!(hc_generic_chunk(&bf16_hc, 34, no_extra), 34);
+    assert_eq!(hc_generic_chunk(&bf16_hc, 256, no_extra), 256);
+
+    // Affine-8 generic HC (Recipe B MTP): single pass up to MMAX, chunked to MMAX above unless compiled (bgen).
+    let a8_hc = hc_w(hc_lr, h, 8, false, false);
+    assert_eq!(hc_generic_chunk(&a8_hc, 0, no_extra), 1);
+    assert_eq!(hc_generic_chunk(&a8_hc, 1, no_extra), 1);
+    assert_eq!(hc_generic_chunk(&a8_hc, super::MMAX, no_extra), super::MMAX);
+    assert_eq!(hc_generic_chunk(&a8_hc, 7, no_extra), super::MMAX);
+    assert_eq!(hc_generic_chunk(&a8_hc, 34, no_extra), super::MMAX);
+    assert_eq!(hc_generic_chunk(&a8_hc, 256, no_extra), super::MMAX);
+    assert_eq!(
+        hc_generic_chunk(&a8_hc, 8, |k| k == "k_hcdown_m8" || k == "k_hcup_m8"),
+        8
+    );
+
+    // Affine-4 caps at 2; FRT caps at MMAX; mixed BF16 + affine-8 caps at MMAX.
+    let a4_hc = hc_w(hc_lr, h, 4, false, false);
+    assert_eq!(hc_generic_chunk(&a4_hc, 7, no_extra), 2);
+    let frt_hc = hc_w(hc_lr, h, 3, true, false);
+    assert_eq!(hc_generic_chunk(&frt_hc, 15, no_extra), super::MMAX);
+    let mut mixed = hc_w(hc_lr, h, 16, false, false);
+    mixed.down.bits = 8;
+    assert_eq!(hc_generic_chunk(&mixed, 34, no_extra), super::MMAX);
+}
+
+/// Real Metal GPU regression for Recipe B MTP prefill (`mt > MMAX` on generic zero-centred affine-8 HC):
+/// verifies fused (`inj=true`, `mt=19` -> 6+6+6+1 and `mt=34` -> 5*6+4) and unfused (`inj=false`, `mt=15` -> 6+6+3)
+/// chunked `Enc::hc` match per-token `mt=1` execution across every output row.
+#[test]
+fn hc_generic_chunked_prefill_matches_per_token_on_metal_gpu() {
+    let Some(dev) = Device::system_default() else {
+        eprintln!("no Metal device; skipping");
+        return;
+    };
+    let cfg = crate::model_cfg::global_cfg();
+    let (d, h, hc_lr, hc_nsl) = (cfg.d, cfg.h(), cfg.hc_lr, cfg.hc_nsl());
+    let kern = crate::model_cfg::with_test_norm_zero_centred(true, || super::Kern::new(&dev));
+    let max_mt = 34usize;
+    let w6cfg = crate::wave2::Wave6aCfg {
+        bmax_raw: Some(max_mt),
+        ..crate::wave2::WAVE6A_OFF
+    };
+    let scr = super::Scr::with_wave2_w6(&dev, crate::wave2::WAVE2_OFF, w6cfg);
+
+    // Pack valid affine-8 (gs=64) K-sliced `down` [hc_nsl][hc_lr][1024], plain `up` [h][hc_lr], BF16 `norm` & `inj`.
+    let mut rng = Lcg(0xfeed_c0de_1234);
+    let mut arena = super::Arena::new(&dev, 16 * 1024 * 1024);
+    let fill_q = |a: &mut super::Arena, len: usize, rng: &mut Lcg| -> u64 {
+        let (off, s) = a.alloc(len);
+        for b in s.iter_mut() {
+            *b = ((rng.next() * 127.0) as i32 + 128).clamp(0, 255) as u8;
+        }
+        off
+    };
+    let fill_sb = |a: &mut super::Arena, ng: usize, rng: &mut Lcg| -> u64 {
+        let (off, s) = a.alloc(ng * 4);
+        for g in 0..ng {
+            let sc = bf16(0.01 + 0.005 * rng.next().abs());
+            let bi = bf16(-1.28 + 0.1 * rng.next());
+            let packed = (sc as u32) | ((bi as u32) << 16);
+            s[4 * g..4 * g + 4].copy_from_slice(&packed.to_le_bytes());
+        }
+        off
+    };
+    let fill_bf16 = |a: &mut super::Arena, len: usize, scale: f32, rng: &mut Lcg| -> u64 {
+        let (off, s) = a.alloc(len * 2);
+        for i in 0..len {
+            let v = bf16(rng.next() * scale).to_le_bytes();
+            s[2 * i..2 * i + 2].copy_from_slice(&v);
+        }
+        off
+    };
+    let down_q = fill_q(&mut arena, hc_nsl * hc_lr * 1024, &mut rng);
+    let down_sb = fill_sb(&mut arena, hc_nsl * hc_lr * (1024 / 64), &mut rng);
+    let up_q = fill_q(&mut arena, h * hc_lr, &mut rng);
+    let up_sb = fill_sb(&mut arena, h * (hc_lr / 64), &mut rng);
+    let norm_off = fill_bf16(&mut arena, h, 0.05, &mut rng);
+    let inj_off = fill_bf16(&mut arena, cfg.hc * h, 0.05, &mut rng);
+    let abuf = arena.into_buf();
+
+    let hcw = super::HcW {
+        down: super::M {
+            q: down_q,
+            sb: down_sb,
+            n: hc_lr,
+            k: 1024,
+            bits: 8,
+            gs: 64,
+            sg: 0,
+            fr: false,
+        },
+        up: super::M {
+            q: up_q,
+            sb: up_sb,
+            n: h,
+            k: hc_lr,
+            bits: 8,
+            gs: 64,
+            sg: 0,
+            fr: false,
+        },
+        norm: norm_off,
+        inj: inj_off,
+        cm: false,
+    };
+
+    let h_in: Vec<f32> = (0..max_mt * h).map(|_| rng.next() * 1.5).collect();
+    let q = dev.new_command_queue();
+    let run_hc = |mt: usize, inj: bool, src_rows: &[f32]| -> (Vec<f32>, Vec<f32>) {
+        unsafe {
+            std::ptr::copy_nonoverlapping(src_rows.as_ptr(), scr.h.contents() as *mut f32, mt * h);
+            std::slice::from_raw_parts_mut(scr.mixed.contents() as *mut f32, mt * d).fill(f32::NAN);
+            std::slice::from_raw_parts_mut(scr.inj.contents() as *mut f32, mt * cfg.hc)
+                .fill(f32::NAN);
+        }
+        let cb = q.new_command_buffer();
+        let e = cb.new_compute_command_encoder();
+        let en = super::Enc::new(e, &kern);
+        en.hc(&scr, &abuf, &hcw, inj, mt);
+        e.end_encoding();
+        cb.commit();
+        cb.wait_until_completed();
+        (
+            read_f32(&scr.mixed, mt * d),
+            read_f32(&scr.inj, mt * cfg.hc),
+        )
+    };
+
+    // Reference: per-token mt = 1 for both fused (inj=true) and unfused mixer (inj=false).
+    for (inj, widths) in [(true, vec![19usize, max_mt]), (false, vec![15usize])] {
+        let mut ref_mixed = Vec::with_capacity(max_mt * d);
+        let mut ref_inj = Vec::with_capacity(max_mt * cfg.hc);
+        let max_w = *widths.iter().max().unwrap();
+        for t in 0..max_w {
+            let (m1, i1) = run_hc(1, inj, &h_in[t * h..(t + 1) * h]);
+            ref_mixed.extend_from_slice(&m1);
+            ref_inj.extend_from_slice(&i1);
+        }
+        for mt in widths {
+            let (got_m, got_i) = run_hc(mt, inj, &h_in[..mt * h]);
+            let max_dm = got_m
+                .iter()
+                .zip(&ref_mixed[..mt * d])
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, f32::max);
+            assert!(
+                got_m.iter().all(|v| v.is_finite()) && max_dm <= 1e-5,
+                "inj={inj} mt={mt}: mixed max diff {max_dm}"
+            );
+            if inj {
+                let max_di = got_i
+                    .iter()
+                    .zip(&ref_inj[..mt * cfg.hc])
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0f32, f32::max);
+                assert!(
+                    got_i.iter().all(|v| v.is_finite()) && max_di <= 1e-5,
+                    "inj={inj} mt={mt}: inj max diff {max_di}"
+                );
+            }
+        }
+    }
+}

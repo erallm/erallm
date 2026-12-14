@@ -25,6 +25,29 @@ pub(super) fn hc2_variant(
     }
 }
 
+/// Maximum token chunk size `<= mt` for the generic HC path (`k_hc_norm{,_inj}` -> `k_hcdown` -> `k_hc_mid` ->
+/// `k_hcup` -> `k_hc_out{2}`). Raw BF16 runs any `mt` in one pass; affine / FRT K-sliced `k_hcdown` only compiles
+/// up to `MMAX` (or `2` for 4-bit, or an explicit `bgen` `bmax` width), so larger prefill widths chunk at `hc()`
+/// while reusing `s.n` / `s.blk` / `s.part` / `s.m` / `s.up` at offset 0.
+pub(super) fn hc_generic_chunk(w: &HcW, mt: usize, has_kernel: impl Fn(&str) -> bool) -> usize {
+    let mat_max = |m: &M, k: &str| -> usize {
+        if m.is_bf16() {
+            mt
+        } else if m.fr {
+            MMAX
+        } else if m.bits == 4 {
+            2
+        } else if mt <= MMAX || has_kernel(&dname(k, m.bits, mt)) {
+            mt
+        } else {
+            MMAX
+        }
+    };
+    mat_max(&w.down, "k_hcdown")
+        .min(mat_max(&w.up, "k_hcup"))
+        .max(1)
+}
+
 impl<'a> Enc<'a> {
     /// HC: grouped norm -> mix down (K-slices) -> mid -> up -> mixed (+ inject gates when `inj`), for `mt` tokens
     pub(super) fn hc(&self, s: &Scr, a: &BufferRef, w: &HcW, inj: bool, mt: usize) {
@@ -355,71 +378,84 @@ impl<'a> Enc<'a> {
             }
             return;
         }
+        let max_ck = hc_generic_chunk(w, mt, |kn| self.k.ps.contains_key(kn));
         if inj && self.k.fuse {
+            for c0 in (0..mt).step_by(max_ck) {
+                let mc = (mt - c0).min(max_ck);
+                let ho = (4 * h * c0) as u64;
+                let mo = (4 * d * c0) as u64;
+                let io = (4 * cfg.hc * c0) as u64;
+                self.run2(
+                    "k_hc_norm_inj",
+                    &[(&s.h, ho), (a, w.norm), (&s.n, 0), (a, w.inj), (&s.blk, 0)],
+                    cfg.h_tgs256(),
+                    mc,
+                    256,
+                );
+                self.dense(s, "k_hcdown", mc, a, &w.down, &s.n, &s.part);
+                self.run2(
+                    "k_hc_mid",
+                    &[(&s.part, 0), (&s.m, 0)],
+                    hc_lr.div_ceil(256),
+                    mc,
+                    256,
+                );
+                self.dense(s, "k_hcup", mc, a, &w.up, &s.m, &s.up);
+                self.run2(
+                    "k_hc_out2",
+                    &[
+                        (&s.up, 0),
+                        (&s.n, 0),
+                        (&s.blk, 0),
+                        (&s.mixed, mo),
+                        (&s.inj, io),
+                    ],
+                    d / 256,
+                    mc,
+                    256,
+                );
+            }
+            return;
+        }
+        assert!(mt == 1 || !inj, "unfused HC path: M = 1 only");
+        for c0 in (0..mt).step_by(max_ck) {
+            let mc = (mt - c0).min(max_ck);
+            let ho = (4 * h * c0) as u64;
+            let mo = (4 * d * c0) as u64;
+            let io = (4 * cfg.hc * c0) as u64;
             self.run2(
-                "k_hc_norm_inj",
-                &[(&s.h, 0), (a, w.norm), (&s.n, 0), (a, w.inj), (&s.blk, 0)],
-                cfg.h_tgs256(),
-                mt,
+                "k_hc_norm",
+                &[(&s.h, ho), (a, w.norm), (&s.n, 0)],
+                cfg.hc,
+                mc,
                 256,
             );
-            self.dense(s, "k_hcdown", mt, a, &w.down, &s.n, &s.part);
+            self.dense(s, "k_hcdown", mc, a, &w.down, &s.n, &s.part);
+            if inj {
+                self.bfdot(a, w.inj, &s.n, &s.blk, h, cfg.hc);
+            }
             self.run2(
                 "k_hc_mid",
                 &[(&s.part, 0), (&s.m, 0)],
                 hc_lr.div_ceil(256),
-                mt,
+                mc,
                 256,
             );
-            self.dense(s, "k_hcup", mt, a, &w.up, &s.m, &s.up);
+            self.dense(s, "k_hcup", mc, a, &w.up, &s.m, &s.up);
             self.run2(
-                "k_hc_out2",
+                "k_hc_out",
                 &[
                     (&s.up, 0),
                     (&s.n, 0),
                     (&s.blk, 0),
-                    (&s.mixed, 0),
-                    (&s.inj, 0),
+                    (&s.mixed, mo),
+                    (&s.inj, io),
                 ],
                 d / 256,
-                mt,
+                mc,
                 256,
             );
-            return;
         }
-        assert!(mt == 1 || !inj, "unfused HC path: M = 1 only");
-        self.run2(
-            "k_hc_norm",
-            &[(&s.h, 0), (a, w.norm), (&s.n, 0)],
-            cfg.hc,
-            mt,
-            256,
-        );
-        self.dense(s, "k_hcdown", mt, a, &w.down, &s.n, &s.part);
-        if inj {
-            self.bfdot(a, w.inj, &s.n, &s.blk, h, cfg.hc);
-        }
-        self.run2(
-            "k_hc_mid",
-            &[(&s.part, 0), (&s.m, 0)],
-            hc_lr.div_ceil(256),
-            mt,
-            256,
-        );
-        self.dense(s, "k_hcup", mt, a, &w.up, &s.m, &s.up);
-        self.run2(
-            "k_hc_out",
-            &[
-                (&s.up, 0),
-                (&s.n, 0),
-                (&s.blk, 0),
-                (&s.mixed, 0),
-                (&s.inj, 0),
-            ],
-            d / 256,
-            mt,
-            256,
-        );
     }
 
     /// embedding of toks[i] (M = 1, step i)
