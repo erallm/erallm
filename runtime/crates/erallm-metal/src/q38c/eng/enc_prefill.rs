@@ -204,7 +204,19 @@ impl<'a> Enc<'a> {
                 mt,
             );
             let abm = ab.as_ref().expect("STQ GDN prefill missing in_proj_{a,b}");
-            if abm.gs == 128 {
+            if abm.is_bf16() {
+                self.a8_g128(
+                    a,
+                    abm,
+                    (&s.mixed, 0),
+                    d,
+                    (&s.proj, 0),
+                    gproj,
+                    gqkvz,
+                    ctl,
+                    mt,
+                );
+            } else if abm.gs == 128 {
                 if self.use_pf(mt) && mt >= crate::mps_pf::MPS_PF_MIN_M {
                     if let Some(mps) =
                         crate::mps_pf::require_scr(s.mps_pf_on, s.mps_pf.as_ref(), "GDN ab")
@@ -265,7 +277,7 @@ impl<'a> Enc<'a> {
         } else {
             self.dense(s, "k_gin", mt, a, inp, &s.mixed, &s.proj);
             if let Some(abm) = ab {
-                if abm.gs == 128 {
+                if abm.gs == 128 || abm.is_bf16() {
                     self.a8_g128(
                         a,
                         abm,

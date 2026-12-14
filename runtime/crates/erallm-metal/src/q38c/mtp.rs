@@ -11,7 +11,7 @@ use metal::*;
 pub const P: &str = "language_model.mtp.";
 
 pub fn mtp_msl(eps: f32) -> String {
-    format!(
+    crate::model_cfg::norm_msl(format!(
         r#"
 constant constexpr float MEPS = {eps:e}f;
 // grid (2, M) x 1024, token j of the step: tg 0: embedding row of src[j] (bf16-rounded like k_embed) -> rms * w_e -> en + j * PD;
@@ -37,7 +37,7 @@ kernel void k_mtp_in(device const uint* W [[buffer(0)]], device const ushort* S 
     ss = tg_sum(ss, red, lane, sg);
     const float r = rsqrt(ss / float(PD) + MEPS);
     #pragma unroll
-    for (uint u = 0u; u < NI_D; u++) {{ const uint i = tid + 1024u * u; if (i < PD) en[i] = v[u] * r * bfp(we[i]); }}
+    for (uint u = 0u; u < NI_D; u++) {{ const uint i = tid + 1024u * u; if (i < PD) en[i] = v[u] * r * (bfp(we[i]) + NORM_OFF); }}
   }} else {{
     constexpr uint NI_H = (PNST * PD + 1023u) / 1024u;
     float v[NI_H]; float ss = 0.0f;
@@ -50,7 +50,7 @@ kernel void k_mtp_in(device const uint* W [[buffer(0)]], device const ushort* S 
     ss = tg_sum(ss, red, lane, sg);
     const float r = rsqrt(ss / float(PNST * PD) + MEPS);
     #pragma unroll
-    for (uint u = 0u; u < NI_H; u++) {{ const uint i = tid + 1024u * u; if (i < PNST * PD) hs[i] = v[u] * r * bfp(wh[i]); }}
+    for (uint u = 0u; u < NI_H; u++) {{ const uint i = tid + 1024u * u; if (i < PNST * PD) hs[i] = v[u] * r * (bfp(wh[i]) + NORM_OFF); }}
   }}
 }}
 // MTP layer input: h[s][i] = pe[i] + ph[s][i]   (grid.y = token)
@@ -209,7 +209,7 @@ kernel void k_mact(device uint* ia [[buffer(0)]], device const uint* ctl [[buffe
         } else {
             "(A == 3u) ? 1u : ((A == 2u) ? 2u : 0u)"
         }
-    ) + MTPDYN
+    )) + MTPDYN
 }
 /// Q38_MTP_DYN (R56 HybridSpec, pure Dinkelbach): after k_pldx (am = ctln[3]: m_cap on a PLD match, else 3) the next step's
 /// M = argmax_{w in [3, am]} (1 + sum_{k < w} prod_{j <= k} p_j) / C(w), p_1 / p_2 = the MTP drafts' max-softmax (k_phat, ^ a),
@@ -287,17 +287,22 @@ impl Mtp {
         let mut a = Arena::new(dev, cap);
         let ne = ld.raw(&mut a, &format!("{P}pre_fc_norm_embedding.weight"));
         let nh = ld.raw(&mut a, &format!("{P}pre_fc_norm_hidden.weight"));
-        let fce = ld.mat(&mut a, &[format!("{P}fc_embedding")], false, None);
-        let fch = ld.mat(&mut a, &[format!("{P}fc_hidden")], false, None);
+        let fce = ld.mat_shaped(&mut a, &[format!("{P}fc_embedding")], &[(d, d)], None);
+        let fch = ld.mat_shaped(&mut a, &[format!("{P}fc_hidden")], &[(d, d)], None);
         let x = format!("{P}hyper_connection_mixer.");
         let mx = HcW {
-            down: ld.mat(
+            down: ld.mat_shaped(
                 &mut a,
                 &[format!("{x}input_mix_weight_down")],
-                false,
+                &[(cfg.hc_lr, h)],
                 Some(1024),
             ),
-            up: ld.mat(&mut a, &[format!("{x}input_mix_weight_up")], false, None),
+            up: ld.mat_shaped(
+                &mut a,
+                &[format!("{x}input_mix_weight_up")],
+                &[(h, cfg.hc_lr)],
+                None,
+            ),
             norm: ld.raw(&mut a, &format!("{x}hc_norm.weight")),
             inj: 0,
             cm: false,
@@ -397,7 +402,9 @@ impl Mtp {
                 1024,
             );
         }
-        if mt <= 2 && !masked {
+        if self.fce.is_bf16() {
+            fc_bf16(en, a, &self.fce, &self.en, &self.pe, mt);
+        } else if mt <= 2 && !masked {
             en.gemv(
                 if mt == 1 { "k_fce" } else { "k_fce_m2" },
                 a,
@@ -423,7 +430,14 @@ impl Mtp {
             }
         }
         // fc_hidden on the 4 x mt stream vectors, two per dispatch (M=2 body; the M=4 body was 8x slower)
-        for j in 0..(4 * mt as u64) / 2 {
+        if self.fch.is_bf16() {
+            fc_bf16(en, a, &self.fch, &self.hs, &self.ph, 4 * mt);
+        }
+        for j in 0..if self.fch.is_bf16() {
+            0
+        } else {
+            (4 * mt as u64) / 2
+        } {
             en.run2_t(
                 j as usize / 2,
                 "k_fch",
@@ -500,7 +514,12 @@ impl Mtp {
         // Keep `en.prefill_mode == false` across fallback calls so `fch`'s `4 * mc` expansion (e.g. mc=2 -> 8)
         // never bypasses the logical `mc > 6` gate inside `en.a8_g128`.
         let _no_pf = en.enter_prefill(false);
-        if pf_a8 && !self.fce.fr && self.fce.bits == 8 && (self.fce.gs == 64 || self.fce.gs == 128)
+        if self.fce.is_bf16() {
+            fc_bf16(en, a, &self.fce, &self.en, &self.pe, mc);
+        } else if pf_a8
+            && !self.fce.fr
+            && self.fce.bits == 8
+            && (self.fce.gs == 64 || self.fce.gs == 128)
         {
             en.a8_mma_pf(a, &self.fce, (&self.en, 0), d, (&self.pe, 0), d, 0, mc);
         } else if self.fce.gs == 128 {
@@ -520,7 +539,12 @@ impl Mtp {
                 );
             }
         }
-        if pf_a8 && !self.fch.fr && self.fch.bits == 8 && (self.fch.gs == 64 || self.fch.gs == 128)
+        if self.fch.is_bf16() {
+            fc_bf16(en, a, &self.fch, &self.hs, &self.ph, 4 * mc);
+        } else if pf_a8
+            && !self.fch.fr
+            && self.fch.bits == 8
+            && (self.fch.gs == 64 || self.fch.gs == 128)
         {
             en.a8_mma_pf(a, &self.fch, (&self.hs, 0), d, (&self.ph, 0), d, 0, 4 * mc);
         } else if self.fch.gs == 128 {
@@ -587,6 +611,21 @@ impl Mtp {
 }
 
 /// Host-side token bounds check before feeding token buffers to MTP embedding/drafting.
+/// Raw BF16 `fc_embedding` / `fc_hidden`: `rows` contiguous D-vectors of `x` -> `y` (exact BF16, FP32 accumulation).
+fn fc_bf16(en: &Enc, a: &BufferRef, m: &eng::M, x: &BufferRef, y: &BufferRef, rows: usize) {
+    let p = eng::bf16d::Bf16Mm {
+        n: m.n,
+        k: m.k,
+        mt: rows,
+        x_stride: m.k,
+        x_ksliced: false,
+        y_stride: m.n,
+        y_col_off: 0,
+        splits: 1,
+    };
+    en.bf16_mm(a, m.q, (x, 0), (y, 0), &p);
+}
+
 pub fn validate_token_ids(toks: &[u32], ctx: &str) {
     crate::ple::validate_tokens(toks, crate::model_cfg::global_cfg().vocab, ctx)
         .unwrap_or_else(|e| panic!("{e}"));

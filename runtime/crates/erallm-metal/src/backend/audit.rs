@@ -113,6 +113,8 @@ fn collect_audit_msl_libs(
             "wave6d_smat.metal",
             crate::stq_kern::wave6d_smat_library_src(&mcfg),
         ),
+        // Recipe B raw BF16 dense projections (`CODEC_RAW` trunk / rest_nonexp), always compiled by `Kern::new`.
+        ("bf16d.metal", crate::eng::bf16d::bf16d_msl()),
     ];
     if crate::qsa::wave3_msl::w6h_qsa_validate(&mcfg).is_ok() {
         // Wave 6L-2: the exact `Kern::bind_wave3` assembly under `ERALLM_METAL_WAVE6_DECODE=1` (with `_kb` copies).
@@ -166,7 +168,8 @@ fn collect_audit_msl_libs(
 /// `wave6e_qsa.metal` (`ERALLM_METAL_WAVE6_QSA_MASKED`, with its `_kb` attention copy), Wave 6G-1
 /// `wave6g_gdn_wy.metal` (`ERALLM_METAL_WAVE6_GDN_WY`), Wave 6H `wave6h_decode.metal`
 /// (`ERALLM_METAL_WAVE6_DECODE`) with the Wave 6L-2 QSA library `wave3_w6h_qsa.metal` (Wave 3 + W6H kernels and
-/// `_kb` copies), and Wave 6I-1 `wave6i_mps_pf.metal` (`ERALLM_METAL_WAVE6_MPS_PF`).
+/// `_kb` copies), Wave 6I-1 `wave6i_mps_pf.metal` (`ERALLM_METAL_WAVE6_MPS_PF`), and the always-compiled raw BF16
+/// dense library `bf16d.metal` (Recipe B `CODEC_RAW` projections).
 pub fn dump_msl_for_audit(arch: &str, out_dir: &Path) -> Result<Vec<DumpedMslFile>> {
     #[cfg(target_os = "macos")]
     {

@@ -73,7 +73,7 @@ impl<'a> Enc<'a> {
                         false
                     };
                     if ab_done {
-                    } else if abm.gs == 128 {
+                    } else if abm.gs == 128 || abm.is_bf16() {
                         self.a8_g128(
                             a,
                             abm,
@@ -116,7 +116,7 @@ impl<'a> Enc<'a> {
                 } else {
                     self.dense(s, "k_gin", mt, a, inp, &s.mixed, &s.proj);
                     if let Some(ab) = ab {
-                        if ab.gs == 128 {
+                        if ab.gs == 128 || ab.is_bf16() {
                             self.a8_g128(
                                 a,
                                 ab,

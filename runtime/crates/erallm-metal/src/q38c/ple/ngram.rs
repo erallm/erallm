@@ -17,6 +17,33 @@ pub fn ple_msl(d: usize, nst: usize, eps: f32, nslot: usize) -> String {
     ple_msl_cfg(d, nst, d / 16, VOCAB_SIZE, eps, nslot)
 }
 
+/// The engine's dense argmax kernel (`k_argmax`, emitted into the PLE library; also the dense `lm_head` greedy step).
+pub const K_ARGMAX_MSL: &str = r#"// dense argmax over n values (ties -> lowest index; non-finite/empty -> sentinel 0xFFFFFFFFu): 1 TG x 1024
+kernel void k_argmax(device const float* y [[buffer(0)]], device uint* out [[buffer(1)]], constant uint& n [[buffer(2)]], constant uint& oi [[buffer(3)]],
+    uint tid [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
+  threadgroup float bv[32]; threadgroup uint bi[32]; threadgroup uint bbad[32];
+  float m = -INFINITY; uint mi = 0xFFFFFFFFu; bool bad = false;
+  for (uint i = tid; i < n; i += 1024) {
+    const float v = y[i];
+    if (isnan(v) || isinf(v)) { if (isnan(v) || v > 0.0f) bad = true; }
+    else if (mi == 0xFFFFFFFFu || v > m) { m = v; mi = i; }
+  }
+  const bool sg_bad = simd_any(bad);
+  const bool sg_ok = !sg_bad && simd_any(mi != 0xFFFFFFFFu);
+  const float sm = sg_ok ? simd_max(m) : -INFINITY;
+  const uint si = sg_ok ? simd_min((mi != 0xFFFFFFFFu && m == sm) ? mi : 0xFFFFFFFFu) : 0xFFFFFFFFu;
+  if (lane == 0) { bv[sg] = sm; bi[sg] = si; bbad[sg] = sg_bad ? 1u : 0u; }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg == 0) {
+    const bool g_bad = simd_any(bbad[lane] != 0u);
+    m = bv[lane]; mi = bi[lane];
+    const bool g_ok = !g_bad && simd_any(mi != 0xFFFFFFFFu);
+    const float fm = g_ok ? simd_max(m) : -INFINITY;
+    const uint fi = g_ok ? simd_min((mi != 0xFFFFFFFFu && m == fm) ? mi : 0xFFFFFFFFu) : 0xFFFFFFFFu;
+    if (lane == 0) out[oi] = (g_ok && fi < n) ? fi : 0xFFFFFFFFu;
+  }
+}"#;
+
 pub fn ple_msl_cfg(
     d: usize,
     nst: usize,
@@ -34,7 +61,7 @@ pub fn ple_msl_cfg(
     let sb_h = ple_hdim / 32;
     let sc_off = 16 * (ple_hdim / 2);
     let bi_off = sc_off + 16 * sb_h * 2;
-    let src = format!(
+    let src = crate::model_cfg::norm_msl(format!(
         r#"
 constant constexpr uint PD = {d}, PNST = {nst}, PNSLOT = {nslot}, PRING = 16, PV = {vocab}, PLE_HDIM = {ple_hdim};
 constant constexpr float PEPS = {eps:e}f;
@@ -91,7 +118,7 @@ kernel void k_ple(device float* h [[buffer(0)]], device const float* kv [[buffer
   const float rk = rsqrt(ssk / float(PD) + PEPS), rq = rsqrt(ssq / float(PD) + PEPS);
   float dt = 0.0f;
   #pragma unroll
-  for (uint u = 0; u < NI; u++) {{ uint i = tid + 1024 * u; if (i < PD) dt += (kk[u] * rk * bfp(nk[s * PD + i])) * (hh[u] * rq * bfp(nq[s * PD + i])); }}
+  for (uint u = 0; u < NI; u++) {{ uint i = tid + 1024 * u; if (i < PD) dt += (kk[u] * rk * (bfp(nk[s * PD + i]) + NORM_OFF)) * (hh[u] * rq * (bfp(nq[s * PD + i]) + NORM_OFF)); }}
   dt = tg_sum(dt, red, lane, sg) / sqrt(float(PD));
   const float gt = sign(dt) * sqrt(max(abs(dt), 1e-6f));
   const float sgm = 1.0f / (1.0f + exp(-gt));
@@ -104,41 +131,18 @@ kernel void k_ple(device float* h [[buffer(0)]], device const float* kv [[buffer
   #pragma unroll
   for (uint u = 0; u < NI; u++) {{ uint i = tid + 1024 * u; if (i < PD) {{
     const uint c = s * PD + i;
-    const float n = gd[u] * rg * bfp(nc[c]);
+    const float n = gd[u] * rg * (bfp(nc[c]) + NORM_OFF);
     const float cv = bfp(cw[4 * c]) * ring[r0 * PNST * PD + c] + bfp(cw[4 * c + 1]) * ring[r6 * PNST * PD + c]
                    + bfp(cw[4 * c + 2]) * ring[r3 * PNST * PD + c] + bfp(cw[4 * c + 3]) * n;
     ring[rw * PNST * PD + c] = n;
     h[c] = hh[u] + (gd[u] + cv / (1.0f + exp(-cv)));
   }} }}
 }}
-// dense argmax over n values (ties -> lowest index; non-finite/empty -> sentinel 0xFFFFFFFFu): 1 TG x 1024
-kernel void k_argmax(device const float* y [[buffer(0)]], device uint* out [[buffer(1)]], constant uint& n [[buffer(2)]], constant uint& oi [[buffer(3)]],
-    uint tid [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {{
-  threadgroup float bv[32]; threadgroup uint bi[32]; threadgroup uint bbad[32];
-  float m = -INFINITY; uint mi = 0xFFFFFFFFu; bool bad = false;
-  for (uint i = tid; i < n; i += 1024) {{
-    const float v = y[i];
-    if (isnan(v) || isinf(v)) {{ if (isnan(v) || v > 0.0f) bad = true; }}
-    else if (mi == 0xFFFFFFFFu || v > m) {{ m = v; mi = i; }}
-  }}
-  const bool sg_bad = simd_any(bad);
-  const bool sg_ok = !sg_bad && simd_any(mi != 0xFFFFFFFFu);
-  const float sm = sg_ok ? simd_max(m) : -INFINITY;
-  const uint si = sg_ok ? simd_min((mi != 0xFFFFFFFFu && m == sm) ? mi : 0xFFFFFFFFu) : 0xFFFFFFFFu;
-  if (lane == 0) {{ bv[sg] = sm; bi[sg] = si; bbad[sg] = sg_bad ? 1u : 0u; }}
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (sg == 0) {{
-    const bool g_bad = simd_any(bbad[lane] != 0u);
-    m = bv[lane]; mi = bi[lane];
-    const bool g_ok = !g_bad && simd_any(mi != 0xFFFFFFFFu);
-    const float fm = g_ok ? simd_max(m) : -INFINITY;
-    const uint fi = g_ok ? simd_min((mi != 0xFFFFFFFFu && m == fm) ? mi : 0xFFFFFFFFu) : 0xFFFFFFFFu;
-    if (lane == 0) out[oi] = (g_ok && fi < n) ? fi : 0xFFFFFFFFu;
-  }}
-}}
+{argmax}
 "#,
-        embq = emb_q_msl()
-    );
+        embq = emb_q_msl(),
+        argmax = K_ARGMAX_MSL
+    ));
     let (k0, k1) = (
         src.find("kernel void k_ple(").unwrap(),
         src.find("// dense argmax").unwrap(),

@@ -199,11 +199,35 @@ fn store_read_i64_tensor(
         .collect())
 }
 
+fn has_effective_recipe_b_raw_dense(
+    store: &crate::st::Store,
+    overlays: &[crate::st::Store],
+) -> bool {
+    let effective_info = |k: &str| {
+        if crate::eng::ov_layer_ok(k) {
+            if let Some(info) = overlays.iter().find_map(|o| o.t.get(k)) {
+                return Some(info);
+            }
+        }
+        store.t.get(k)
+    };
+    let is_raw = |k: &str| {
+        effective_info(k).is_some_and(|i| {
+            super::recipe_b_guards::is_recipe_b_raw_dense_key(k, &i.dtype, i.shape.len())
+        })
+    };
+    store.t.keys().any(|k| is_raw(k))
+        || overlays
+            .iter()
+            .flat_map(|o| o.t.keys())
+            .any(|k| crate::eng::ov_layer_ok(k) && is_raw(k))
+}
+
 fn validate_store_tensors(
     store: &crate::st::Store,
     checkpoint_dir: &Path,
     config: &ModelConfig,
-) -> Result<OverlayPlan> {
+) -> Result<(OverlayPlan, bool)> {
     // B1/M-B3b: Base store membership selects STQ vs affine (`Loader::has_stq`), then overlays
     // resolve individual affine head tensors (`Q38_DENSE4` -> `ov3` -> base).
     let (plan, overlays) = open_overlay_stores()?;
@@ -217,7 +241,8 @@ fn validate_store_tensors(
         &label,
         store_tensor_desc,
     )?;
-    Ok(plan)
+    let has_raw_dense = has_effective_recipe_b_raw_dense(store, &overlays);
+    Ok((plan, has_raw_dense))
 }
 
 fn inspect_process_profile(
@@ -673,7 +698,8 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     let store = crate::st::Store::try_open_checkpoint(std::sync::Arc::clone(&checkpoint))
         .map_err(RuntimeError::Format)?;
     // B3/M-B3a/M-B3b/R6-B1: Validate effective overlay-resolved head shapes & BF16 dtypes BEFORE loading.
-    let overlay_plan = validate_store_tensors(&store, &spec.checkpoint_dir, &config)?;
+    let (overlay_plan, has_raw_dense) =
+        validate_store_tensors(&store, &spec.checkpoint_dir, &config)?;
     preflight_wave6b_lm_head_metadata(
         w6b.lm_argmax,
         &store,
@@ -685,6 +711,14 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     super::spec_exec::w6_preflight_store(&store, w6d, w6b.hc_pf)?;
     let (incoming_profile, incoming_mcfg, verified_ple) =
         inspect_process_profile(spec, &checkpoint, &store, &config, &overlay_plan)?;
+    super::recipe_b_guards::validate_recipe_b_kernels(
+        incoming_mcfg.norm_zero_centred,
+        has_raw_dense,
+        &super::recipe_b_guards::KernelOptIns::from_open(
+            crate::stq_kern::wave6d_cfg::pinned_env(w6d),
+            &w6b,
+        )?,
+    )?;
 
     // B2/M-mM3/R10-M1/R10-M2/R11-M1: Serialize profile checks, active lease, prefill_m, and load.
     let loaded = load_model_under_lock(

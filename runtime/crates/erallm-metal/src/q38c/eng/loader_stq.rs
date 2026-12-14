@@ -3,6 +3,9 @@ use super::*;
 impl<'a> Loader<'a> {
     /// route A when every part has a 3-bit export, else the 8/4-bit matrix
     pub(crate) fn mat_any(&self, a: &mut Arena, parts: &[String], kslice: Option<usize>) -> M {
+        for p in parts {
+            self.assert_single_tensor_family(p);
+        }
         if parts.iter().all(|p| self.has3(p)) {
             return self.mat3(a, parts);
         }
@@ -48,6 +51,12 @@ impl<'a> Loader<'a> {
     /// Load a dense trellis-w15 STQ matrix (`{base}.{trellis,suh,svh}`) directly via `F_NOCACHE` pread into `Arena`.
     /// Validates implemented rate tier (`K6 n=96`), exact tile dimensions matching `expected_kn`, and exact safetensors payload lengths.
     pub(crate) fn stq_mat(&self, a: &mut Arena, base: &str, expected_kn: (usize, usize)) -> StqM {
+        self.assert_single_tensor_family(base);
+        if !self.has_stq(base) && self.is_raw_dense(base) {
+            let (k, n) = expected_kn;
+            let m = self.raw_bf16_mat(a, &[base.to_string()], &[(n, k)]);
+            return StqM::raw_bf16(m.q, m.k, m.n);
+        }
         let (tn, un, vn) = (
             format!("{base}.trellis"),
             format!("{base}.suh"),
@@ -266,6 +275,14 @@ impl<'a> Loader<'a> {
         all: bool,
         kslice: Option<usize>,
     ) -> M {
+        for p in parts {
+            self.assert_single_tensor_family(p);
+        }
+        // Raw dense parts carry no scales to cross-check, so they load only through the shape-checked `mat_shaped`.
+        assert!(
+            !parts.iter().any(|p| self.is_raw_dense(p)),
+            "{parts:?}: raw dense (CODEC_RAW) parts need exact per-part [N, K] (Loader::mat_shaped)"
+        );
         let metas: Vec<_> = parts.iter().map(|p| self.meta(p, all)).collect();
         let (k, bits0, gs) = (metas[0].1, metas[0].2, metas[0].3);
         assert!(metas.iter().all(|m| m.1 == k && m.2 == bits0 && m.3 == gs));

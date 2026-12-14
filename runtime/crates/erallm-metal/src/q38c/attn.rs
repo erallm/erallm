@@ -157,7 +157,7 @@ pub fn attn_msl_rope(
             "uint j = i % (ROT / 2); float a = pos * INVF[j], c = cos(a), s = sin(a);",
         )
     };
-    let mut s = format!(
+    let mut s = crate::model_cfg::norm_msl(format!(
         r#"
 constant constexpr uint NQ = {nq}, NKV = {nkv}, HD = {hd}, ROT = {rot}, QROWS = {qrows}, ASTR = QROWS + 2 * NKV * HD, TMAX = {tmax};
 constant constexpr float AEPS = {eps:e}f, SCALE = {scale:e}f;
@@ -168,7 +168,7 @@ inline float norm_rope(float v, threadgroup float* buf, threadgroup float* red, 
   float ss = simd_sum(v * v); if (lane == 0) red[sg] = ss;
   threadgroup_barrier(mem_flags::mem_threadgroup);
   float t = 0.0f; for (uint k = 0; k < 8; k++) t += red[k];
-  float n = v * rsqrt(t / float(HD) + AEPS) * bfa(w[i]);
+  float n = v * rsqrt(t / float(HD) + AEPS) * (bfa(w[i]) + NORM_OFF);
   buf[i] = n;
   threadgroup_barrier(mem_flags::mem_threadgroup);
   float o = n;
@@ -187,8 +187,8 @@ inline void norm_rope_128(device const float* src, threadgroup float* dst, threa
   threadgroup_barrier(mem_flags::mem_threadgroup);
   const float t = (red[0] + red[1]) + (red[2] + red[3]);
   const float inv = rsqrt(t / float(HD) + AEPS);
-  const float n0 = v0 * inv * bfa(w[i]);
-  const float n1 = v1 * inv * bfa(w[i + 128u]);
+  const float n0 = v0 * inv * (bfa(w[i]) + NORM_OFF);
+  const float n1 = v1 * inv * (bfa(w[i + 128u]) + NORM_OFF);
   dst[i] = n0;
   dst[i + 128u] = n1;
   threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -206,7 +206,7 @@ inline void norm_rope_128(device const float* src, threadgroup float* dst, threa
         inv = inv.join(", "),
         scale = 1.0 / (hd as f32).sqrt(),
         kvdef = kv_defs()
-    );
+    ));
     // Q38_ATTN_SEP (default on since R71; =0: shared-pass kernels): M > 1 kernels with one key pass per token
     let sep = attn_sep();
     for m in 1..=crate::eng::MMAX {

@@ -35,9 +35,20 @@ pub fn load_head(dev: &Device, ld: &Loader) -> Head {
         ld.raw(&mut a, &names[1]),
         ld.raw(&mut a, &names[2]),
     );
-    let down = ld.mat_any(&mut a, &[format!("{x}input_mix_weight_down")], Some(1024));
-    let up = ld.mat_any(&mut a, &[format!("{x}input_mix_weight_up")], None);
+    let down = ld.mat_any_shaped(
+        &mut a,
+        &[format!("{x}input_mix_weight_down")],
+        &[(cfg.hc_lr, cfg.h())],
+        Some(1024),
+    );
+    let up = ld.mat_any_shaped(
+        &mut a,
+        &[format!("{x}input_mix_weight_up")],
+        &[(cfg.h(), cfg.hc_lr)],
+        None,
+    );
     let norm = ld.raw(&mut a, &format!("{x}hc_norm.weight"));
+    ld.assert_single_tensor_family("language_model.lm_head");
     if ld.has_stq("language_model.lm_head") {
         let base = "language_model.lm_head";
         let lcap = ld.bytes_of(&format!("{base}.trellis"))
@@ -654,6 +665,7 @@ pub struct Q4Ples1Gpu {
     pub mu_scale: Buffer,
     pub code_bytes: u32,
     pub shard_rows: u32,
+    pub num_shards: u32,
     pub flags: u32,
     pub total_rows: u32,
     pub weight_scale: f32,
@@ -743,18 +755,33 @@ impl Q4Ples1Gpu {
             (tbl.header.head_mean_scale.len() * 4) as u64,
             opt,
         );
+        let scales_delta = u32::try_from(sview.delta).expect("Q4PLES1 scales_delta exceeds u32");
+        let total_rows =
+            u32::try_from(tbl.header.total_rows).expect("Q4PLES1 total_rows exceeds u32");
+        assert!(
+            scales_delta.checked_add(total_rows).is_some(),
+            "Q4PLES1 scales_delta + total_rows exceeds u32"
+        );
+        let code_bytes =
+            u32::try_from(tbl.header.code_bytes).expect("Q4PLES1 code_bytes exceeds u32");
+        let shard_rows = u32::try_from(tbl.shard_rows).expect("Q4PLES1 shard_rows exceeds u32");
+        assert!(
+            shard_rows.checked_mul(code_bytes).is_some(),
+            "Q4PLES1 shard_rows * code_bytes exceeds u32"
+        );
         Self {
             code_shards,
             scales_buf,
-            scales_delta: sview.delta as u32,
+            scales_delta,
             mult_mask,
             scale_lo_step,
             mu_fp8,
             mu_scale,
-            code_bytes: tbl.header.code_bytes as u32,
-            shard_rows: tbl.shard_rows as u32,
+            code_bytes,
+            shard_rows,
+            num_shards: u32::try_from(tbl.num_shards).expect("Q4PLES1 num_shards exceeds u32"),
             flags: tbl.header.flags,
-            total_rows: tbl.header.total_rows as u32,
+            total_rows,
             weight_scale: tbl.header.weight_scale,
         }
     }

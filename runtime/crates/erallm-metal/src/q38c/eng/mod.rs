@@ -80,6 +80,10 @@ impl M {
             fr: false,
         }
     }
+    /// Raw BF16 row-major `[n][k]` matrix at `q` (`CODEC_RAW` BF16 `{base}.weight`; also the BF16 router `rtr16`).
+    pub const fn is_bf16(&self) -> bool {
+        self.bits == 16
+    }
 }
 /// Dense trellis-w15 STQ projection in a layer/head Metal arena (`trellis` u16 [IT, OT, rate_n], `suh` f16 [K], `svh` f16 [N]).
 #[derive(Clone, Copy, Debug)]
@@ -90,6 +94,22 @@ pub struct StqM {
     pub k: usize,
     pub n: usize,
     pub rate_n: usize,
+}
+impl StqM {
+    /// Recipe B raw BF16 trunk projection: `trellis` holds the BF16 `[n][k]` weight, `suh` / `svh` unused, `rate_n == 0`.
+    pub const fn raw_bf16(w: u64, k: usize, n: usize) -> StqM {
+        StqM {
+            trellis: w,
+            suh: 0,
+            svh: 0,
+            k,
+            n,
+            rate_n: 0,
+        }
+    }
+    pub const fn is_raw(&self) -> bool {
+        self.rate_n == 0
+    }
 }
 /// Contiguous ragged STQ routed-MoE pool offsets in a layer Metal arena (`em_g[512]`, `em_d[512]` independent for arm3b).
 #[derive(Clone, Copy, Debug)]
@@ -270,7 +290,7 @@ fn nibble_perm(q: &mut [u8]) {
 /// Q38_OV_LAYERS=a-b: the overlays (Q38_DENSE4 / Q38_DENSE3) apply to main layers a..=b only (head / MTP: never filtered)
 /// Q38_E8P_CFG (E8P v3 overlay, e8p_manifest.json configs; Q38_OV_LAYERS wins when both are set):
 ///   57G = layers 1..=36 E8P, 0 and 37..=47 the checkpoint's 4-bit experts; 52G (or unset) = every layer the overlay holds
-fn ov_layer_ok(name: &str) -> bool {
+pub(crate) fn ov_layer_ok(name: &str) -> bool {
     let r = match (
         std::env::var("Q38_OV_LAYERS"),
         std::env::var("Q38_E8P_CFG").as_deref(),
@@ -372,9 +392,11 @@ pub struct Enc<'a> {
     prefill_mode: std::cell::Cell<bool>,
 }
 
+pub mod bf16d;
 mod enc_dispatch;
 mod enc_hc;
 mod enc_ops;
+mod enc_ple;
 mod enc_prefill;
 mod enc_prefill_moe;
 mod enc_qsa_wave3;
@@ -397,8 +419,11 @@ mod flags;
 mod kern;
 mod layer_load;
 mod loader;
+mod loader_bf16;
 mod loader_stq;
 mod msl;
+#[cfg(test)]
+mod recipe_b_tests;
 mod scratch;
 mod state_util;
 mod sync_prof;

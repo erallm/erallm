@@ -53,8 +53,8 @@ pub const Q4PLES1_FLAG_VALIN_UNIT_NORM: u32 = 2;
 pub const Q4PLES1_FLAG_UNIFORM_F: u32 = 4;
 /// Maximum bytes per zero-copy Metal `codes` shard (`< 4 GiB` so every `local_row * code_bytes` fits in `u32`).
 pub const Q4PLES1_MAX_SHARD_BYTES: usize = 3_600_000_000;
-/// Maximum Metal buffer shards bound to `k_ple_spec1_unif` (`4 x 3.60 GB = 14.4 GB` max).
-pub const Q4PLES1_MAX_SHARDS: usize = 4;
+/// Maximum Metal buffer shards bound to `k_ple_spec1_unif` (`8 x 3.60 GB = 28.8 GB` max, covering 6-bit & 8-bit PLE).
+pub const Q4PLES1_MAX_SHARDS: usize = 8;
 /// Apple Silicon VM page alignment for zero-copy `new_buffer_with_bytes_no_copy`.
 pub const Q4PLES1_PAGE_ALIGN: usize = 16384;
 
@@ -567,7 +567,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-pub use ngram::{emb_q_msl, ple_msl, ple_msl_cfg, Ngram};
+pub use ngram::{emb_q_msl, ple_msl, ple_msl_cfg, Ngram, K_ARGMAX_MSL};
 pub use table::{
     decode_q4ples1_row_bf16_u16, decode_q4ples1_row_f32, decode_q4ples1_row_f32_gpu_sim,
     pack_q4ples1_codes, plan_code_shards, validate_token, validate_tokens, PleMmapView,

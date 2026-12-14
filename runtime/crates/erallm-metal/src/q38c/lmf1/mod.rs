@@ -31,6 +31,7 @@ pub const NTG_HIST: usize = (V + 1023) / 1024; // 243
 pub const NTG_RESCORE: usize = TOPK / 8; // 256
 pub const NTG_DENSE: usize = 640;
 
+mod dense_head;
 mod frt1;
 mod msl;
 mod msl_argmax;
@@ -40,6 +41,7 @@ mod tests_argmax;
 #[cfg(all(test, target_os = "macos"))]
 mod tests_frt1_gpu;
 
+pub use dense_head::DenseLmHead;
 pub use frt1::Frt1;
 use frt1::{fwht128, sign128};
 use metal::*;
@@ -54,11 +56,13 @@ pub use msl_argmax::{
 };
 pub use stq_head::StqLmHead;
 
-/// the greedy lm_head of the drivers: lmh38 (certified exact pruning), FRT1 top-K + exact aff8 (Q38_LMH=frt1), or STQ-K6
+/// the greedy lm_head of the drivers: lmh38 (certified exact pruning), FRT1 top-K + exact aff8 (Q38_LMH=frt1), STQ-K6,
+/// or the exact dense affine-8 head (`k_lm` + `k_argmax`) for geometries the pruned heads do not support (Recipe B)
 pub enum Lm {
     L38(lmh38::Lmh38),
     F1(Frt1),
     Stq(StqLmHead),
+    Dense(DenseLmHead),
 }
 impl Lm {
     pub fn encode(
@@ -73,6 +77,7 @@ impl Lm {
             Lm::L38(l) => l.encode(e, x, x_off, out, out_off),
             Lm::F1(f) => f.encode(e, x, x_off, out, out_off),
             Lm::Stq(s) => s.encode(e, x, x_off, out, out_off),
+            Lm::Dense(h) => h.encode(e, x, x_off, out, out_off),
         }
     }
     /// M = 1 MTP draft lm_head: STQ uses FRT1-g128 top-128 + exact STQ-K6 block rescore; aff8 delegates to `encode`.
@@ -112,7 +117,7 @@ impl Lm {
         match self {
             Lm::F1(f) => f.encode_phat(e, out, off),
             Lm::Stq(s) => s.encode_phat(e, out, off),
-            Lm::L38(_) => panic!("Q38_MTP_DYN needs Q38_LMH=frt1 or STQ lm_head"),
+            Lm::L38(_) | Lm::Dense(_) => panic!("Q38_MTP_DYN needs Q38_LMH=frt1 or STQ lm_head"),
         }
     }
     /// encode_m with the R51 S2 gate (FRT1 and STQ; lmh38 runs unmasked)

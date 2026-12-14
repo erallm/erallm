@@ -121,7 +121,7 @@ pub fn qsa_msl_rope_cfg_topk(
         "const uint j = i % (ROT / 2); const float a = pos * INVF[j], c = cos(a), s = sin(a);"
     };
     let _ = (nw, idx_kvh);
-    format!(
+    crate::model_cfg::norm_msl(format!(
         r#"
 constant constexpr uint IXH = {idx_nh}, IXD = {idx_hd}, IXR = {idx_cr}, IX_IN_D = {d}u, IX_IN_W = {d_w}u, IX_IN_G64 = {d_g64}u, IX_OUT = {ix_out}u, IXTOPK = {tk}, IXSCW = {scw};
 // y[t][IX_OUT] = index_qk_proj x[t] (MLX aff8 g64: w u32 [IX_OUT][IX_IN_W], s / b bf16 [IX_OUT][IX_IN_G64]); grid (IX_OUT/8, M) x 256:
@@ -148,7 +148,7 @@ inline float ix_norm_rope(float v, threadgroup float* buf, threadgroup float* re
   const float ss = simd_sum(v * v); if (lane == 0) red[sg] = ss;
   threadgroup_barrier(mem_flags::mem_threadgroup);
   const float t = (red[0] + red[1]) + (red[2] + red[3]);
-  const float n = v * rsqrt(t / float(IXD) + AEPS) * bfa(w[i]);
+  const float n = v * rsqrt(t / float(IXD) + AEPS) * (bfa(w[i]) + NORM_OFF);
   buf[i] = n;
   threadgroup_barrier(mem_flags::mem_threadgroup);
   float o = n;
@@ -447,7 +447,7 @@ kernel void k_ix_score_pf(device const float* iq [[buffer(0)]], device const flo
   }}
 }}
 "#
-    )
+    ))
 }
 
 /// R72-2 Q38_IXTOPK3 (default on when Q38_TMAX <= 32768, i.e. cnt <= 8192; =0: k_ix_topk2; =1 asserts the TMAX bound): k_ix_topk3 = k_ix_topk2's result (identical sel[]) with

@@ -130,7 +130,13 @@ fn q4ples1_fp8_and_q4ples1_split_plane_roundtrip() {
     // 2. Test 2.06 / 3.06 / 4.06 bpp synthetic packed rows (head_dim=128) against independent
     //    tail-biting shift-register reference + Valin unit-norm + BF16 rounding + FP8 E4M3FN mean.
     let head_dim = 128usize;
-    let tiers: [(usize, usize, f64); 3] = [(32, 32, 2.0625), (48, 48, 3.0625), (64, 64, 4.0625)];
+    // (96, 96, 6.0625): Recipe B Q4PLES1 code_bits=768 (6 fresh bits per element).
+    let tiers: [(usize, usize, f64); 4] = [
+        (32, 32, 2.0625),
+        (48, 48, 3.0625),
+        (64, 64, 4.0625),
+        (96, 96, 6.0625),
+    ];
     for (code_bytes, nw, expect_bpp) in tiers {
         let (mult, mask) = crate::stq::trellis_w15_pair(nw).expect("trellis pair");
         let bpe = (code_bytes * 8) / head_dim;
@@ -377,9 +383,17 @@ fn q4ples1_python_golden_0ulp_exact_all_four_rates() {
         assert_eq!(sview.page_offset + sview.delta, tbl.header.scales_offset);
     }
 
-    // Verify full 35B scale sharding geometry (160,003,584 rows) fits in <= 4 page-aligned <3.6 GB shards.
+    // Verify full 35B scale sharding geometry (160,003,584 rows) fits in <= 8 page-aligned <3.6 GB shards
+    // (including Recipe B 6-bit 96B = 5 shards and 8-bit 128B = 6 shards).
     let total_rows_35b = 160_003_584usize;
-    for (cb, expect_shards) in [(32usize, 2usize), (48, 3), (64, 3), (88, 4)] {
+    for (cb, expect_shards) in [
+        (32usize, 2usize),
+        (48, 3),
+        (64, 3),
+        (88, 4),
+        (96, 5),
+        (128, 6),
+    ] {
         let (sr, ns) = plan_code_shards(total_rows_35b, cb).expect("plan_code_shards 35B");
         assert_eq!(ns, expect_shards, "cb={cb}");
         assert_eq!(
@@ -411,5 +425,207 @@ fn q4ples1_python_golden_0ulp_exact_all_four_rates() {
             (sv.page_len as u64) < 200_000_000,
             "scales plane should be ~160 MB"
         );
+    }
+    // Row counts exceeding u32::MAX must fail closed before shader u32 indexing.
+    assert!(plan_code_shards((u32::MAX as usize) + 1, 3).is_err());
+}
+
+/// Recipe B: Q4PLES1 6-bpp (code_bits=768 for 35B head_dim=128; code_bits=960 for 125B head_dim=160)
+/// through the production 8-shard GPU kernel `k_ple_spec1_unif_8s` exercising ALL 8 shards (0..=7,
+/// including shards 6-7), verified bit-exact against both the GPU FP32 mirror and legacy `k_ple_spec1_unif`,
+/// and 0-ULP exact against the CPU BF16 decoder.
+#[test]
+fn q4ples1_code_bits_768_gpu_kernel_matches_cpu_decoder() {
+    use metal::{CompileOptions, Device, MTLResourceOptions, MTLSize};
+    let Some(dev) = Device::system_default() else {
+        eprintln!("no Metal device; skipping");
+        return;
+    };
+    let nh = 16usize;
+    let flags = Q4PLES1_FLAG_MEAN_FP8 | Q4PLES1_FLAG_VALIN_UNIT_NORM | Q4PLES1_FLAG_UNIFORM_F;
+    let mm: Vec<(u32, u32)> = (0..nh)
+        .map(|h| crate::stq::trellis_w15_pair(64 + 2 * h).expect("trellis pair"))
+        .collect();
+    let ls: Vec<(f32, f32)> = (0..nh).map(|h| (-3.2 + 0.05 * h as f32, 0.025)).collect();
+    let mu_sc: Vec<f32> = (0..nh).map(|h| (0.1 + 0.01 * h as f32) / 448.0).collect();
+    let scales: Vec<u8> = (0..nh).map(|h| (100 + 9 * h) as u8).collect();
+    let wscale = 0.5f32;
+    let opts = CompileOptions::new();
+    opts.set_fast_math_enabled(false);
+    let lib_8s = dev
+        .new_library_with_source(&crate::eng::bf16d::bf16d_msl(), &opts)
+        .unwrap_or_else(|e| panic!("bf16d MSL: {e}"));
+    let ps_8s = dev
+        .new_compute_pipeline_state_with_function(
+            &lib_8s
+                .get_function(crate::eng::bf16d::K_PLE_SPEC1_UNIF_8S, None)
+                .unwrap(),
+        )
+        .unwrap();
+    let lib_4s_35b = dev
+        .new_library_with_source(
+            &crate::stq_kern::stq_msl_for(&crate::model_cfg::ModelCfg::qwen4_35b()),
+            &opts,
+        )
+        .unwrap_or_else(|e| panic!("STQ 35B MSL: {e}"));
+    let ps_4s_35b = dev
+        .new_compute_pipeline_state_with_function(
+            &lib_4s_35b.get_function("k_ple_spec1_unif", None).unwrap(),
+        )
+        .unwrap();
+    let lib_4s_125b = dev
+        .new_library_with_source(
+            &crate::stq_kern::stq_msl_for(&crate::model_cfg::ModelCfg::qwen38_125b()),
+            &opts,
+        )
+        .unwrap_or_else(|e| panic!("STQ 125B MSL: {e}"));
+    let ps_4s_125b = dev
+        .new_compute_pipeline_state_with_function(
+            &lib_4s_125b.get_function("k_ple_spec1_unif", None).unwrap(),
+        )
+        .unwrap();
+    let sh = MTLResourceOptions::StorageModeShared;
+    let b =
+        |p: *const std::ffi::c_void, n: usize| dev.new_buffer_with_data(p, n.max(16) as u64, sh);
+    let rows: Vec<u32> = (0..nh as u32).collect();
+    let rows_b = b(rows.as_ptr() as _, 4 * nh);
+    let mm_flat: Vec<u32> = mm.iter().flat_map(|&(m, k)| [m, k]).collect();
+    let mm_b = b(mm_flat.as_ptr() as _, 4 * mm_flat.len());
+    let ls_flat: Vec<f32> = ls.iter().flat_map(|&(l, s)| [l, s]).collect();
+    let ls_b = b(ls_flat.as_ptr() as _, 4 * ls_flat.len());
+    let scales_b = b(scales.as_ptr() as _, scales.len());
+    let musc_b = b(mu_sc.as_ptr() as _, 4 * nh);
+    let ctl = [0u32; 4];
+    let ctl_b = b(ctl.as_ptr() as _, 16);
+    let q = dev.new_command_queue();
+
+    // Test both 35B (head_dim=128, code_bytes=96) and 125B (head_dim=160, code_bytes=120) with
+    // shard_rows = 2 so all 8 shards (0..=7, including shards 6 and 7) carry live distinct rows.
+    for (head_dim, code_bytes) in [(128usize, 96usize), (160usize, 120usize)] {
+        let bpe = code_bytes * 8 / head_dim;
+        assert_eq!(bpe, 6);
+        let mu_fp8: Vec<u8> = (0..nh * head_dim)
+            .map(|i| {
+                f32_to_fp8_e4m3fn(
+                    ((i % head_dim) as f32 - 64.0) * (1.0 + (i / head_dim) as f32 * 0.1),
+                )
+            })
+            .collect();
+        let mut codes = Vec::with_capacity(nh * code_bytes);
+        for h in 0..nh {
+            let fresh: Vec<u32> = (0..head_dim)
+                .map(|d| ((d * 29 + h * 7 + 5) as u32 ^ (d as u32 >> 2)) & ((1 << bpe) - 1))
+                .collect();
+            codes.extend(pack_q4ples1_codes(&fresh, code_bytes, head_dim));
+        }
+        let shard_rows = 2usize; // 16 rows / 2 = 8 active shards (0..=7)
+        let shard_bufs: Vec<_> = (0..8)
+            .map(|s| {
+                let slice = &codes[s * shard_rows * code_bytes..(s + 1) * shard_rows * code_bytes];
+                b(slice.as_ptr() as _, slice.len())
+            })
+            .collect();
+        let mu_b = b(mu_fp8.as_ptr() as _, mu_fp8.len());
+        let emb_init = vec![f32::NAN; nh * head_dim];
+        let emb_b = b(emb_init.as_ptr() as _, 4 * emb_init.len());
+        let cfg0 = [code_bytes as u32, shard_rows as u32, 1, 0];
+        let cfg1 = [flags, nh as u32, wscale.to_bits(), head_dim as u32];
+        let cb = q.new_command_buffer();
+        let e = cb.new_compute_command_encoder();
+        e.set_compute_pipeline_state(&ps_8s);
+        for (i, sb) in shard_bufs[..4].iter().enumerate() {
+            e.set_buffer(i as u64, Some(sb), 0);
+        }
+        e.set_buffer(4, Some(&scales_b), 0);
+        e.set_buffer(5, Some(&rows_b), 0);
+        e.set_buffer(6, Some(&mm_b), 0);
+        e.set_buffer(7, Some(&ls_b), 0);
+        e.set_buffer(8, Some(&mu_b), 0);
+        e.set_buffer(9, Some(&musc_b), 0);
+        e.set_buffer(10, Some(&emb_b), 0);
+        e.set_buffer(11, Some(&ctl_b), 0);
+        e.set_bytes(12, 16, cfg0.as_ptr() as *const _);
+        e.set_bytes(13, 16, cfg1.as_ptr() as *const _);
+        for (i, sb) in shard_bufs[4..].iter().enumerate() {
+            e.set_buffer((14 + i) as u64, Some(sb), 0);
+        }
+        e.dispatch_thread_groups(MTLSize::new(nh as u64, 1, 1), MTLSize::new(32, 1, 1));
+        e.end_encoding();
+        cb.commit();
+        cb.wait_until_completed();
+        let got =
+            unsafe { std::slice::from_raw_parts(emb_b.contents() as *const f32, nh * head_dim) };
+
+        // Verify bit-exact parity against legacy 4-shard `k_ple_spec1_unif` for BOTH 35B (128) and 125B (160).
+        {
+            let ps_4s = if head_dim == 128 {
+                &ps_4s_35b
+            } else {
+                &ps_4s_125b
+            };
+            let codes_b = b(codes.as_ptr() as _, codes.len());
+            let emb4_b = b(emb_init.as_ptr() as _, 4 * emb_init.len());
+            let cfg0_4 = [code_bytes as u32, nh as u32, 1, 0];
+            let cfg1_4 = [flags, nh as u32, wscale.to_bits(), 0];
+            let cb4 = q.new_command_buffer();
+            let e4 = cb4.new_compute_command_encoder();
+            e4.set_compute_pipeline_state(ps_4s);
+            for i in 0..4 {
+                e4.set_buffer(i, Some(&codes_b), 0);
+            }
+            e4.set_buffer(4, Some(&scales_b), 0);
+            e4.set_buffer(5, Some(&rows_b), 0);
+            e4.set_buffer(6, Some(&mm_b), 0);
+            e4.set_buffer(7, Some(&ls_b), 0);
+            e4.set_buffer(8, Some(&mu_b), 0);
+            e4.set_buffer(9, Some(&musc_b), 0);
+            e4.set_buffer(10, Some(&emb4_b), 0);
+            e4.set_buffer(11, Some(&ctl_b), 0);
+            e4.set_bytes(12, 16, cfg0_4.as_ptr() as *const _);
+            e4.set_bytes(13, 16, cfg1_4.as_ptr() as *const _);
+            e4.dispatch_thread_groups(MTLSize::new(nh as u64, 1, 1), MTLSize::new(32, 1, 1));
+            e4.end_encoding();
+            cb4.commit();
+            cb4.wait_until_completed();
+            let got4 = unsafe {
+                std::slice::from_raw_parts(emb4_b.contents() as *const f32, nh * head_dim)
+            };
+            for idx in 0..nh * head_dim {
+                assert_eq!(
+                    got[idx].to_bits(),
+                    got4[idx].to_bits(),
+                    "hd={head_dim} 8-shard vs 4-shard mismatch at idx={idx}"
+                );
+            }
+        }
+
+        for h in 0..nh {
+            let row_codes = &codes[h * code_bytes..(h + 1) * code_bytes];
+            let mu = &mu_fp8[h * head_dim..(h + 1) * head_dim];
+            let (m, k) = mm[h];
+            let (lo, st) = ls[h];
+            let cpu = decode_q4ples1_row_f32(
+                row_codes, scales[h], head_dim, m, k, lo, st, mu, mu_sc[h], flags, wscale,
+            );
+            let sim = decode_q4ples1_row_f32_gpu_sim(
+                row_codes, scales[h], head_dim, m, k, lo, st, mu, mu_sc[h], flags, wscale,
+            );
+            for d in 0..head_dim {
+                let g = got[h * head_dim + d];
+                assert!(g.is_finite(), "hd={head_dim} h={h} d={d}: GPU wrote {g}");
+                assert_eq!(
+                    g.to_bits(),
+                    sim[d].to_bits(),
+                    "hd={head_dim} h={h} d={d}: GPU {g} vs f32 mirror {}",
+                    sim[d]
+                );
+                assert_eq!(
+                    (g / wscale).to_bits() >> 16,
+                    (cpu[d] / wscale).to_bits() >> 16,
+                    "hd={head_dim} h={h} d={d}: GPU {g} vs CPU BF16 {}",
+                    cpu[d]
+                );
+            }
+        }
     }
 }

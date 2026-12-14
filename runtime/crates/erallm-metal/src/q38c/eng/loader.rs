@@ -253,6 +253,13 @@ impl<'a> Loader<'a> {
     pub(crate) fn rtr16(&self, a: &mut Arena, name: &str) -> Option<M> {
         let cfg = crate::model_cfg::global_cfg();
         let (st, files, key) = self.rtr16_src(name)?;
+        let base = key.strip_suffix(".weight").unwrap_or(&key);
+        Self::assert_single_tensor_family_in(st, base);
+        assert!(
+            !st.t.contains_key(&format!("{base}.scales"))
+                && !st.t.contains_key(&format!("{base}.biases")),
+            "{name}: BF16 router conflicts with affine .scales/.biases in the selected store"
+        );
         let i = st.info(&key);
         assert!(
             i.shape == [ne(), cfg.d],
@@ -261,7 +268,16 @@ impl<'a> Loader<'a> {
             cfg.d,
             i.shape
         );
-        let (o, d) = a.alloc(i.end - i.start);
+        let want_bytes = ne()
+            .checked_mul(cfg.d)
+            .and_then(|e| e.checked_mul(2))
+            .expect("BF16 router byte size overflow");
+        let got_bytes = i.end.checked_sub(i.start).unwrap_or(usize::MAX);
+        assert_eq!(
+            got_bytes, want_bytes,
+            "{name}: BF16 router payload {got_bytes} bytes, expected {want_bytes}"
+        );
+        let (o, d) = a.alloc(want_bytes);
         files[i.file].read_exact_at(d, i.start as u64).unwrap();
         Some(M {
             q: o,

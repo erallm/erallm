@@ -1,9 +1,10 @@
-# EraLLM Metal MSL manifest (SHA-256, 44 files).
+# EraLLM Metal MSL manifest (SHA-256, 46 files).
 # Paths are relative to a dump root:
 #   qwen4_35b/*  erallm check --dump-msl <root>/qwen4_35b --arch qwen4-35b
 #   qwen3_8/*    erallm check --dump-msl <root>/qwen3_8 --arch qwen3.8   (separate process)
 #   shaders/*    runtime/crates/erallm-metal/shaders/*.metal
-# All 44 entries are byte-identical to the frozen upstream reference generators.
+# The 44 legacy entries are byte-identical to the frozen upstream reference generators; the
+# 2 bf16d.metal entries are the Recipe B raw BF16 dense library (same source for both arches).
 # Verify with runtime/crates/erallm-metal/shaders/verify_msl_manifest.sh (0 GPU).
 # Offline compile gate: xcrun metal -std=metal3.2 -Wall -Wextra -Werror -fno-fast-math.
 # Exception: gdnw.metal and main.metal add -Wno-unused-parameter. The only
@@ -12,6 +13,7 @@
 # Known legacy tokens inside generated MSL comments and identifiers (EVORUN_METAL_*,
 # k_ple_spec1_unif, SPEC1, Sushi) are retained to preserve byte identity; they are
 # not part of any public interface.
+625c59ca6be95bf042caaa33c7e71752642b914869a20e535e2e729f38be2e7d  qwen3_8/bf16d.metal
 5ead0cbed41b0afb4c1196afb9bc295efff2e02e3069c0f70d52594a1b8567e1  qwen3_8/gdnw.metal
 ad7d8fe6a9c8fa58881b8097972f901eb0ce5faf995fadd562f78030e2759fe7  qwen3_8/hc2.metal
 3743f5eb73e5d8edbb80dbefd49532ae747b98d7896181bfc1032111d397fe6b  qwen3_8/hc2_mma16.metal
@@ -31,6 +33,7 @@ e6b0918f69cbf1cf0652bb5d0f67e6288b07cf1188272d89cedfc2a7666ec441  qwen3_8/wave6a
 fdeefdfc323656599da4b297ce526b5590224cada45a723203693781c9fae763  qwen3_8/wave6g_gdn_wy.metal
 83d10ed9056e3147e4ea53e50b6f7135ce1588cbc1896789416df09d3a494532  qwen3_8/wave6h_decode.metal
 3b276ea6c246fc9cda59923f8f7162570576a21165c5ba803be37c5507e516f5  qwen3_8/wave6i_mps_pf.metal
+625c59ca6be95bf042caaa33c7e71752642b914869a20e535e2e729f38be2e7d  qwen4_35b/bf16d.metal
 3b1cfb6b0cf770c3c754483cb26985e1a6b0c9d41c0f50b038ebf61946b573e0  qwen4_35b/gdnw.metal
 9ac7e25b59ac7fc59ba7f32deb08d9372ec1f8881ec14f13bacb95620b002e21  qwen4_35b/hc2.metal
 828590761cfec4faa36dc3d6a1694bd4090640b2ee8f1434bc65577d956d81a0  qwen4_35b/hc2_mma16.metal

@@ -240,14 +240,31 @@ pub fn load_layer_at(dev: &Device, ld: &Loader, p: &str, l: usize, linear: bool)
     let s = |n: &str| format!("{p}{n}");
     let hc = |a: &mut Arena, w: &str| {
         let mut hcw = HcW {
-            down: ld.mat_any(a, &[s(&format!("{w}.input_mix_weight_down"))], Some(1024)),
-            up: ld.mat_any(a, &[s(&format!("{w}.input_mix_weight_up"))], None),
+            down: ld.mat_any_shaped(
+                a,
+                &[s(&format!("{w}.input_mix_weight_down"))],
+                &[(hc_lr, h)],
+                Some(1024),
+            ),
+            up: ld.mat_any_shaped(
+                a,
+                &[s(&format!("{w}.input_mix_weight_up"))],
+                &[(h, hc_lr)],
+                None,
+            ),
             norm: ld.raw(a, &s(&format!("{w}.hc_norm.weight"))),
             inj: ld.raw(a, &s(&format!("{w}.block_inject_weight.weight"))),
             cm: false,
         };
         // Track 10 HC 5->2: the 8-bit down / up re-laid chunk-major for k_hc2_*_a8 (the old 5-kernel path cannot read it)
-        if hc2_on() && hcw.down.bits == 8 && hcw.up.bits == 8 && !hcw.down.fr && !hcw.up.fr {
+        // zero-centred norms (Recipe B) stay on the generic HC path: the HC2 / MMA8 kernels read folded `bf16(1 + w)` gammas
+        if hc2_on()
+            && !cfg.norm_zero_centred
+            && hcw.down.bits == 8
+            && hcw.up.bits == 8
+            && !hcw.down.fr
+            && !hcw.up.fr
+        {
             assert!(
                 hcw.down.n == hc_lr && hcw.down.k == 1024 && hcw.up.n == h && hcw.up.k == hc_lr,
                 "hc2 shape mismatch: down ({},{}) up ({},{}) vs hc_lr={hc_lr} h={h}",
@@ -272,7 +289,9 @@ pub fn load_layer_at(dev: &Device, ld: &Loader, p: &str, l: usize, linear: bool)
     let (mut stq_gdn, mut stq_attn) = (None, None);
     let mix = if linear {
         let la = |n: &str| s(&format!("linear_attn.{n}"));
-        let (inp, ab, out) = if ld.has_stq(&la("in_proj_qkv")) {
+        // GDN a | b: one [gdn_vh, d] row block each (raw BF16 parts are shape-checked per part)
+        let gab_shapes = [(cfg.gdn_vh, d), (cfg.gdn_vh, d)];
+        let (inp, ab, out) = if ld.has_trunk(&la("in_proj_qkv")) {
             stq_gdn = Some(StqMixGdn {
                 qkv: ld.stq_mat(&mut a, &la("in_proj_qkv"), (d, cfg.gdn_ch())),
                 z: ld.stq_mat(&mut a, &la("in_proj_z"), (d, cfg.gdn_vd())),
@@ -280,7 +299,12 @@ pub fn load_layer_at(dev: &Device, ld: &Loader, p: &str, l: usize, linear: bool)
             });
             (
                 M::empty(),
-                Some(ld.mat(&mut a, &[la("in_proj_a"), la("in_proj_b")], false, None)),
+                Some(ld.mat_shaped(
+                    &mut a,
+                    &[la("in_proj_a"), la("in_proj_b")],
+                    &gab_shapes,
+                    None,
+                )),
                 M::empty(),
             )
         } else {
@@ -288,7 +312,12 @@ pub fn load_layer_at(dev: &Device, ld: &Loader, p: &str, l: usize, linear: bool)
             let (inp, ab) = if ld.has3(&la("in_proj_qkv")) && !ld.has3(&la("in_proj_a")) {
                 (
                     ld.mat3(&mut a, &[la("in_proj_qkv"), la("in_proj_z")]),
-                    Some(ld.mat(&mut a, &[la("in_proj_a"), la("in_proj_b")], false, None)),
+                    Some(ld.mat_shaped(
+                        &mut a,
+                        &[la("in_proj_a"), la("in_proj_b")],
+                        &gab_shapes,
+                        None,
+                    )),
                 )
             } else {
                 (
@@ -341,7 +370,7 @@ pub fn load_layer_at(dev: &Device, ld: &Loader, p: &str, l: usize, linear: bool)
         }
     } else {
         let sa = |n: &str| s(&format!("self_attn.{n}"));
-        let (inp, out) = if ld.has_stq(&sa("q_proj")) {
+        let (inp, out) = if ld.has_trunk(&sa("q_proj")) {
             stq_attn = Some(StqMixAttn {
                 q: ld.stq_mat(&mut a, &sa("q_proj"), (d, cfg.qsa_qrows())),
                 k: ld.stq_mat(&mut a, &sa("k_proj"), (d, cfg.qsa_kvrows())),
@@ -368,7 +397,8 @@ pub fn load_layer_at(dev: &Device, ld: &Loader, p: &str, l: usize, linear: bool)
         {
             let ip = |n: &str| sa(&format!("indexer.{n}"));
             let ix_out = cfg.idx_qk_out();
-            if ld.has_stq(&ip("index_qk_proj")) {
+            ld.assert_single_tensor_family(&ip("index_qk_proj"));
+            if ld.has_trunk(&ip("index_qk_proj")) {
                 Some(IxW {
                     w: 0,
                     s: 0,
@@ -445,13 +475,30 @@ pub fn load_layer_at(dev: &Device, ld: &Loader, p: &str, l: usize, linear: bool)
             m("gate")
         );
     }
-    let (rsh, rtr, sdn, stq_shx) = if ld.has_stq(&m("shared_expert.gate_proj")) {
-        let r = r16.unwrap_or_else(|| ld.mat(&mut a, &[m("gate")], false, None));
+    let (rsh, rtr, sdn, stq_shx) = if ld.has_trunk(&m("shared_expert.gate_proj")) {
+        assert!(
+            stq_moe,
+            "{}: STQ/raw BF16 shared_expert requires STQ routed MoE experts",
+            m("shared_expert")
+        );
+        let r = r16.unwrap_or_else(|| {
+            panic!(
+                "{}: STQ/raw BF16 shared_expert requires BF16 router ({}gate.weight)",
+                m("shared_expert"),
+                m("")
+            )
+        });
         let shx = StqShx {
             gate: ld.stq_mat(&mut a, &m("shared_expert.gate_proj"), (d, sh_i)),
             up: ld.stq_mat(&mut a, &m("shared_expert.up_proj"), (d, sh_i)),
             down: ld.stq_mat(&mut a, &m("shared_expert.down_proj"), (sh_i, d)),
         };
+        let raw_shx = shx.gate.is_raw() || shx.up.is_raw() || shx.down.is_raw();
+        assert!(
+            !raw_shx || (shx.gate.is_raw() && shx.up.is_raw() && shx.down.is_raw()),
+            "{}: shared_expert gate/up/down cannot mix raw BF16 and STQ",
+            m("shared_expert")
+        );
         (M::empty(), Some(r), M::empty(), Some(shx))
     } else {
         let (rsh, rtr) = if let Some(r) = r16 {
@@ -527,9 +574,35 @@ pub fn load_layer_at(dev: &Device, ld: &Loader, p: &str, l: usize, linear: bool)
         )
     };
     let sgw = ld.raw(&mut a, &m("shared_expert_gate.weight"));
-    let ple = if ld.st.t.contains_key(&s("ple.key_proj.weight")) || ld.has_stq(&s("ple.key_proj")) {
-        let pp = |n: &str| s(&format!("ple.{n}"));
-        let (kv, stq_kv) = if ld.has_stq(&pp("key_proj")) {
+    let pp = |n: &str| s(&format!("ple.{n}"));
+    ld.assert_single_tensor_family(&pp("key_proj"));
+    ld.assert_single_tensor_family(&pp("value_proj"));
+    let has_stq_any = |base: &str| {
+        ld.st.t.contains_key(&format!("{base}.trellis"))
+            || ld.st.t.contains_key(&format!("{base}.suh"))
+            || ld.st.t.contains_key(&format!("{base}.svh"))
+    };
+    let has_proj_any =
+        |base: &str| ld.st.t.contains_key(&format!("{base}.weight")) || has_stq_any(base);
+    let (has_pk, has_pv) = (
+        has_proj_any(&pp("key_proj")),
+        has_proj_any(&pp("value_proj")),
+    );
+    assert_eq!(
+        has_pk,
+        has_pv,
+        "{}: asymmetric PLE key_proj/value_proj presence",
+        s("ple")
+    );
+    let ple = if has_pk {
+        let (k_stq, v_stq) = (has_stq_any(&pp("key_proj")), has_stq_any(&pp("value_proj")));
+        assert_eq!(
+            k_stq,
+            v_stq,
+            "{}: PLE key_proj and value_proj cannot mix STQ and non-STQ families",
+            s("ple")
+        );
+        let (kv, stq_kv) = if k_stq {
             (
                 M::empty(),
                 Some((
@@ -539,7 +612,12 @@ pub fn load_layer_at(dev: &Device, ld: &Loader, p: &str, l: usize, linear: bool)
             )
         } else {
             (
-                ld.mat_any(&mut a, &[pp("key_proj"), pp("value_proj")], None),
+                ld.mat_any_shaped(
+                    &mut a,
+                    &[pp("key_proj"), pp("value_proj")],
+                    &[(cfg.h(), d), (d, d)],
+                    None,
+                ),
                 None,
             )
         };

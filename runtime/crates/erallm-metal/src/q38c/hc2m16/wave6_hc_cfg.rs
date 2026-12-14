@@ -225,7 +225,7 @@ pub fn open_check_bmax_at(
     if off(ENV_FUSE) {
         return e(format!("requires fused kernels: {ENV_FUSE}=0"));
     }
-    if get(ENV_MEGA).is_ok_and(|v| v != "0") {
+    if crate::run::mega_flag(get(ENV_MEGA)) {
         return e(format!("conflicts with the {ENV_MEGA} megakernel"));
     }
     let gdn = get(ENV_GDN);

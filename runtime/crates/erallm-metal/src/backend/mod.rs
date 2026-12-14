@@ -16,6 +16,8 @@ mod prefix_io;
 #[cfg(target_os = "macos")]
 pub(crate) mod rank2;
 #[cfg(target_os = "macos")]
+pub(crate) mod recipe_b_guards;
+#[cfg(target_os = "macos")]
 pub(crate) mod residency;
 #[cfg(target_os = "macos")]
 mod spec_exec;
