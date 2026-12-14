@@ -153,7 +153,7 @@ pub fn preflight_env(
             "requires the M2 `*_pf` prefill: {ENV_PREFILL_PF}=0 would run the legacy per-token attention"
         ));
     }
-    if get(ENV_MEGA).is_ok_and(|v| v != "0") {
+    if crate::run::mega_flag(get(ENV_MEGA)) {
         return e(format!("conflicts with the {ENV_MEGA} megakernel"));
     }
     if off(ENV_FUSE) {

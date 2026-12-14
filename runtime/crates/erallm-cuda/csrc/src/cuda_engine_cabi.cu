@@ -42,6 +42,12 @@ void validate_cuda_bundle_view(const ErallmCudaBundleView* view) {
     throw std::runtime_error("reserved_flags must be 0");
   }
   const ErallmCudaModelConfig& c = view->config;
+  if (c.norm_zero_centred != 0 && c.norm_zero_centred != 1) {
+    throw std::runtime_error("norm_zero_centred must be 0 or 1");
+  }
+  if (c.reserved_cfg != 0) {
+    throw std::runtime_error("ErallmCudaModelConfig.reserved_cfg must be 0");
+  }
   if (c.max_seq <= 0) {
     throw std::runtime_error("max_seq must be > 0");
   }
@@ -571,17 +577,17 @@ namespace erallm {
 void drain_deferred_engines_for_create() {
   g_deferred_drains.fetch_add(1u, std::memory_order_relaxed);
   (void)w6teardown::drain_or_throw<CudaDeviceApi>(deferred_engines(), teardown_engine,
-                                                  "erallm_cuda_engine_create_v2");
+                                                  "erallm_cuda_engine_create_v3");
 }
 
 void dispose_engine_on_unwind(ErallmCudaEngine* eng) noexcept {
   auto report = [](const char* what) noexcept {
-    std::fprintf(stderr, "erallm-cuda: erallm_cuda_engine_create_v2 (failed create): %s\n", what);
+    std::fprintf(stderr, "erallm-cuda: erallm_cuda_engine_create_v3 (failed create): %s\n", what);
   };
   auto teardown = [report](ErallmCudaEngine* e) noexcept {
     w6prof::EngineBind prof_bind(e->profiler.get());
     return w6teardown::delete_on_device<CudaDeviceApi>(
-        e, e->device_id, e->cuda_initialized, "erallm_cuda_engine_create_v2(unwind)", report);
+        e, e->device_id, e->cuda_initialized, "erallm_cuda_engine_create_v3(unwind)", report);
   };
   w6teardown::dispose_on_unwind(eng, deferred_engines(), teardown, report);
 }

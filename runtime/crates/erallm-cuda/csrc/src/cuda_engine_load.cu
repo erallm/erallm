@@ -187,6 +187,25 @@ erallm::DeviceBuf<float> ErallmCudaEngine::upload_bf16_1d_as_f32(const BundleTen
   return upload_validated_bf16_as_f32(&vram, tv);
 }
 
+erallm::DeviceBuf<float> ErallmCudaEngine::upload_norm_plus_one_f32(const BundleTensorIndex& idx,
+                                                                    const std::string& key,
+                                                                    uint32_t expected_len) {
+  const ErallmCudaTensorView& tv = idx.get(key);
+  erallm::validate_bf16_tensor_1d(tv, key.c_str(), expected_len);
+  if (cfg.norm_zero_centred == 0) return upload_validated_bf16_as_f32(&vram, tv);
+  // Recipe B `norm_convention = "zero_centred"`: exact HF `w`, the plus-one is applied here in FP32.
+  const size_t count = tv.nbytes / sizeof(uint16_t);
+  std::vector<float> f32(count);
+  for (size_t i = 0u; i < count; ++i) {
+    uint16_t raw = 0u;
+    std::memcpy(&raw, tv.data + i * sizeof(uint16_t), sizeof(uint16_t));
+    f32[i] = 1.0f + erallm::bf16_u16_to_f32(raw);
+  }
+  DeviceBuf<float> d_buf;
+  d_buf.upload(&vram, f32.data(), f32.size(), true);
+  return d_buf;
+}
+
 erallm::DeviceBuf<float> ErallmCudaEngine::upload_bf16_conv1d_as_f32(const BundleTensorIndex& idx,
                                                                      const std::string& key,
                                                                      uint32_t expected_channels,
@@ -200,6 +219,9 @@ erallm::DeviceBuf<uint16_t> ErallmCudaEngine::load_affine_as_bf16(const BundleTe
                                                                   const std::string& base,
                                                                   uint32_t expected_rows,
                                                                   uint32_t expected_cols) {
+  if (w6pre::affine_site_is_raw_bf16(idx, base)) {  // Recipe B `CODEC_RAW` BF16 `{base}.weight`
+    return upload_bf16_2d(idx, base + ".weight", expected_rows, expected_cols);
+  }
   const QuantEntry q = idx.quant_for(base);
   const ErallmCudaTensorView& w_tv = idx.get(base + ".weight");
   const ErallmCudaTensorView& s_tv = idx.get(base + ".scales");
@@ -232,6 +254,15 @@ erallm::HcLinearGpu ErallmCudaEngine::load_affine_hc(const BundleTensorIndex& id
                                                      const std::string& base,
                                                      uint32_t expected_rows,
                                                      uint32_t expected_cols) {
+  if (w6pre::affine_site_is_raw_bf16(
+          idx, base)) {  // Recipe B `CODEC_RAW`: the BF16 (non-a8) HC / PLE path
+    HcLinearGpu raw;
+    raw.R = expected_rows;
+    raw.K = expected_cols;
+    raw.is_a8 = false;
+    raw.weight_bf16 = upload_bf16_2d(idx, base + ".weight", expected_rows, expected_cols);
+    return raw;
+  }
   const QuantEntry q = idx.quant_for(base);
   const ErallmCudaTensorView& w_tv = idx.get(base + ".weight");
   const ErallmCudaTensorView& s_tv = idx.get(base + ".scales");
@@ -259,6 +290,42 @@ erallm::HcLinearGpu ErallmCudaEngine::load_affine_hc(const BundleTensorIndex& id
 erallm::StqMatrixGpu ErallmCudaEngine::load_stq(const BundleTensorIndex& idx,
                                                 const std::string& base, uint32_t expected_K,
                                                 uint32_t expected_N) {
+  switch (w6pre::dense_codec(idx, base)) {
+    case w6pre::LinearCodec::RawBf16: {  // Recipe B dense trunk: `{base}.weight` BF16 [N, K]
+      StqMatrixGpu m;
+      m.K = expected_K;
+      m.N = expected_N;
+      m.rate_n = w6pre::kNonStqRate;
+      m.kind = erallm::DenseKind::Bf16;
+      m.weight_bf16 = upload_bf16_2d(idx, base + ".weight", expected_N, expected_K);
+      return m;
+    }
+    case w6pre::LinearCodec::Affine: {  // Recipe B lm_head: affine-8b/g64 kept packed
+      const QuantEntry q = idx.quant_for(base);
+      const ErallmCudaTensorView& w_tv = idx.get(base + ".weight");
+      const ErallmCudaTensorView& s_tv = idx.get(base + ".scales");
+      const ErallmCudaTensorView& b_tv = idx.get(base + ".biases");
+      size_t n_rows = 0u, k_words = 0u, k_cols = 0u, n_groups = 0u;
+      erallm::validate_affine_tensor_shape(w_tv, s_tv, b_tv, q.bits, q.group_size, base.c_str(),
+                                           expected_N, expected_K, n_rows, k_words, k_cols,
+                                           n_groups);
+      if (!w6pre::dense_affine_supported(q.bits, q.group_size, static_cast<uint32_t>(k_cols))) {
+        throw std::runtime_error(base +
+                                 ": affine dense linear needs bits=8, group_size=64, K % 64 == 0");
+      }
+      StqMatrixGpu m;
+      m.K = expected_K;
+      m.N = expected_N;
+      m.rate_n = w6pre::kNonStqRate;
+      m.kind = erallm::DenseKind::Affine8;
+      m.a8_u32.upload_bytes(&vram, w_tv.data, n_rows * k_words, true);
+      m.a8_scales.upload_bytes(&vram, s_tv.data, n_rows * n_groups, true);
+      m.a8_biases.upload_bytes(&vram, b_tv.data, n_rows * n_groups, true);
+      return m;
+    }
+    case w6pre::LinearCodec::Stq:
+      break;
+  }
   const ErallmCudaTensorView& tm = idx.get(base + ".trellis");
   const ErallmCudaTensorView& sm = idx.get(base + ".suh");
   const ErallmCudaTensorView& vm = idx.get(base + ".svh");

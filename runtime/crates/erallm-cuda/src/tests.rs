@@ -7,6 +7,26 @@ use erallm_runtime::{MemoryStats, ModelConfig, RopeConfig};
 
 use super::*;
 
+/// The 248-byte `ErallmCudaBundleView` is ABI `_v3`: the header (and so the exported C++ definition and the
+/// `extern "C"` binding in `ffi.rs`) must name only `erallm_cuda_engine_create_v3`, never the 240-byte `_v2`.
+#[test]
+fn bundle_view_create_symbol_is_v3() {
+    let header = include_str!("../csrc/include/erallm_cuda.h");
+    assert!(header.contains("ErallmCudaEngine* erallm_cuda_engine_create_v3("));
+    assert!(!header.contains("erallm_cuda_engine_create_v2("));
+    assert_eq!(size_of::<ErallmCudaBundleView>(), 248);
+    #[cfg(feature = "cuda")]
+    {
+        type CreateV3 = unsafe extern "C" fn(
+            *const ErallmCudaBundleView,
+            *mut c_char,
+            usize,
+        ) -> *mut ErallmCudaEngine;
+        let create: CreateV3 = ffi::erallm_cuda_engine_create_v3;
+        assert_ne!(create as usize, 0);
+    }
+}
+
 #[test]
 fn c_abi_struct_layouts_match_erallm_cuda_header() {
     assert_eq!(size_of::<ErallmCudaTensorView>(), 64);
@@ -24,7 +44,7 @@ fn c_abi_struct_layouts_match_erallm_cuda_header() {
     assert_eq!(offset_of!(ErallmCudaQuantHint, bits), 8);
     assert_eq!(offset_of!(ErallmCudaQuantHint, group_size), 12);
 
-    assert_eq!(size_of::<ErallmCudaModelConfig>(), 136);
+    assert_eq!(size_of::<ErallmCudaModelConfig>(), 144);
     assert_eq!(align_of::<ErallmCudaModelConfig>(), 8);
     assert_eq!(offset_of!(ErallmCudaModelConfig, num_hidden_layers), 0);
     assert_eq!(offset_of!(ErallmCudaModelConfig, rms_norm_eps), 32);
@@ -38,24 +58,26 @@ fn c_abi_struct_layouts_match_erallm_cuda_header() {
         offset_of!(ErallmCudaModelConfig, host_ram_ple_embed_bytes),
         128
     );
+    assert_eq!(offset_of!(ErallmCudaModelConfig, norm_zero_centred), 136);
+    assert_eq!(offset_of!(ErallmCudaModelConfig, reserved_cfg), 140);
 
-    assert_eq!(size_of::<ErallmCudaBundleView>(), 240);
+    assert_eq!(size_of::<ErallmCudaBundleView>(), 248);
     assert_eq!(align_of::<ErallmCudaBundleView>(), 8);
     assert_eq!(offset_of!(ErallmCudaBundleView, config), 0);
-    assert_eq!(offset_of!(ErallmCudaBundleView, layer_is_linear), 136);
-    assert_eq!(offset_of!(ErallmCudaBundleView, layer_has_ple), 144);
-    assert_eq!(offset_of!(ErallmCudaBundleView, rope_cos), 152);
-    assert_eq!(offset_of!(ErallmCudaBundleView, rope_sin), 160);
-    assert_eq!(offset_of!(ErallmCudaBundleView, rope_len), 168);
-    assert_eq!(offset_of!(ErallmCudaBundleView, tensors), 176);
-    assert_eq!(offset_of!(ErallmCudaBundleView, num_tensors), 184);
-    assert_eq!(offset_of!(ErallmCudaBundleView, quant_overrides), 192);
-    assert_eq!(offset_of!(ErallmCudaBundleView, num_quant_overrides), 200);
-    assert_eq!(offset_of!(ErallmCudaBundleView, host_ctx), 208);
-    assert_eq!(offset_of!(ErallmCudaBundleView, embed_lookup_bf16), 216);
-    assert_eq!(offset_of!(ErallmCudaBundleView, ple_step_batch_bf16), 224);
-    assert_eq!(offset_of!(ErallmCudaBundleView, mtp_enabled), 232);
-    assert_eq!(offset_of!(ErallmCudaBundleView, reserved_flags), 236);
+    assert_eq!(offset_of!(ErallmCudaBundleView, layer_is_linear), 144);
+    assert_eq!(offset_of!(ErallmCudaBundleView, layer_has_ple), 152);
+    assert_eq!(offset_of!(ErallmCudaBundleView, rope_cos), 160);
+    assert_eq!(offset_of!(ErallmCudaBundleView, rope_sin), 168);
+    assert_eq!(offset_of!(ErallmCudaBundleView, rope_len), 176);
+    assert_eq!(offset_of!(ErallmCudaBundleView, tensors), 184);
+    assert_eq!(offset_of!(ErallmCudaBundleView, num_tensors), 192);
+    assert_eq!(offset_of!(ErallmCudaBundleView, quant_overrides), 200);
+    assert_eq!(offset_of!(ErallmCudaBundleView, num_quant_overrides), 208);
+    assert_eq!(offset_of!(ErallmCudaBundleView, host_ctx), 216);
+    assert_eq!(offset_of!(ErallmCudaBundleView, embed_lookup_bf16), 224);
+    assert_eq!(offset_of!(ErallmCudaBundleView, ple_step_batch_bf16), 232);
+    assert_eq!(offset_of!(ErallmCudaBundleView, mtp_enabled), 240);
+    assert_eq!(offset_of!(ErallmCudaBundleView, reserved_flags), 244);
 
     assert_eq!(size_of::<ErallmCudaMemStats>(), 48);
     assert_eq!(align_of::<ErallmCudaMemStats>(), 8);

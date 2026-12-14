@@ -639,6 +639,21 @@ impl Kern {
                 ps.insert(n, dev.new_compute_pipeline_state_with_function(&f).unwrap());
             }
         }
+        // Raw BF16 dense projections (Recipe B trunk / rest_nonexp): small library, always compiled.
+        {
+            let lb = dev
+                .new_library_with_source(&super::bf16d::bf16d_msl(), &opts)
+                .unwrap_or_else(|e| panic!("BF16D MSL: {e}"));
+            for n in super::bf16d::bf16d_kernel_names() {
+                let f = lb
+                    .get_function(n, None)
+                    .unwrap_or_else(|e| panic!("BF16D fn {n}: {e}"));
+                ps.insert(
+                    n.to_string(),
+                    dev.new_compute_pipeline_state_with_function(&f).unwrap(),
+                );
+            }
+        }
         for (n, p) in &ps {
             if p.max_total_threads_per_threadgroup() < 1024 {
                 eprintln!(

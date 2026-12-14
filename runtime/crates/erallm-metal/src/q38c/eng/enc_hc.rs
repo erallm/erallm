@@ -1,5 +1,30 @@
 use super::*;
 
+/// Fused HC 5->2 kernel family for `w` (`a8` chunk-major, `f3` / `f4` FRT overlays), or `None` for the generic HC path.
+/// Every HC2 kernel (`hc2.rs` `norm_slice`, `hc2m`, `hc2m16`, Wave 6C / 6H / 6I) multiplies by the stored gamma with no
+/// `NORM_OFF`, so zero-centred (Recipe B) checkpoints always take the generic `k_hc_norm{,_inj}` path (FP32 `1 + w`).
+pub(super) fn hc2_variant(
+    w: &HcW,
+    hc_lr: usize,
+    h: usize,
+    zero_centred: bool,
+) -> Option<&'static str> {
+    if zero_centred {
+        assert!(
+            !w.cm,
+            "zero-centred RMSNorm checkpoint with chunk-major HC2 weights (HC2 reads folded `bf16(1 + w)` gammas)"
+        );
+        return None;
+    }
+    if w.cm {
+        Some("a8")
+    } else if w.down.fr && w.up.fr && w.down.bits == w.up.bits && w.down.n == hc_lr && w.up.n == h {
+        Some(if w.down.bits == 4 { "f4" } else { "f3" })
+    } else {
+        None
+    }
+}
+
 impl<'a> Enc<'a> {
     /// HC: grouped norm -> mix down (K-slices) -> mid -> up -> mixed (+ inject gates when `inj`), for `mt` tokens
     pub(super) fn hc(&self, s: &Scr, a: &BufferRef, w: &HcW, inj: bool, mt: usize) {
@@ -21,18 +46,7 @@ impl<'a> Enc<'a> {
         let (nd_tgs, mo_tgs, part_el) =
             (cfg.hc_nd_tgs(), cfg.hc_mo_tgs(), cfg.hc_part_elems() as u64);
         // Track 10 HC 5->2: norm+inject+down, mid+up+mix (one token at a time for M > 1)
-        let f = if w.cm {
-            Some("a8")
-        } else if w.down.fr
-            && w.up.fr
-            && w.down.bits == w.up.bits
-            && w.down.n == hc_lr
-            && w.up.n == h
-        {
-            Some(if w.down.bits == 4 { "f4" } else { "f3" })
-        } else {
-            None
-        };
+        let f = hc2_variant(w, hc_lr, h, cfg.norm_zero_centred);
         assert!(
             !w.cm || (inj && self.k.fuse && self.k.hc2),
             "HC weights are chunk-major (Q38_HC2 at load): 2-dispatch path only"

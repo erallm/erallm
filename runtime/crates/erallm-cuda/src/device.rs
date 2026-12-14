@@ -20,7 +20,7 @@ use crate::bundle::CheckpointBundle;
 
 use crate::ffi::{
     decode_c_err_buf, erallm_cuda_decode_step, erallm_cuda_decode_step_logits,
-    erallm_cuda_engine_create_v2, erallm_cuda_engine_destroy, erallm_cuda_engine_reset,
+    erallm_cuda_engine_create_v3, erallm_cuda_engine_destroy, erallm_cuda_engine_reset,
     erallm_cuda_has_mtp, erallm_cuda_memory_stats, erallm_cuda_mtp_draft_initial,
     erallm_cuda_mtp_max_drafts, erallm_cuda_prefill, erallm_cuda_prefill_logits,
     erallm_cuda_prefix_snapshot_bytes, erallm_cuda_prefix_snapshot_create,
@@ -48,7 +48,7 @@ impl Drop for RawEngineHandle {
     fn drop(&mut self) {
         self.1.bump();
         let _cg = self.1.begin_op();
-        // SAFETY: `self.0` was created by `erallm_cuda_engine_create_v2` and is destroyed once here.
+        // SAFETY: `self.0` was created by `erallm_cuda_engine_create_v3` and is destroyed once here.
         unsafe { erallm_cuda_engine_destroy(self.0.as_ptr()) };
     }
 }
@@ -670,8 +670,8 @@ impl CudaStepDevice {
         let _create_cg = dev_contention.begin_op();
         let mut err_buf = [0 as c_char; ERR_BUF_CAP];
         // SAFETY: `view` borrows `borrowed_view`, `view_bufs`, `rope`, `bundle` mmaps, and
-        // `host_state` for the duration of `erallm_cuda_engine_create_v2`; `host_state` outlives `engine`.
-        let raw = unsafe { erallm_cuda_engine_create_v2(&view, err_buf.as_mut_ptr(), ERR_BUF_CAP) };
+        // `host_state` for the duration of `erallm_cuda_engine_create_v3`; `host_state` outlives `engine`.
+        let raw = unsafe { erallm_cuda_engine_create_v3(&view, err_buf.as_mut_ptr(), ERR_BUF_CAP) };
         drop(_create_cg);
 
         drop(borrowed_view);
@@ -683,7 +683,7 @@ impl CudaStepDevice {
         let Some(ptr) = NonNull::new(raw) else {
             let msg = decode_c_err_buf(&err_buf);
             return Err(RuntimeError::Ffi(if msg.is_empty() {
-                "erallm_cuda_engine_create_v2 returned null".into()
+                "erallm_cuda_engine_create_v3 returned null".into()
             } else {
                 msg
             }));

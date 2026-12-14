@@ -42,6 +42,9 @@ pub struct ModelCfg {
     pub ple_layer_ids: Vec<usize>,
     pub vocab: usize,
     pub eps: f32,
+    /// `architecture.topology.norm_convention == "zero_centred"`: the 12 plus-one RMSNorm families store the exact HF
+    /// zero-centred BF16 `w` and kernels apply FP32 `1.0f + float(w)` (`NORM_OFF = 1.0f`); `false` = folded `bf16(1 + w)`.
+    pub norm_zero_centred: bool,
     pub max_pos: usize,
     pub rope: RopeConfig,
 }
@@ -81,6 +84,7 @@ impl ModelCfg {
             ple_layer_ids: vec![2],
             vocab: 248_320,
             eps: 1e-6,
+            norm_zero_centred: false,
             max_pos: 1_048_576,
             rope: RopeConfig::default_qwen4(),
         }
@@ -120,6 +124,7 @@ impl ModelCfg {
             ple_layer_ids: vec![2],
             vocab: 248_320,
             eps: 1e-6,
+            norm_zero_centred: false,
             max_pos: 1_048_576,
             rope: RopeConfig::default_qwen4(),
         }
@@ -244,6 +249,16 @@ impl ModelCfg {
             .unwrap_or(base.eps);
         let max_pos = u("max_position_embeddings", base.max_pos)?;
         let rope = RopeConfig::from_topology_json(cfg);
+        let norm_zero_centred = match tc.get("norm_convention") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::String(v)) if v == "plus_one_bf16" => false,
+            Some(serde_json::Value::String(v)) if v == "zero_centred" => true,
+            Some(other) => {
+                return Err(format!(
+                    "unsupported architecture.topology.norm_convention: {other} (expected \"plus_one_bf16\" or \"zero_centred\")"
+                ))
+            }
+        };
 
         let out = Self {
             model_type,
@@ -277,6 +292,7 @@ impl ModelCfg {
             ple_layer_ids,
             vocab,
             eps,
+            norm_zero_centred,
             max_pos,
             rope,
         };
@@ -611,6 +627,10 @@ pub fn init_global_cfg(cfg: ModelCfg) -> &'static ModelCfg {
         (cfg.nl, cfg.d, cfg.ne, cfg.topk, cfg.inter, cfg.gdn_vh, cfg.qsa_qh),
         "ModelCfg already fixed to different architecture"
     );
+    assert_eq!(
+        was.norm_zero_centred, cfg.norm_zero_centred,
+        "ModelCfg already fixed to a different norm_convention (compiled NORM_OFF)"
+    );
     was
 }
 
@@ -622,151 +642,91 @@ pub fn global_cfg() -> &'static ModelCfg {
         .unwrap_or_else(|| DEFAULT_125B.get_or_init(ModelCfg::qwen38_125b))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn model_cfg_presets_and_derived_dimensions() {
-        let c35 = ModelCfg::qwen4_35b();
-        c35.validate().expect("35b preset valid");
-        assert_eq!(c35.nl, 40);
-        assert_eq!(c35.d, 2048);
-        assert_eq!(c35.h(), 8192);
-        assert_eq!(c35.hc_lr, 256);
-        assert_eq!(c35.ne, 256);
-        assert_eq!(c35.topk, 8);
-        assert_eq!(c35.inter, 512);
-        assert_eq!(c35.sh_inter, 512);
-        assert_eq!(c35.rsh(), 1280);
-        assert_eq!(c35.rtr_tgs(), 32);
-        assert_eq!(c35.gdn_key(), 2048);
-        assert_eq!(c35.gdn_vd(), 4096);
-        assert_eq!(c35.gdn_ch(), 8192);
-        assert_eq!(c35.gdn_proj(), 12352);
-        assert_eq!(c35.gdn_ft(), 6208);
-        assert_eq!(c35.gdn_out_nsl(), 4);
-        assert_eq!(c35.qsa_qrows(), 8192);
-        assert_eq!(c35.qsa_astr(), 9216);
-        assert_eq!(c35.qsa_out_dim(), 4096);
-        assert_eq!(c35.qsa_gqa(), 8);
-        assert_eq!(c35.idx_qk_out(), 640);
-        assert_eq!(c35.ple_head_dim, 128);
-        assert_eq!(c35.ple_slot_bf16(), 4096);
-        assert_eq!(c35.ple_slot_4bit(), 1280);
-        assert_eq!(c35.d_t16(), 128);
-        assert_eq!(c35.i_t16(), 32);
-        assert_eq!(c35.d_h128(), 16);
-        assert_eq!(c35.i_h128(), 4);
-        assert_eq!(c35.hc_nd_tgs(), 64);
-        assert_eq!(c35.hc_mo_tgs(), 64);
-        assert_eq!(c35.hc_part_elems(), 4096);
-        assert_eq!(c35.hc_blk_elems(), 128);
-        assert_eq!(c35.h_tgs256(), 32);
-
-        let c125 = ModelCfg::qwen38_125b();
-        c125.validate().expect("125b preset valid");
-        assert_eq!(c125.h(), 10240);
-        assert_eq!(c125.rsh(), 1792);
-        assert_eq!(c125.gdn_vd(), 6144);
-        assert_eq!(c125.gdn_ch(), 10240);
-        assert_eq!(c125.gdn_proj(), 16480);
-        assert_eq!(c125.gdn_ft(), 8288);
-        assert_eq!(c125.gdn_out_nsl(), 6);
-        assert_eq!(c125.qsa_qrows(), 12288);
-        assert_eq!(c125.qsa_astr(), 13312);
-        assert_eq!(c125.qsa_out_dim(), 6144);
-        assert_eq!(c125.qsa_gqa(), 12);
-        assert_eq!(c125.idx_qk_out(), 640);
-        assert_eq!(c125.ple_head_dim, 160);
-        assert_eq!(c125.ple_slot_bf16(), 5120);
-        assert_eq!(c125.ple_slot_4bit(), 1600);
-        assert_eq!(c125.hc_blk_elems(), 160);
-    }
-
-    #[test]
-    fn model_cfg_parses_qwen4_35b_and_qwen38_125b_json() {
-        let j35 = serde_json::json!({
-            "model_type": "qwen4_moe",
-            "text_config": {
-                "model_type": "qwen4_moe_text",
-                "num_hidden_layers": 40,
-                "hidden_size": 2048,
-                "hc_count": 4,
-                "hc_lowrank": 256,
-                "moe_intermediate_size": 512,
-                "shared_expert_intermediate_size": 512,
-                "num_experts": 256,
-                "num_experts_per_tok": 8,
-                "rms_norm_eps": 1e-6,
-                "linear_num_key_heads": 16,
-                "linear_num_value_heads": 32,
-                "linear_key_head_dim": 128,
-                "linear_value_head_dim": 128,
-                "linear_conv_kernel_dim": 4,
-                "num_attention_heads": 16,
-                "num_key_value_heads": 2,
-                "head_dim": 256,
-                "indexer_n_heads": 4,
-                "indexer_kv_heads": 1,
-                "indexer_head_dim": 128,
-                "indexer_compress_ratio": 4,
-                "indexer_budget": 2048,
-                "partial_rotary_factor": 0.25,
-                "max_position_embeddings": 1048576,
-                "rope_parameters": {
-                    "rope_type": "default",
-                    "rope_theta": 10000000.0,
-                    "partial_rotary_factor": 0.25
-                },
-                "ple_layer_ids": [2],
-                "ple_embed_dim": 2048,
-                "ngram_size": 3,
-                "heads_per_ngram": 8,
-                "vocab_size": 248320
-            }
-        });
-        let parsed = ModelCfg::from_topology_json(&j35).expect("parse Qwen4-35B-A3B json");
-        assert_eq!(parsed, ModelCfg::qwen4_35b());
-        assert!(!parsed.rope.is_yarn());
-        assert_eq!(parsed.max_pos, 1_048_576);
-
-        let real_125b_path = crate::test_assets::path("sushi_stq_4bpw_topology.json");
-        let real_125b = std::path::Path::new(&real_125b_path);
-        if real_125b.is_file() {
-            let v: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(real_125b).unwrap()).unwrap();
-            let c = ModelCfg::from_topology_json(&v).expect("parse real 125B config");
-            assert_eq!(
-                (c.nl, c.d, c.ne, c.topk, c.inter, c.ple_head_dim),
-                (48, 2560, 512, 10, 640, 160)
-            );
-        }
-
-        // Reject unsupported model_type and invalid tiling.
-        let bad_mt =
-            serde_json::json!({"model_type": "llama", "text_config": {"model_type": "llama"}});
-        assert!(ModelCfg::from_topology_json(&bad_mt).is_err());
-
-        let mut bad_d = ModelCfg::qwen4_35b();
-        bad_d.d = 2100;
-        assert!(bad_d.validate().is_err());
-
-        // Finding #8: enforce 6 * topk <= 64 (topk <= 10) for M<=6 planner and 32 * topk <= 320 for M=32 prefill.
-        let mut bad_topk = ModelCfg::qwen4_35b();
-        bad_topk.topk = 11;
-        assert!(bad_topk.validate().is_err());
-        bad_topk.topk = 10;
-        assert!(bad_topk.validate().is_ok());
-
-        assert_eq!(
-            ModelCfg::from_arch_flag("qwen4-35b").unwrap(),
-            ModelCfg::qwen4_35b()
-        );
-        assert_eq!(
-            ModelCfg::from_arch_flag("qwen3.8").unwrap(),
-            ModelCfg::qwen38_125b()
-        );
-        assert!(ModelCfg::from_arch_flag("unknown-arch").is_err());
-    }
+/// MSL prelude defining `NORM_OFF` (added in FP32 to every plus-one RMSNorm gamma read: `float(w) + NORM_OFF`).
+/// Guarded so several generators can share one library; the first definition in a source wins.
+pub fn norm_off_msl_for(zero_centred: bool) -> String {
+    format!(
+        "\n#ifndef ERALLM_NORM_OFF_DEFINED\n#define ERALLM_NORM_OFF_DEFINED\nconstant constexpr float NORM_OFF = {};\n#endif\n",
+        if zero_centred { "1.0f" } else { "0.0f" }
+    )
 }
+
+/// Wrapper suffix of every plus-one RMSNorm gamma read in the MSL generator templates: `(<gamma> + NORM_OFF)`.
+const NORM_OFF_TAG: &str = " + NORM_OFF)";
+
+/// Applies the RMSNorm convention to a generator template whose plus-one gamma reads are written `(<gamma> + NORM_OFF)`.
+/// Zero-centred: prepends the guarded `NORM_OFF = 1.0f` prelude (exact FP32 `1.0f + float(w)`). Legacy plus-one: unwraps
+/// every `(<gamma> + NORM_OFF)` back to `<gamma>` and adds no prelude, so legacy MSL stays byte-identical to the
+/// pre-Recipe-B generators (`shaders/MSL_MANIFEST.sha256`).
+pub fn norm_msl_for(src: &str, zero_centred: bool) -> String {
+    if zero_centred {
+        return norm_off_msl_for(true) + src;
+    }
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(i) = rest.find(NORM_OFF_TAG) {
+        let head = &rest[..i];
+        let mut depth = 0usize;
+        let open = head
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| match c {
+                ')' => {
+                    depth += 1;
+                    false
+                }
+                '(' if depth == 0 => true,
+                '(' => {
+                    depth -= 1;
+                    false
+                }
+                _ => false,
+            })
+            .map(|(j, _)| j)
+            .unwrap_or_else(|| panic!("NORM_OFF wrapper without '(' before byte {i}"));
+        out.push_str(&head[..open]);
+        out.push_str(&head[open + 1..]);
+        rest = &rest[i + NORM_OFF_TAG.len()..];
+    }
+    out.push_str(rest);
+    assert!(
+        !out.contains("NORM_OFF"),
+        "legacy MSL still references NORM_OFF outside `(<gamma> + NORM_OFF)`"
+    );
+    out
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_NORM_ZERO_CENTRED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with a thread-local override for [`norm_msl`] so tests can build and compile full
+/// zero-centred (`true`) or legacy (`false`) MSL libraries without mutating the process `OnceLock`.
+#[cfg(test)]
+pub(crate) fn with_test_norm_zero_centred<R>(zc: bool, f: impl FnOnce() -> R) -> R {
+    struct Guard(Option<bool>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            TEST_NORM_ZERO_CENTRED.with(|c| c.set(self.0));
+        }
+    }
+    let prev = TEST_NORM_ZERO_CENTRED.with(|c| c.replace(Some(zc)));
+    let _g = Guard(prev);
+    f()
+}
+
+/// [`norm_msl_for`] with the process-wide checkpoint convention ([`ModelCfg::norm_zero_centred`]).
+pub fn norm_msl(src: String) -> String {
+    #[cfg(test)]
+    let zc = TEST_NORM_ZERO_CENTRED
+        .with(|c| c.get())
+        .unwrap_or_else(|| global_cfg().norm_zero_centred);
+    #[cfg(not(test))]
+    let zc = global_cfg().norm_zero_centred;
+    norm_msl_for(&src, zc)
+}
+
+#[cfg(test)]
+#[path = "model_cfg_tests.rs"]
+mod tests;

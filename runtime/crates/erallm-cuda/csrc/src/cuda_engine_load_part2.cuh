@@ -126,14 +126,14 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
     lw.has_ple = (view->layer_has_ple[l_idx] != 0u);
     if (lw.has_ple) has_ple_any = true;
 
-    lw.ha_norm = upload_bf16_1d_as_f32(idx, lp + "attn_hyper_connection.hc_norm.weight", h_dim);
+    lw.ha_norm = upload_norm_plus_one_f32(idx, lp + "attn_hyper_connection.hc_norm.weight", h_dim);
     lw.ha_dn =
         load_affine_hc(idx, lp + "attn_hyper_connection.input_mix_weight_down", hc_lr, h_dim);
     lw.ha_up = load_affine_hc(idx, lp + "attn_hyper_connection.input_mix_weight_up", h_dim, hc_lr);
     lw.ha_inj =
         upload_bf16_2d(idx, lp + "attn_hyper_connection.block_inject_weight.weight", hc, h_dim);
 
-    lw.hm_norm = upload_bf16_1d_as_f32(idx, lp + "mlp_hyper_connection.hc_norm.weight", h_dim);
+    lw.hm_norm = upload_norm_plus_one_f32(idx, lp + "mlp_hyper_connection.hc_norm.weight", h_dim);
     lw.hm_dn = load_affine_hc(idx, lp + "mlp_hyper_connection.input_mix_weight_down", hc_lr, h_dim);
     lw.hm_up = load_affine_hc(idx, lp + "mlp_hyper_connection.input_mix_weight_up", h_dim, hc_lr);
     lw.hm_inj =
@@ -169,20 +169,20 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
           lw.qsa_index_qk_proj.rate_n != lw.qsa_q_proj.rate_n) {
         throw std::runtime_error(lp + "self_attn: batched Q/K/V/indexer STQ rate mismatch");
       }
-      lw.qsa_q_norm = upload_bf16_1d_as_f32(idx, lp + "self_attn.q_norm.weight", qsa_hd);
-      lw.qsa_k_norm = upload_bf16_1d_as_f32(idx, lp + "self_attn.k_norm.weight", qsa_hd);
+      lw.qsa_q_norm = upload_norm_plus_one_f32(idx, lp + "self_attn.q_norm.weight", qsa_hd);
+      lw.qsa_k_norm = upload_norm_plus_one_f32(idx, lp + "self_attn.k_norm.weight", qsa_hd);
       lw.qsa_idx_q_norm =
-          upload_bf16_1d_as_f32(idx, lp + "self_attn.indexer.q_layernorm.weight", idx_hd);
+          upload_norm_plus_one_f32(idx, lp + "self_attn.indexer.q_layernorm.weight", idx_hd);
       lw.qsa_idx_k_norm =
-          upload_bf16_1d_as_f32(idx, lp + "self_attn.indexer.k_layernorm.weight", idx_hd);
+          upload_norm_plus_one_f32(idx, lp + "self_attn.indexer.k_layernorm.weight", idx_hd);
     }
 
     if (lw.has_ple) {
       lw.ple_key_proj = load_affine_hc(idx, lp + "ple.key_proj", h_dim, ple_dim);
       lw.ple_value_proj = load_affine_hc(idx, lp + "ple.value_proj", d, ple_dim);
-      lw.ple_norm_key = upload_bf16_1d_as_f32(idx, lp + "ple.norm_key.weight", h_dim);
-      lw.ple_norm_query = upload_bf16_1d_as_f32(idx, lp + "ple.norm_query.weight", h_dim);
-      lw.ple_norm_conv = upload_bf16_1d_as_f32(idx, lp + "ple.norm_conv.weight", h_dim);
+      lw.ple_norm_key = upload_norm_plus_one_f32(idx, lp + "ple.norm_key.weight", h_dim);
+      lw.ple_norm_query = upload_norm_plus_one_f32(idx, lp + "ple.norm_query.weight", h_dim);
+      lw.ple_norm_conv = upload_norm_plus_one_f32(idx, lp + "ple.norm_conv.weight", h_dim);
       lw.ple_conv1d = upload_bf16_conv1d_as_f32(idx, lp + "ple.conv1d.weight", h_dim, ple_ck);
     }
 
@@ -259,7 +259,11 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
       throw std::runtime_error("MoE expert count mismatch at layer " + std::to_string(l_idx));
     }
 
-    // Append shared_expert as slot `ne`
+    // Append shared_expert as slot `ne` (an STQ shared expert runs fused in the MoE kernels; a non-STQ one runs
+    // separately and its slot `ne` is never dereferenced: the kernels then get `num_experts = ne`).
+    if (lw.sh_gate.is_stq() != lw.sh_up.is_stq() || lw.sh_gate.is_stq() != lw.sh_down.is_stq()) {
+      throw std::runtime_error(lp + "mlp.shared_expert: gate/up/down mix STQ and non-STQ storage");
+    }
     g_rates.push_back(lw.sh_gate.rate_n);
     g_tr_p.push_back(reinterpret_cast<int64_t>(lw.sh_gate.trellis_u32.ptr()));
     g_su_p.push_back(reinterpret_cast<int64_t>(lw.sh_gate.suh_f16.ptr()));
@@ -292,7 +296,7 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   }
 
   // Final HC mixer + STQ-K6 lm_head
-  head.hc_norm = upload_bf16_1d_as_f32(
+  head.hc_norm = upload_norm_plus_one_f32(
       idx, "language_model.model.hyper_connection_mixer.hc_norm.weight", h_dim);
   head.hc_dn = load_affine_hc(
       idx, "language_model.model.hyper_connection_mixer.input_mix_weight_down", hc_lr, h_dim);
@@ -445,17 +449,18 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
     ple_streamer.init(&vram, host_ctx, ple_step_batch_bf16, ple_dim);
   }
   init_spec_verify_state(idx);
+  init_dense_scratch();  // after the MTP head: it scans trunk, head and MTP dense linears
   pos = 0;
 }
 
 extern "C" {
 
-ErallmCudaEngine* erallm_cuda_engine_create_v2(const ErallmCudaBundleView* view, char* err_buf,
+ErallmCudaEngine* erallm_cuda_engine_create_v3(const ErallmCudaBundleView* view, char* err_buf,
                                                size_t err_cap) {
   erallm::clear_c_err(err_buf, err_cap);
   try {  // deferred teardowns are drained inside `init_from_bundle`, after its whole host-only preflight
     if (view == nullptr) {
-      erallm::write_c_err(err_buf, err_cap, "erallm_cuda_engine_create_v2: view is null");
+      erallm::write_c_err(err_buf, err_cap, "erallm_cuda_engine_create_v3: view is null");
       return nullptr;
     }
     w6prof::EngineBind prof_bind(
@@ -471,7 +476,7 @@ ErallmCudaEngine* erallm_cuda_engine_create_v2(const ErallmCudaBundleView* view,
     erallm::write_c_err(err_buf, err_cap, e.what());
     return nullptr;
   } catch (...) {
-    erallm::write_c_err(err_buf, err_cap, "erallm_cuda_engine_create_v2: unknown C++ exception");
+    erallm::write_c_err(err_buf, err_cap, "erallm_cuda_engine_create_v3: unknown C++ exception");
     return nullptr;
   }
 }

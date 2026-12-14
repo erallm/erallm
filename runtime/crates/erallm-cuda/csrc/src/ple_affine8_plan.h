@@ -23,9 +23,16 @@ inline bool aligned_to(const void* p, uintptr_t a) noexcept {
   return (reinterpret_cast<uintptr_t>(p) % a) == 0u;
 }
 
-// Affine-8 rows load one `uint2` (8 codes) per step and one scale / bias per 64 codes; BF16 rows load `uint4`.
+// Row width every PLE projection GEMV needs, for either storage: affine-8 rows load one `uint2` (8 codes) per step,
+// BF16 rows one `uint4` (8 values). Shared by the engine-create preflight and `affine8_view_ok`.
+constexpr uint32_t kGemvKAlign = 8u;
+inline bool gemv_k_ok(uint32_t K) noexcept {
+  return K != 0u && (K % kGemvKAlign) == 0u;
+}
+
+// Affine-8 rows additionally need one scale / bias per 64 codes.
 inline bool affine8_view_ok(const Affine8View& w, uint32_t K) noexcept {
-  if (K == 0u || (K % 8u) != 0u) return false;
+  if (!gemv_k_ok(K)) return false;
   if (w.is_a8()) {
     return (K % 64u) == 0u && w.scales != nullptr && w.biases != nullptr &&
            aligned_to(w.w_u32, 8u) && aligned_to(w.scales, 2u) && aligned_to(w.biases, 2u);

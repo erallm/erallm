@@ -60,17 +60,19 @@ static void test_cabi_contract_and_0gpu_security() {
 
   static_assert(sizeof(ErallmCudaTensorView) == 64u, "TensorView size");
   static_assert(sizeof(ErallmCudaQuantHint) == 16u, "QuantHint size");
-  static_assert(sizeof(ErallmCudaModelConfig) == 136u, "ModelConfig size");
-  static_assert(sizeof(ErallmCudaBundleView) == 240u, "BundleView size");
+  static_assert(sizeof(ErallmCudaModelConfig) == 144u, "ModelConfig size");
+  static_assert(sizeof(ErallmCudaBundleView) == 248u, "BundleView size");
   static_assert(sizeof(ErallmCudaMemStats) == 48u, "MemStats size");
 
   static_assert(offsetof(ErallmCudaModelConfig, rms_norm_eps) == 32u, "rms_norm_eps offset");
   static_assert(offsetof(ErallmCudaModelConfig, host_ram_ple_embed_bytes) == 128u,
                 "host_ram offset");
-  static_assert(offsetof(ErallmCudaBundleView, layer_is_linear) == 136u, "layer_is_linear offset");
-  static_assert(offsetof(ErallmCudaBundleView, host_ctx) == 208u, "host_ctx offset");
-  static_assert(offsetof(ErallmCudaBundleView, ple_step_batch_bf16) == 224u, "ple_cb offset");
-  static_assert(offsetof(ErallmCudaBundleView, mtp_enabled) == 232u, "mtp_enabled offset");
+  static_assert(offsetof(ErallmCudaModelConfig, norm_zero_centred) == 136u,
+                "norm_zero_centred offset");
+  static_assert(offsetof(ErallmCudaBundleView, layer_is_linear) == 144u, "layer_is_linear offset");
+  static_assert(offsetof(ErallmCudaBundleView, host_ctx) == 216u, "host_ctx offset");
+  static_assert(offsetof(ErallmCudaBundleView, ple_step_batch_bf16) == 232u, "ple_cb offset");
+  static_assert(offsetof(ErallmCudaBundleView, mtp_enabled) == 240u, "mtp_enabled offset");
 
   // Compile-time exact signature verification for all 9 C-ABI symbols
   using CreateFn = ErallmCudaEngine* (*)(const ErallmCudaBundleView*, char*, size_t);
@@ -86,7 +88,7 @@ static void test_cabi_contract_and_0gpu_security() {
   using VocabFn = int32_t (*)(const ErallmCudaEngine*);
 
 #if defined(ERALLM_TEST_LINK_CABI)
-  CreateFn p_create = &erallm_cuda_engine_create_v2;
+  CreateFn p_create = &erallm_cuda_engine_create_v3;
   DestroyFn p_destroy = &erallm_cuda_engine_destroy;
   ResetFn p_reset = &erallm_cuda_engine_reset;
   PrefillFn p_prefill = &erallm_cuda_prefill;
@@ -628,6 +630,9 @@ int main() {
   CHECK(ple_a8_test::run_all_ple_affine8_tests());
   ++g_tests_passed;
   std::printf("[PASS] 29 ple_affine8_native_weight_equals_load_copy_gemv_pair_bitwise_args\n");
+  CHECK(recipe_b_test::run_all_recipe_b_tests());
+  ++g_tests_passed;
+  std::printf("[PASS] 30 recipe_b_raw_bf16_affine_lm_head_preflight_and_forced_rejects\n");
   std::printf("ALL %d CPU UNIT TESTS PASSED.\n", g_tests_passed);
   return 0;
 }

@@ -96,8 +96,27 @@ inline bool preflight(const FakeIdx& idx) {
                                         w6pre::read_init_env());
 }
 
+// Affine-or-raw sites (`BundlePreflight::affine` / `affine_hc`): a lone `{base}.weight` reads as raw BF16, so the
+// legacy discovery adds the full affine triple when one of these `.weight` keys is reported missing.
+inline bool is_affine_site_weight(const std::string& k) {
+  static const char* const kSites[] = {"input_mix_weight_down.weight",
+                                       "input_mix_weight_up.weight",
+                                       "in_proj_a.weight",
+                                       "in_proj_b.weight",
+                                       "ple.key_proj.weight",
+                                       "ple.value_proj.weight",
+                                       "fc_embedding.weight",
+                                       "fc_hidden.weight"};
+  for (const char* s : kSites) {
+    const size_t n = std::strlen(s);
+    if (k.size() >= n && k.compare(k.size() - n, n, s) == 0) return true;
+  }
+  return false;
+}
+
 // Discovers the complete required tensor set: seeds the group-probe keys, then adds each reported missing tensor.
-inline bool discover_full_bundle(bool with_mtp, FakeIdx& idx) {
+// `raw_affine_sites`: affine-or-raw sites stay a lone raw BF16 `{base}.weight` (Recipe B) instead of the affine triple.
+inline bool discover_full_bundle(bool with_mtp, FakeIdx& idx, bool raw_affine_sites = false) {
   idx.names.clear();
   for (uint32_t l = 0u; l < kNl; ++l) {
     idx.names.insert("language_model.model.layers." + std::to_string(l) +
@@ -117,6 +136,11 @@ inline bool discover_full_bundle(bool with_mtp, FakeIdx& idx) {
       if (k.empty() || k.back() != '\'') return false;
       k.pop_back();
       idx.names.insert(k);
+      if (!raw_affine_sites && is_affine_site_weight(k)) {
+        const std::string base = k.substr(0u, k.size() - std::strlen(".weight"));
+        idx.names.insert(base + ".scales");
+        idx.names.insert(base + ".biases");
+      }
     }
   }
   return false;

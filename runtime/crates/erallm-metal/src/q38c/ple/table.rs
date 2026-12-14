@@ -29,8 +29,14 @@ impl PleMmapView {
 }
 
 /// Compute `(shard_rows, num_shards)` for sharding a `codes` plane (`total_rows * code_bytes`)
-/// across `1..=4` page-aligned Metal buffers (`< 3.60 GB` each, `shard_rows` multiple of `16384` when sharded).
+/// across `1..=8` page-aligned Metal buffers (`< 3.60 GB` each, `shard_rows` multiple of `16384` when sharded).
 pub fn plan_code_shards(total_rows: usize, code_bytes: usize) -> Result<(usize, usize), String> {
+    if total_rows > u32::MAX as usize {
+        return Err(format!(
+            "Q4PLES1 total_rows={total_rows} exceeds 32-bit shader row index limit {}",
+            u32::MAX
+        ));
+    }
     let total_codes = total_rows
         .checked_mul(code_bytes)
         .ok_or("plan_code_shards: total codes bytes overflow")?;
@@ -46,6 +52,11 @@ pub fn plan_code_shards(total_rows: usize, code_bytes: usize) -> Result<(usize, 
         }
         aligned
     };
+    if (shard_rows as u64).saturating_mul(code_bytes as u64) > u32::MAX as u64 {
+        return Err(format!(
+            "Q4PLES1 shard byte extent ({shard_rows} * {code_bytes}) exceeds 32-bit shader byte offset"
+        ));
+    }
     let num_shards = total_rows.max(1).div_ceil(shard_rows);
     if num_shards > Q4PLES1_MAX_SHARDS {
         return Err(format!(
@@ -57,7 +68,7 @@ pub fn plan_code_shards(total_rows: usize, code_bytes: usize) -> Result<(usize, 
 
 /// RAM-resident O(1) mmap loader for canonical split-plane trellis-w15 PLE (`Q4PLES1\0`).
 ///
-/// Shards the contiguous `codes` plane across `1..=4` page-aligned (`16384 B`) Metal buffers
+/// Shards the contiguous `codes` plane across `1..=8` page-aligned (`16384 B`) Metal buffers
 /// (`< 3.60 GB` each, `shard_rows` multiple of `16384`, `delta = codes_offset % 16384` passed to `set_buffer`)
 /// and binds the contiguous `scales` plane (`<= 160 MB`) as a single zero-copy Metal buffer.
 pub struct Q4Ples1Table {
@@ -104,7 +115,18 @@ impl Q4Ples1Table {
         for (i, v) in tbl.code_shard_views().into_iter().enumerate() {
             check_view(&format!("codes shard {i}"), v)?;
         }
-        check_view("scales plane", tbl.scale_plane_view())?;
+        let sview = tbl.scale_plane_view();
+        check_view("scales plane", sview)?;
+        let scales_end = sview
+            .delta
+            .checked_add(tbl.header.total_rows)
+            .ok_or_else(|| format!("{}: scales shader index overflow", path.display()))?;
+        if scales_end > u32::MAX as usize {
+            return Err(format!(
+                "{}: scales_delta + total_rows ({scales_end}) exceeds 32-bit shader index limit",
+                path.display()
+            ));
+        }
         Ok(tbl)
     }
 
@@ -133,7 +155,7 @@ impl Q4Ples1Table {
         self.mmap[self.header.scales_offset + row]
     }
 
-    /// Page-aligned zero-copy views for the `1..=4` `codes` plane shards.
+    /// Page-aligned zero-copy views for the `1..=8` `codes` plane shards.
     pub fn code_shard_views(&self) -> Vec<PleMmapView> {
         let mut views = Vec::with_capacity(self.num_shards);
         let cb = self.header.code_bytes;

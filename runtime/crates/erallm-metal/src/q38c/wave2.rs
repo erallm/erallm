@@ -681,7 +681,7 @@ pub fn w6_validate_batch_env(
         Some("allocated prefill rows <= 1".to_string())
     } else if get(ENV_FUSE).as_deref() == Ok("0") {
         Some(format!("{ENV_FUSE}=0 (unfused kernels)"))
-    } else if get(ENV_MEGA).is_ok_and(|v| v != "0") {
+    } else if crate::run::mega_flag(get(ENV_MEGA)) {
         Some(format!("{ENV_MEGA} megakernel"))
     } else if gdn.as_deref().is_ok_and(|v| v != "f32r4" && v != "f32r8") {
         Some(format!(

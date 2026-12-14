@@ -75,6 +75,7 @@ UNITS=(
     decode_qsa_kernels
     decode_router_hc_kernels
     decode_ple_affine8
+    dense_any_gemv
     decode_multi_row_hc
     wave5_hc_splitk
     decode_multi_row_gdn_ple
@@ -95,6 +96,7 @@ UNITS=(
     wave5_hc_prefill
     prefill_misc_kernels
     cuda_engine_load
+    cuda_engine_dense
     cuda_engine_prefill
     cuda_engine_decode
     cuda_engine_verify

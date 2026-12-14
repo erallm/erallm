@@ -20,7 +20,7 @@ use crate::to_i32;
 
 /// Reserved internal tensor-name prefix strictly owned by host runtime metadata (never checkpoint data).
 pub(crate) const RESERVED_INTERNAL_TENSOR_PREFIX: &str = "__erallm.";
-/// Host-controlled synthetic descriptor carrying `checkpoint_dir/stq_lmh_frt1_v2.bin` across the 240B C-ABI.
+/// Host-controlled synthetic descriptor carrying `checkpoint_dir/stq_lmh_frt1_v2.bin` across the 248B C-ABI.
 pub(crate) const RESERVED_FRT1_CACHE_PATH_KEY: &str = "__erallm.frt1_cache_path";
 
 /// Reject any checkpoint tensor name colliding with host-controlled internal metadata keys (B1).
@@ -285,7 +285,7 @@ struct OwnedQuantEntry {
 }
 
 /// Owned C-ABI backing storage that keeps all `CString` / metadata buffers alive during
-/// `erallm_cuda_engine_create_v2` without pre-storing raw pointers into movable `Box`/`CString`s.
+/// `erallm_cuda_engine_create_v3` without pre-storing raw pointers into movable `Box`/`CString`s.
 #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
 pub(crate) struct OwnedBundleViewBuffers {
     config: ErallmCudaModelConfig,

@@ -20,6 +20,20 @@ impl<'a> Enc<'a> {
         y_col_off: usize,
         mt: usize,
     ) {
+        // Recipe B raw BF16 trunk: exact BF16 weights, FP32 accumulation (no H128 rotation / svh epilogue).
+        if m.is_raw() {
+            let p = super::bf16d::Bf16Mm {
+                n: m.n,
+                k: m.k,
+                mt,
+                x_stride,
+                x_ksliced,
+                y_stride,
+                y_col_off,
+                splits: 1,
+            };
+            return self.bf16_mm(a, m.trellis, x, y, &p);
+        }
         assert_eq!(m.rate_n, 96, "stq_dense expects K6 n=96, got {}", m.rate_n);
         assert!(m.k % 128 == 0 && m.n % 128 == 0);
         let it = (m.k / 16) as u32;
@@ -437,6 +451,19 @@ impl<'a> Enc<'a> {
         ctl: (&BufferRef, u64),
         mt: usize,
     ) {
+        if m.is_bf16() {
+            let p = super::bf16d::Bf16Mm {
+                n: m.n,
+                k: m.k,
+                mt,
+                x_stride,
+                x_ksliced: false,
+                y_stride,
+                y_col_off,
+                splits: 1,
+            };
+            return self.bf16_mm(a, m.q, x, y, &p);
+        }
         assert_eq!((m.bits, m.gs), (8, 128), "a8_g128 expects 8-bit gs=128");
         if self.use_pf(mt) && self.k.ps.contains_key("k_a8_mma_pf") {
             return self.a8_mma_pf(a, m, x, x_stride, y, y_stride, y_col_off, mt);
@@ -476,122 +503,6 @@ impl<'a> Enc<'a> {
             }
         }
     }
-    /// PLE staging unpack: dispatches PR-B `k_ple_spec1_unif` (Q4PLES1 RAM-resident O(1)), `k_ple_emb_bf16`, or legacy 4-bit `k_ple_emb`.
-    pub(super) fn ple_emb(
-        &self,
-        stage: (&BufferRef, u64),
-        emb: (&BufferRef, u64),
-        ctl: (&BufferRef, u64),
-        mt: usize,
-    ) {
-        let cfg = crate::model_cfg::global_cfg();
-        if q4ples1() {
-            assert!(
-                self.k.q4ples1.is_some(),
-                "ple_emb: q4ples1 is active but Kern::bind_q4ples1 was not called before dispatch"
-            );
-        }
-        if let Some(sp) = &self.k.q4ples1 {
-            let e = self.b("k_ple_spec1_unif");
-            e.set_compute_pipeline_state(&self.k.ps["k_ple_spec1_unif"]);
-            for (i, (sb, delta)) in sp.code_shards.iter().enumerate() {
-                e.set_buffer(i as u64, Some(sb), *delta);
-            }
-            e.set_buffer(4, Some(&sp.scales_buf), 0);
-            e.set_buffer(5, Some(stage.0), stage.1);
-            e.set_buffer(6, Some(&sp.mult_mask), 0);
-            e.set_buffer(7, Some(&sp.scale_lo_step), 0);
-            e.set_buffer(8, Some(&sp.mu_fp8), 0);
-            e.set_buffer(9, Some(&sp.mu_scale), 0);
-            e.set_buffer(10, Some(emb.0), emb.1);
-            e.set_buffer(11, Some(ctl.0), ctl.1);
-            let cfg0 = [
-                sp.code_bytes,
-                sp.shard_rows,
-                nslot() as u32,
-                sp.scales_delta,
-            ];
-            let cfg1 = [sp.flags, sp.total_rows, sp.weight_scale.to_bits(), 0u32];
-            e.set_bytes(12, 16, cfg0.as_ptr() as *const _);
-            e.set_bytes(13, 16, cfg1.as_ptr() as *const _);
-            e.dispatch_thread_groups(
-                MTLSize::new(cfg.ple_heads as u64, mt as u64, 1),
-                MTLSize::new(32, 1, 1),
-            );
-        } else if ple_bf16() {
-            let e = self.b("k_ple_emb_bf16");
-            e.set_compute_pipeline_state(&self.k.ps["k_ple_emb_bf16"]);
-            e.set_buffer(0, Some(stage.0), stage.1);
-            e.set_buffer(1, Some(emb.0), emb.1);
-            e.set_buffer(2, Some(ctl.0), ctl.1);
-            let ns = nslot() as u32;
-            let ws = ple_weight_scale();
-            e.set_bytes(3, 4, &ns as *const u32 as *const _);
-            e.set_bytes(4, 4, &ws as *const f32 as *const _);
-            e.dispatch_thread_groups(
-                MTLSize::new((cfg.d / 256) as u64, mt as u64, 1),
-                MTLSize::new(256, 1, 1),
-            );
-        } else {
-            self.run2("k_ple_emb", &[stage, emb, ctl], cfg.d / 256, mt, 256);
-        }
-    }
-    /// PLE key|value projection for arbitrary `mt` (`stq_dense`, `a8_mma_pf`, `a8_g128`, or chunked `k_plekv`).
-    pub(crate) fn ple_kv(
-        &self,
-        s: &Scr,
-        a: &BufferRef,
-        p: &PleW,
-        ctl: (&BufferRef, u64),
-        mt: usize,
-    ) {
-        let cfg = crate::model_cfg::global_cfg();
-        let (d, h, ple_kv_n) = (cfg.d, cfg.h(), (cfg.hc + 1) * cfg.d);
-        if let Some((sk, sv)) = p.stq_kv {
-            self.stq_dense(
-                s,
-                a,
-                &sk,
-                (&s.emb, 0),
-                d,
-                false,
-                (&s.proj, 0),
-                ple_kv_n,
-                0,
-                mt,
-            );
-            self.stq_dense(
-                s,
-                a,
-                &sv,
-                (&s.emb, 0),
-                d,
-                false,
-                (&s.proj, 0),
-                ple_kv_n,
-                h,
-                mt,
-            );
-        } else if self.use_pf(mt)
-            && !p.kv.fr
-            && p.kv.bits == 8
-            && (p.kv.gs == 64 || p.kv.gs == 128)
-            && mma8_cfg("k_plekv", &p.kv, mt).is_none()
-            && self.k.ps.contains_key("k_a8_mma_pf")
-        {
-            if let Some(mps) = crate::mps_pf::require_scr(s.mps_pf_on, s.mps_pf.as_ref(), "PLE kv")
-                .filter(|_| mt >= crate::mps_pf::MPS_PF_MIN_M)
-            {
-                self.w6i_a8_h16_pf(mps, a, &p.kv, (&s.emb, 0), d, (&s.proj, 0), ple_kv_n, 0, mt);
-            } else {
-                self.a8_mma_pf(a, &p.kv, (&s.emb, 0), d, (&s.proj, 0), ple_kv_n, 0, mt);
-            }
-        } else if p.kv.gs == 128 {
-            self.a8_g128(a, &p.kv, (&s.emb, 0), d, (&s.proj, 0), ple_kv_n, 0, ctl, mt);
-        } else if !self.w6h_ple_kv(s, a, &p.kv, ctl, mt) {
-            self.dense(s, "k_plekv", mt, a, &p.kv, &s.emb, &s.proj);
-        }
-    }
     /// dense GEMV of `mt` tokens: route A (3-bit, M = 1) or the A8 / A4 kernels
     pub(super) fn dense(
         &self,
@@ -603,6 +514,9 @@ impl<'a> Enc<'a> {
         x: &BufferRef,
         y: &BufferRef,
     ) {
+        if m.is_bf16() {
+            return self.bf16_dense_m(k, mt, a, m, (x, 0), (y, 0));
+        }
         let gproj = crate::model_cfg::global_cfg().gdn_proj();
         if m.fr {
             if mt == 1 {

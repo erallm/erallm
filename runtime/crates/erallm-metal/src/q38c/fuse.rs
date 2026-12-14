@@ -21,7 +21,7 @@ pub fn fuse_msl_cfg(
     b_edn: &str,
     b_sdn: &str,
 ) -> String {
-    format!(
+    crate::model_cfg::norm_msl(format!(
         r#"
 constant constexpr uint FD = {d}, FNST = {nst}, FTOPK = {topk}, FINTER = {inter}, FOUT_NSL = {out_nsl};
 constant constexpr float FEPS = {eps:e}f;
@@ -39,7 +39,7 @@ inline void hcni40(device const float* h, device const ushort* w, device float* 
   ss = simd_sum(ss); if (lane == 0) red[sg] = ss; threadgroup_barrier(mem_flags::mem_threadgroup);
   float t = 0.0f; for (uint k = 0; k < 8; k++) t += red[k];
   float r = rsqrt(t / float(FD) + FEPS);
-  const float x = h[s * FD + i] * r * bff(w[s * FD + i]); n[nsl(tk, s * FD + i, M)] = x;
+  const float x = h[s * FD + i] * r * (bff(w[s * FD + i]) + NORM_OFF); n[nsl(tk, s * FD + i, M)] = x;
   for (uint j = 0; j < FNST; j++) {{ float a = simd_sum(bff(wi[j * FNST * FD + s * FD + i]) * x); if (lane == 0) rj[j * 8 + sg] = a; }}
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (tid < FNST) {{ float a = 0.0f; for (uint k = 0; k < 8; k++) a += rj[tid * 8 + k]; blkp[v * FNST + tid] = a; }}
@@ -75,7 +75,7 @@ kernel void k_moe_write(device const float* part [[buffer(0)]], device const flo
     h[c] += (a + sgf(g) * part[FTOPK * FD + i]) * inj[c / FD]; }}
 }}
 "#
-    ) + &edn_sdn("k_edn_sdn", b_edn, b_sdn)
+    )) + &edn_sdn("k_edn_sdn", b_edn, b_sdn)
 }
 
 /// the 10 expert down slices + the shared-expert down (body `b_sdn`: A8, or A4 for the 4-bit dense recompression)

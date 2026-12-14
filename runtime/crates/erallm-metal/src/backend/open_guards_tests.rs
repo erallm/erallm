@@ -43,6 +43,7 @@ fn sample_kernel_profile() -> KernelModelProfile {
         ple_layer_ids: vec![2],
         vocab: 248_320,
         rms_norm_eps_bits: 1e-6f32.to_bits(),
+        norm_zero_centred: false,
         max_pos: 1_048_576,
         rope: RopeProfile::Default {
             theta_bits: 1e7f64.to_bits(),

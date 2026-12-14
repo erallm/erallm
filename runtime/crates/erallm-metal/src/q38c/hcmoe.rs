@@ -15,6 +15,19 @@ pub fn hcmoe_msl(
     inter: usize,
     eps: f32,
 ) -> String {
+    crate::model_cfg::norm_msl(hcmoe_msl_tpl(d, nst, low, ne, topk, inter, eps))
+}
+
+/// [`hcmoe_msl`] before the RMSNorm convention is applied (gamma reads written `(<gamma> + NORM_OFF)`).
+pub(crate) fn hcmoe_msl_tpl(
+    d: usize,
+    nst: usize,
+    low: usize,
+    ne: usize,
+    topk: usize,
+    inter: usize,
+    eps: f32,
+) -> String {
     format!(
         r#"
 constant constexpr uint HD_ = {d}, NST = {nst}, LOW = {low}, NE = {ne}, TOPK = {topk}, INTER = {inter}, RSH = NE + 2 * INTER;
@@ -31,7 +44,7 @@ kernel void k_hc_norm(device const float* h [[buffer(0)]], device const ushort* 
   ss = simd_sum(ss); if (lane == 0) red[sg] = ss; threadgroup_barrier(mem_flags::mem_threadgroup);
   float t = 0.0f; for (uint k = 0; k < 8; k++) t += red[k];
   float r = rsqrt(t / float(HD_) + HEPS);
-  for (uint i = tid; i < HD_; i += 256) n[nsl(tk, s * HD_ + i, M)] = h[s * HD_ + i] * r * bfh(w[s * HD_ + i]);
+  for (uint i = tid; i < HD_; i += 256) n[nsl(tk, s * HD_ + i, M)] = h[s * HD_ + i] * r * (bfh(w[s * HD_ + i]) + NORM_OFF);
 }}
 // rows of a bf16 matrix [nrows][len] dotted with x: one threadgroup (256 threads) per row
 kernel void k_bfdot(device const ushort* w [[buffer(0)]], device const float* x [[buffer(1)]], device float* y [[buffer(2)]], constant uint& len [[buffer(3)]],

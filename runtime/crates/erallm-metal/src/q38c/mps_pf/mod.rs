@@ -278,7 +278,7 @@ pub fn preflight_env(
     if get(ENV_FUSE).as_deref() == Ok("0") {
         return e(format!("requires fused kernels: {ENV_FUSE}=0"));
     }
-    if get(ENV_MEGA).is_ok_and(|v| v != "0") {
+    if crate::run::mega_flag(get(ENV_MEGA)) {
         return e(format!("conflicts with {ENV_MEGA} megakernel"));
     }
     match get(ENV_GDN) {

@@ -161,6 +161,10 @@ void ErallmCudaEngine::cublas_gemm_f16_tn(const uint16_t* A, const uint16_t* V_t
 
 void ErallmCudaEngine::stq_prefill_gemm(const float* x_f32, const StqMatrixGpu& smat, float* y_out,
                                         uint32_t T, cudaStream_t stream) {
+  if (!smat.is_stq()) {  // Recipe B raw BF16 / affine-8 dense linear
+    dense_prefill_gemm(x_f32, smat, y_out, T, stream);
+    return;
+  }
   const uint32_t K = smat.K;
   const uint32_t N = smat.N;
   if (T == 1u) {
@@ -186,6 +190,7 @@ void ErallmCudaEngine::stq_prefill_gemm(const float* x_f32, const StqMatrixGpu& 
 
 void ErallmCudaEngine::stq_prefill_gemm_prepped(const StqMatrixGpu& smat, float* y_out, uint32_t T,
                                                 cudaStream_t stream) {
+  if (!smat.is_stq()) throw std::logic_error("stq_prefill_gemm_prepped: non-STQ matrix");
   // The x-prep producer already wrote into the live arena: never (re)size it here.
   if (T < 2u || T > prefill_arena_layout.cap_t || prefill_arena_buf.empty()) {
     throw std::logic_error(

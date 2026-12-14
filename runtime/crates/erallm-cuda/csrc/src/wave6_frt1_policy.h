@@ -35,6 +35,9 @@ constexpr uint32_t kMaxVocab =
 inline std::string ineligible_reason(bool mtp_active, int32_t lm_rate_n, uint32_t d, uint32_t vocab,
                                      uint32_t max_vocab, bool lm_bytes_ok) {
   if (!mtp_active) return "the MTP head is inactive (no MTP weights or ERALLM_CUDA_MTP=0)";
+  if (lm_rate_n <= 0) {  // `w6pre::kNonStqRate`: affine-8b / raw BF16 lm_head (Recipe B)
+    return "language_model.lm_head is not trellis-w15 STQ (affine / BF16 lm_head)";
+  }
   if (lm_rate_n != kRequiredLmRate) {
     return "language_model.lm_head STQ rate is " + std::to_string(lm_rate_n) + " (FRT1 needs " +
            std::to_string(kRequiredLmRate) + ")";

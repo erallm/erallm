@@ -5,9 +5,14 @@ use crate::st::Store;
 use metal::*;
 use std::time::Instant;
 
-/// Q38_MEGA=1: GDN layers as one persistent dispatch each (mega.rs)
+/// The one `Q38_MEGA` parser shared by the dispatch ([`mega_on`]) and every open-time guard: set to anything but
+/// exactly `"0"` (including `""`, `"false"`, `"off"`) enables the megakernel; unset or non-UTF-8 disables it.
+pub fn mega_flag(raw: Result<String, std::env::VarError>) -> bool {
+    raw.is_ok_and(|v| v != "0")
+}
+/// Q38_MEGA (see [`mega_flag`]): GDN layers as one persistent dispatch each (mega.rs)
 pub fn mega_on() -> bool {
-    std::env::var("Q38_MEGA").map(|v| v != "0").unwrap_or(false)
+    mega_flag(std::env::var(crate::wave2::ENV_MEGA))
 }
 /// Offline layer reference dump root (`ERALLM_TEST_ASSETS/layer_data`).
 pub fn data_dir() -> String {
@@ -20,6 +25,59 @@ pub(crate) fn put<T: Copy>(b: &Buffer, off: usize, v: &[T]) {
     unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), (b.contents() as *mut T).add(off), v.len()) }
 }
 
+/// Exact dense affine-8 greedy head (`k_lm` + `k_argmax`) over the loaded `lm_q` / `lm_sb`, for any `(d, vocab)`.
+fn lmh_dense(dev: &Device, hd: &Head, k: &Kern) -> crate::lmf1::Lm {
+    let mcfg = crate::model_cfg::global_cfg();
+    crate::lmf1::Lm::Dense(crate::lmf1::DenseLmHead::new(
+        dev,
+        k.pso("k_lm").clone(),
+        k.pso("k_argmax").clone(),
+        hd.lm_q.clone(),
+        hd.lm_sb.clone(),
+        mcfg.d,
+        mcfg.vocab,
+    ))
+}
+
+/// Greedy `lm_head` chosen at load ([`pick_lm_head`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LmPick {
+    /// No head: dense logits + `k_argmax` inline (`Q38_LMH=dense`, or Wave 6B LM argmax without an STQ head).
+    Inline,
+    Stq,
+    Frt1,
+    L38,
+    /// Exact dense affine-8 head ([`lmh_dense`]).
+    Dense,
+}
+
+/// `Q38_LMH=dense` and an active Wave 6B LM argmax without an STQ head select no head; otherwise STQ-K6, FRT1
+/// (`Q38_LMH=frt1`), or lmh38 when the geometry is `[V, D]`, and the exact dense affine-8 head for every other
+/// geometry (Recipe B `[248320, 2048]`), so MTP drafting and MTP verify always have a greedy head.
+pub(crate) fn pick_lm_head(
+    d: usize,
+    vocab: usize,
+    has_stq_lm: bool,
+    lm_argmax_on: bool,
+    q38_lmh: Option<&str>,
+) -> LmPick {
+    if q38_lmh == Some("dense") {
+        return LmPick::Inline;
+    }
+    if has_stq_lm {
+        return LmPick::Stq;
+    }
+    if lm_argmax_on {
+        return LmPick::Inline;
+    }
+    let pruned_ok = d == crate::lmf1::D && vocab == crate::lmf1::V;
+    match (pruned_ok, q38_lmh == Some("frt1")) {
+        (true, true) => LmPick::Frt1,
+        (true, false) => LmPick::L38,
+        (false, _) => LmPick::Dense,
+    }
+}
+
 fn lmh_pruned_with(
     dev: &Device,
     hd: &Head,
@@ -28,41 +86,38 @@ fn lmh_pruned_with(
     lm_argmax_on: bool,
 ) -> Option<crate::lmf1::Lm> {
     let mcfg = crate::model_cfg::global_cfg();
-    if std::env::var("Q38_LMH")
-        .map(|v| v == "dense")
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    if let Some((lb, sm)) = &hd.stq_lm {
-        return Some(crate::lmf1::Lm::Stq(
-            crate::lmf1::StqLmHead::new_with_lm_argmax(dev, lb, *sm, k, dir, lm_argmax_on),
-        ));
-    }
-    if lm_argmax_on {
-        return None;
-    }
-    if std::env::var("Q38_LMH")
-        .map(|v| v == "frt1")
-        .unwrap_or(false)
-    {
-        if !crate::lmf1::Frt1::supports_cfg(mcfg) {
-            eprintln!(
-                "lmh frt1: unsupported for d={} vocab={} (affine FRT1 requires d={} vocab={}); falling back to dense lm_head",
-                mcfg.d, mcfg.vocab, crate::lmf1::D, crate::lmf1::V
-            );
-            return None;
+    let q38_lmh = std::env::var("Q38_LMH").ok();
+    let pick = pick_lm_head(
+        mcfg.d,
+        mcfg.vocab,
+        hd.stq_lm.is_some(),
+        lm_argmax_on,
+        q38_lmh.as_deref(),
+    );
+    match pick {
+        LmPick::Inline => return None,
+        LmPick::Stq => {
+            let (lb, sm) = hd.stq_lm.as_ref().expect("picked STQ");
+            return Some(crate::lmf1::Lm::Stq(
+                crate::lmf1::StqLmHead::new_with_lm_argmax(dev, lb, *sm, k, dir, lm_argmax_on),
+            ));
         }
-        return Some(crate::lmf1::Lm::F1(crate::lmf1::Frt1::new(
-            dev, &hd.lm_q, &hd.lm_sb,
-        )));
-    }
-    if mcfg.d != crate::lmf1::D || mcfg.vocab != crate::lmf1::V {
-        eprintln!(
-            "lmh38: unsupported for d={} vocab={} (requires d={} vocab={}); falling back to dense lm_head",
-            mcfg.d, mcfg.vocab, crate::lmf1::D, crate::lmf1::V
-        );
-        return None;
+        LmPick::Frt1 => {
+            return Some(crate::lmf1::Lm::F1(crate::lmf1::Frt1::new(
+                dev, &hd.lm_q, &hd.lm_sb,
+            )));
+        }
+        LmPick::Dense => {
+            eprintln!(
+                "lm_head: pruned heads need d={} vocab={}; using the exact dense affine-8 lm_head for d={} vocab={}",
+                crate::lmf1::D,
+                crate::lmf1::V,
+                mcfg.d,
+                mcfg.vocab
+            );
+            return Some(lmh_dense(dev, hd, k));
+        }
+        LmPick::L38 => {}
     }
     let t0 = Instant::now();
     let calib = std::fs::read(format!("{}/lmh38_calib.bin", data_dir())).expect("lmh38 calib");

@@ -69,6 +69,8 @@ pub(crate) struct KernelModelProfile {
     pub ple_layer_ids: Vec<usize>,
     pub vocab: usize,
     pub rms_norm_eps_bits: u32,
+    /// `NORM_OFF` baked into the compiled norm kernels (`architecture.topology.norm_convention`).
+    pub norm_zero_centred: bool,
     pub max_pos: usize,
     pub rope: RopeProfile,
 }
@@ -167,6 +169,7 @@ impl KernelModelProfile {
             ple_layer_ids: c.ple_layer_ids.clone(),
             vocab: c.vocab,
             rms_norm_eps_bits: c.eps.to_bits(),
+            norm_zero_centred: c.norm_zero_centred,
             max_pos: c.max_pos,
             rope,
         }

@@ -305,6 +305,13 @@ impl<'a> Enc<'a> {
         x: (&BufferRef, u64),
         y: (&BufferRef, u64),
     ) {
+        if m.is_bf16() {
+            assert!(
+                !k.ends_with("_m2"),
+                "{k}: raw BF16 GEMV takes the token count explicitly (gemv_m)"
+            );
+            return self.bf16_dense_m(k, 1, a, m, x, y);
+        }
         if let Some(c) = mma8_cfg(k, m, 1) {
             return self.mma8(&c, a, m, x, y);
         }
@@ -329,6 +336,9 @@ impl<'a> Enc<'a> {
         x: &BufferRef,
         y: &BufferRef,
     ) {
+        if m.is_bf16() {
+            return self.bf16_dense_m(k, mt, a, m, (x, 0), (y, 0));
+        }
         if mt == 1 {
             return self.gemv(k, a, m, x, y);
         }

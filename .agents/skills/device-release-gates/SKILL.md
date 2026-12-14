@@ -24,7 +24,7 @@ cargo build --locked --release --bin erallm
 ./runtime/crates/erallm-metal/shaders/verify_msl_manifest.sh
 ```
 
-The verifier asserts an exact set match (no extra, missing, or duplicate `.metal` files) against `MSL_MANIFEST.sha256`, checks all 44 SHA-256 digests, and compiles every shader offline via `xcrun -sdk macosx metal -std=metal3.2 -Wall -Wextra -Werror -fno-fast-math`. Any deliberate shader change updates `MSL_MANIFEST.sha256` and requires a Metal device parity + throughput receipt.
+The verifier asserts an exact set match (no extra, missing, or duplicate `.metal` files) against `MSL_MANIFEST.sha256`, checks all 46 SHA-256 digests, and compiles every shader offline via `xcrun -sdk macosx metal -std=metal3.2 -Wall -Wextra -Werror -fno-fast-math`. Any deliberate shader change updates `MSL_MANIFEST.sha256` and requires a Metal device parity + throughput receipt.
 
 ## 3. Hardware Device Gates (RTX 4090 CUDA & Apple Silicon Metal)
 

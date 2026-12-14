@@ -28,8 +28,8 @@ pub const Q4PLES1_FLAG_VALIN_UNIT_NORM: u32 = 2;
 pub const Q4PLES1_FLAG_UNIFORM_F: u32 = 4;
 /// Maximum bytes per zero-copy GPU codes shard (`< 4 GiB`).
 pub const Q4PLES1_MAX_SHARD_BYTES: usize = 3_600_000_000;
-/// Maximum GPU buffer shards bound for codes plane.
-pub const Q4PLES1_MAX_SHARDS: usize = 4;
+/// Maximum GPU buffer shards bound for codes plane (`8 * 3.6 GB = 28.8 GB`, covers 6-bit & 8-bit PLE).
+pub const Q4PLES1_MAX_SHARDS: usize = 8;
 /// VM page alignment (16 KiB Apple Silicon page size).
 pub const Q4PLES1_PAGE_ALIGN: usize = 16_384;
 
@@ -54,7 +54,7 @@ pub struct Q4Ples1Header {
     pub window_l: u16,
     /// Code bits per row (`code_bytes * 8`).
     pub code_bits: usize,
-    /// Code bytes per row (`32`, `48`, `64`, or `88`).
+    /// Code bytes per row (`32`, `48`, `64`, `88`, `96`, etc.).
     pub code_bytes: usize,
     /// Per-row scale bits (`8`).
     pub scale_bits: u16,
@@ -553,8 +553,14 @@ impl PleMmapView {
     }
 }
 
-/// Compute `(shard_rows, num_shards)` for sharding a `codes` plane across `1..=4` `< 3.6 GB` shards.
+/// Compute `(shard_rows, num_shards)` for sharding a `codes` plane across `1..=8` `< 3.6 GB` shards.
 pub fn plan_code_shards(total_rows: usize, code_bytes: usize) -> Result<(usize, usize)> {
+    if total_rows > u32::MAX as usize {
+        return Err(FormatError::Contract(format!(
+            "Q4PLES1 total_rows={total_rows} exceeds 32-bit row index limit {}",
+            u32::MAX
+        )));
+    }
     let total_codes = total_rows.checked_mul(code_bytes).ok_or_else(|| {
         FormatError::Contract("plan_code_shards: total codes bytes overflow".into())
     })?;
@@ -570,6 +576,11 @@ pub fn plan_code_shards(total_rows: usize, code_bytes: usize) -> Result<(usize, 
         }
         aligned
     };
+    if (shard_rows as u64).saturating_mul(code_bytes as u64) > u32::MAX as u64 {
+        return Err(FormatError::Contract(format!(
+            "Q4PLES1 shard byte extent ({shard_rows} * {code_bytes}) exceeds 32-bit offset"
+        )));
+    }
     let num_shards = total_rows.max(1).div_ceil(shard_rows);
     if num_shards > Q4PLES1_MAX_SHARDS {
         return Err(FormatError::Contract(format!(
@@ -587,7 +598,7 @@ pub struct Q4Ples1Table {
     mmap: MmapFile,
     /// Rows per code shard.
     pub shard_rows: usize,
-    /// Number of code shards (`1..=4`).
+    /// Number of code shards (`1..=8`).
     pub num_shards: usize,
 }
 

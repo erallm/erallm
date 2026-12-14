@@ -77,6 +77,7 @@ pub struct CheckpointConfig {
     layer_is_linear: Vec<bool>,
     layer_has_ple: Vec<bool>,
     norm_topk_prob: bool,
+    norm_zero_centred: bool,
     primary_eos_id: u32,
     ple_eos_token_id: Option<u32>,
     ple_path: Option<PathBuf>,
@@ -181,6 +182,22 @@ pub fn resolve_ple_eos_token_id(topology: &BTreeMap<String, Value>) -> Result<Op
             "conflicting PLE EOS ids: ple_eos_token_id={p} != topology eos_token_id={t}"
         ))),
         (p, t) => Ok(p.or(t)),
+    }
+}
+
+/// Resolve RMSNorm weight convention from `architecture.topology.norm_convention`.
+///
+/// Absent or `"plus_one_bf16"` (default v1) means weights store `bf16(1 + w)` (`false`);
+/// `"zero_centred"` means weights store exact HF zero-centred `w` and runtimes add `1.0` in FP32
+/// (`true`). Any other value fails closed.
+pub fn resolve_norm_zero_centred(topology: &BTreeMap<String, Value>) -> Result<bool> {
+    match topology.get("norm_convention") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(s)) if s == "plus_one_bf16" => Ok(false),
+        Some(Value::String(s)) if s == "zero_centred" => Ok(true),
+        Some(other) => Err(RuntimeError::Format(format!(
+            "unsupported architecture.topology.norm_convention: {other} (expected \"plus_one_bf16\" or \"zero_centred\")"
+        ))),
     }
 }
 
@@ -446,6 +463,7 @@ impl CheckpointConfig {
             .get("norm_topk_prob")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let norm_zero_centred = resolve_norm_zero_centred(&manifest.architecture.topology)?;
         let ple_path = ple_aux(&manifest, &meta.config)?.map(|a| dir.join(&a.file));
         let ple_eos = opt_u32(&tc, "ple_eos_token_id")?;
         let primary_eos_id = match (ple_eos, manifest.eos_token_ids.last().copied()) {
@@ -491,6 +509,7 @@ impl CheckpointConfig {
             layer_is_linear,
             layer_has_ple,
             norm_topk_prob,
+            norm_zero_centred,
             primary_eos_id,
             ple_eos_token_id: ple_eos,
             ple_path,
@@ -532,6 +551,11 @@ impl CheckpointConfig {
     /// Validated architecture configuration.
     pub fn config(&self) -> &ModelConfig {
         &self.meta.config
+    }
+
+    /// Whether RMSNorm plus-one tensors are stored zero-centred (`true`) instead of folded `bf16(1 + w)`.
+    pub fn norm_zero_centred(&self) -> bool {
+        self.norm_zero_centred
     }
 
     /// Per-layer GDN mask (`true` = GDN linear attention, `false` = QSA full attention).
