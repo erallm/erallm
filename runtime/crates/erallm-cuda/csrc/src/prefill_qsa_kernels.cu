@@ -134,10 +134,10 @@ __global__ __launch_bounds__(256, 1) void k_qsa_prefill_select_pools(
   __shared__ uint32_t s_keys[4096];
   __shared__ uint32_t s_hist[256];
   __shared__ uint32_t s_warp_tot[8];
+  __shared__ uint32_t s_warp_b[8];
   __shared__ uint32_t s_prefix;
   __shared__ uint32_t s_mask;
   __shared__ uint32_t s_rem;
-  __shared__ uint32_t s_out_cnt;
 
   const float inv_sqrt = rsqrtf(static_cast<float>(idx_hd));
   const float* q_t = idx_q_rot + static_cast<size_t>(t) * idx_nh * idx_hd;
@@ -163,7 +163,6 @@ __global__ __launch_bounds__(256, 1) void k_qsa_prefill_select_pools(
     s_prefix = 0u;
     s_mask = 0u;
     s_rem = pick;
-    s_out_cnt = 0u;
   }
   __syncthreads();
 
@@ -214,43 +213,9 @@ __global__ __launch_bounds__(256, 1) void k_qsa_prefill_select_pools(
   }
 
   int32_t* dst = sel_pools + static_cast<size_t>(t) * top_m;
-  const uint32_t thresh = s_prefix;
-
-  for (uint32_t i = tid; i < np; i += 256u) {
-    if (s_keys[i] > thresh) {
-      const uint32_t slot = atomicAdd(&s_out_cnt, 1u);
-      if (slot < pick) dst[slot] = static_cast<int32_t>(i);
-    }
-  }
-  __syncthreads();
-
-  for (uint32_t base = 0u; base < np; base += 256u) {
-    const uint32_t cur_cnt = s_out_cnt;
-    if (cur_cnt >= pick) break;
-    const uint32_t idx = base + tid;
-    const bool eq = (idx < np) && (s_keys[idx] == thresh);
-    const uint32_t wmask = __ballot_sync(0xFFFFFFFFu, eq);
-    const uint32_t wcnt = __popc(wmask);
-    const uint32_t wrank = __popc(wmask & ((1u << lane) - 1u));
-    if (lane == 0u) s_warp_tot[warp_id] = wcnt;
-    __syncthreads();
-    if (tid == 0u) {
-      uint32_t run = 0u;
-      for (uint32_t w = 0u; w < 8u; ++w) {
-        const uint32_t tv = s_warp_tot[w];
-        s_warp_tot[w] = run;
-        run += tv;
-      }
-      const uint32_t next_cnt = cur_cnt + run;
-      s_out_cnt = (next_cnt < pick) ? next_cnt : pick;
-    }
-    __syncthreads();
-    if (eq) {
-      const uint32_t slot = cur_cnt + s_warp_tot[warp_id] + wrank;
-      if (slot < pick) dst[slot] = static_cast<int32_t>(idx);
-    }
-    __syncthreads();
-  }
+  q4qsa2::emit_ordered_keys_ascending(
+      s_keys, np, pick, s_prefix, s_rem, s_warp_tot, s_warp_b,
+      [&](uint32_t slot, uint32_t idx) { dst[slot] = static_cast<int32_t>(idx); });
 }
 
 // Pure-CUDA FP32 online-softmax QSA prefill SDPA (hd == 256 specialized GQA-fused LDG.E.128 path).
