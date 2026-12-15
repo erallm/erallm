@@ -491,6 +491,61 @@ __device__ __forceinline__ void radix_select_ascending(const float* __restrict__
   }
 }
 
+// Deterministic strictly-ascending emission of the top-`pick` indices from precomputed
+// ordered uint32 keys `keys[0..np)` given the 4-pass radix-select threshold `thresh` and
+// remaining tie quota `eq_quota = pick - #{i < np : keys[i] > thresh}`.
+// Block-wide (blockDim.x == 256, 8 warps); `warp_a[8]` and `warp_b[8]` are shared scratch.
+template <typename Emit>
+__device__ __forceinline__ void emit_ordered_keys_ascending(const uint32_t* __restrict__ keys,
+                                                            uint32_t np, uint32_t pick,
+                                                            uint32_t thresh, uint32_t eq_quota,
+                                                            uint32_t* warp_a, uint32_t* warp_b,
+                                                            Emit emit) {
+  if (pick == 0u || np == 0u) return;
+  const uint32_t tid = threadIdx.x;
+  const uint32_t warp_id = tid >> 5u;
+  const uint32_t lane = tid & 31u;
+  const uint32_t lt_mask = (1u << lane) - 1u;
+  uint32_t out_cnt = 0u;  // block-uniform
+  uint32_t eq_seen = 0u;  // block-uniform
+  for (uint32_t base = 0u; base < np && out_cnt < pick; base += 256u) {
+    const uint32_t idx = base + tid;
+    const bool in = idx < np;
+    const uint32_t k = in ? keys[idx] : 0u;
+    const bool is_gt = in && (k > thresh);
+    const bool is_eq = in && (k == thresh);
+    const uint32_t eq_ball = __ballot_sync(0xFFFFFFFFu, is_eq);
+    if (lane == 0u) warp_a[warp_id] = static_cast<uint32_t>(__popc(eq_ball));
+    __syncthreads();
+    uint32_t eq_before = 0u, eq_tot = 0u;
+#pragma unroll
+    for (uint32_t w = 0u; w < 8u; ++w) {
+      const uint32_t cw = warp_a[w];
+      eq_before += (w < warp_id) ? cw : 0u;
+      eq_tot += cw;
+    }
+    const uint32_t eq_rank = eq_seen + eq_before + static_cast<uint32_t>(__popc(eq_ball & lt_mask));
+    const bool take = is_gt || (is_eq && eq_rank < eq_quota);
+    const uint32_t take_ball = __ballot_sync(0xFFFFFFFFu, take);
+    if (lane == 0u) warp_b[warp_id] = static_cast<uint32_t>(__popc(take_ball));
+    __syncthreads();
+    uint32_t take_before = 0u, take_tot = 0u;
+#pragma unroll
+    for (uint32_t w = 0u; w < 8u; ++w) {
+      const uint32_t cw = warp_b[w];
+      take_before += (w < warp_id) ? cw : 0u;
+      take_tot += cw;
+    }
+    if (take) {
+      const uint32_t slot =
+          out_cnt + take_before + static_cast<uint32_t>(__popc(take_ball & lt_mask));
+      if (slot < pick) emit(slot, idx);
+    }
+    out_cnt += take_tot;
+    eq_seen += eq_tot;
+  }
+}
+
 // Selected cells of one row: `pick = min(top_m, n_pool)` whole pools (ascending) then the causal tail.
 __device__ __forceinline__ void emit_cells_and_tail(const float* __restrict__ scores,
                                                     int32_t* __restrict__ cells,
