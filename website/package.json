@@ -19,7 +19,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "vite": "8.4.2",
-    "void": "1.13.1"
+    "void": "1.14.0"
   },
   "devDependencies": {
     "@types/react": "19.3.3",
