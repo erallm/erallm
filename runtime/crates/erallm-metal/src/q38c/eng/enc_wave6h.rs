@@ -397,6 +397,7 @@ impl<'a> Enc<'a> {
 
     /// 2-stage zero-atomic `uint4` BF16 router + 8-SG parallel top-K + Split-K `sh.gate + sh.up -> s.stq_k6p`.
     /// Returns `true` when `s.stq_k6p` holds shared gate/up partials for fused `k_stq_k6_shdn_w6h_m{mt}`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn w6h_rtr_shgu(
         &self,
         s: &Scr,
@@ -406,11 +407,17 @@ impl<'a> Enc<'a> {
         ctl: (&BufferRef, u64),
         masked: bool,
         mt: usize,
+        layer_idx: usize,
     ) -> bool {
         assert!((1..=MMAX).contains(&mt));
         let w6h = self.w6h_scr(s);
         let mcfg = crate::model_cfg::global_cfg();
-        let cfg_rtr = [rsh() as u32, masked as u32, mt as u32, 0u32];
+        let cfg_rtr = [
+            rsh() as u32,
+            masked as u32,
+            mt as u32,
+            mcfg.probit_sigma_bits(layer_idx),
+        ];
         {
             let kn = format!("k_rtr_bf16_u4_w6h_m{mt}");
             let e = self.b(&kn);

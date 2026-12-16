@@ -251,6 +251,7 @@ fn inspect_process_profile(
     store: &crate::st::Store,
     config: &ModelConfig,
     overlay_plan: &OverlayPlan,
+    probit: Option<&crate::probit::ProbitRequest>,
 ) -> Result<(
     ProcessGlobalMetalProfile,
     crate::model_cfg::ModelCfg,
@@ -272,6 +273,23 @@ fn inspect_process_profile(
         )));
     }
     let stq_on = crate::eng::is_stq_store(store);
+    // Opt-in probit routing: STQ MoE only. Every layer (trunk + MTP) needs STQ experts and a BF16 router so the affine /
+    // Q38_MEGA / Track-10 / MMA8 hard top-K writers (hcmoe, mega, t10, mma8) can never run with the 9-slot router.
+    let mcfg = match probit {
+        None => mcfg,
+        Some(req) => {
+            crate::probit::check_store(
+                |k| store.t.contains_key(k),
+                |k| store.t.get(k).map(|i| i.dtype.clone()),
+                mcfg.nl,
+                stq_on,
+                crate::run::mega_on(),
+                std::env::var("Q38_RTR_BF16").as_deref() == Ok("0"),
+            )
+            .map_err(RuntimeError::InvalidInput)?;
+            mcfg.with_probit(req).map_err(RuntimeError::InvalidInput)?
+        }
+    };
     let (q4ples1_present, ple_bf16_present, ple_weight_scale_bits, table_rows, ple_label) =
         match checkpoint.ple_path() {
             Some(sp_path) => {
@@ -657,7 +675,10 @@ pub(crate) fn preflight_wave4_env(
 }
 
 pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedMetalBundle> {
-    spec.reject_unknown_extra("metal", &[])?;
+    spec.reject_unknown_extra("metal", &crate::probit::EXTRA_KEYS)?;
+    // Per-open opt-in (never cached process-wide): `BackendLoadSpec::extra`, else `ERALLM_PROBIT_*`.
+    let probit_req = crate::probit::ProbitRequest::parse(&spec.extra, |k| std::env::var(k).ok())
+        .map_err(RuntimeError::InvalidInput)?;
     preflight_metal_max_seq(spec, crate::eng::cached_tmax(), std::env::var("Q38_TMAX"))?;
     if !(1..=crate::prefill::PREFILL_M_MAX).contains(&spec.prefill_m) {
         return Err(RuntimeError::Config(format!(
@@ -709,8 +730,9 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     )?;
     crate::stq_kern::wave6h_cfg::store_gate(w6b.decode, &store)?;
     super::spec_exec::w6_preflight_store(&store, w6d, w6b.hc_pf)?;
+    let probit = probit_req.as_ref();
     let (incoming_profile, incoming_mcfg, verified_ple) =
-        inspect_process_profile(spec, &checkpoint, &store, &config, &overlay_plan)?;
+        inspect_process_profile(spec, &checkpoint, &store, &config, &overlay_plan, probit)?;
     super::recipe_b_guards::validate_recipe_b_kernels(
         incoming_mcfg.norm_zero_centred,
         has_raw_dense,

@@ -47,6 +47,9 @@ pub struct ModelCfg {
     pub norm_zero_centred: bool,
     pub max_pos: usize,
     pub rope: RopeConfig,
+    /// Opt-in calibrated probit soft-boundary routing (`None` = hard top-K, byte-identical baseline MSL).
+    /// When set, [`Self::topk`] is the runtime slot count `base_topk() + 1`.
+    pub probit: Option<crate::probit::ProbitCfg>,
 }
 
 impl ModelCfg {
@@ -87,6 +90,7 @@ impl ModelCfg {
             norm_zero_centred: false,
             max_pos: 1_048_576,
             rope: RopeConfig::default_qwen4(),
+            probit: None,
         }
     }
 
@@ -127,6 +131,7 @@ impl ModelCfg {
             norm_zero_centred: false,
             max_pos: 1_048_576,
             rope: RopeConfig::default_qwen4(),
+            probit: None,
         }
     }
 
@@ -295,6 +300,7 @@ impl ModelCfg {
             norm_zero_centred,
             max_pos,
             rope,
+            probit: None,
         };
         out.validate()?;
         Ok(out)
@@ -600,11 +606,21 @@ impl ModelCfg {
     }
     #[inline]
     pub fn is_125b_legacy(&self) -> bool {
-        self.d == 2560 && self.hc_lr == 320 && self.inter == 640 && self.topk == 10
+        self.d == 2560 && self.hc_lr == 320 && self.inter == 640 && self.base_topk() == 10
     }
     #[inline]
     pub fn is_35b(&self) -> bool {
-        self.d == 2048 && self.ne == 256 && self.topk == 8 && self.inter == 512
+        self.d == 2048 && self.ne == 256 && self.base_topk() == 8 && self.inter == 512
+    }
+    /// Checkpoint top-K (`num_experts_per_tok`); `topk` is one larger while probit routing is enabled.
+    #[inline]
+    pub fn base_topk(&self) -> usize {
+        self.topk - usize::from(self.probit.is_some())
+    }
+    /// `sigma_l` bits for the router kernels' `cfg.w` (`0` = hard top-K + sentinel when probit is off / outside the trunk).
+    #[inline]
+    pub fn probit_sigma_bits(&self, layer_idx: usize) -> u32 {
+        self.probit.as_ref().map_or(0, |p| p.sigma_bits(layer_idx))
     }
 
     /// Default Dinkelbach `Q38_DYN_C` per-step cost table (`w=1..6`, ms) selected by architecture.
@@ -619,18 +635,61 @@ impl ModelCfg {
 
 static GLOBAL_CFG: OnceLock<ModelCfg> = OnceLock::new();
 
-/// Initialize the process-wide `ModelCfg` from the checkpoint topology (idempotent if called with identical config).
-pub fn init_global_cfg(cfg: ModelCfg) -> &'static ModelCfg {
-    let was = GLOBAL_CFG.get_or_init(|| cfg.clone());
+/// Check that two configs share the same checkpoint topology (ignoring runtime probit slot expansion).
+pub(crate) fn assert_topology_matches(was: &ModelCfg, raw: &ModelCfg) {
     assert_eq!(
-        (was.nl, was.d, was.ne, was.topk, was.inter, was.gdn_vh, was.qsa_qh),
-        (cfg.nl, cfg.d, cfg.ne, cfg.topk, cfg.inter, cfg.gdn_vh, cfg.qsa_qh),
+        (
+            was.nl,
+            was.d,
+            was.ne,
+            was.base_topk(),
+            was.inter,
+            was.gdn_vh,
+            was.qsa_qh
+        ),
+        (
+            raw.nl,
+            raw.d,
+            raw.ne,
+            raw.base_topk(),
+            raw.inter,
+            raw.gdn_vh,
+            raw.qsa_qh
+        ),
         "ModelCfg already fixed to different architecture"
     );
     assert_eq!(
-        was.norm_zero_centred, cfg.norm_zero_centred,
+        was.norm_zero_centred, raw.norm_zero_centred,
         "ModelCfg already fixed to a different norm_convention (compiled NORM_OFF)"
     );
+}
+
+/// Initialize the process-wide `ModelCfg` from the checkpoint topology (idempotent if called with identical config).
+pub fn init_global_cfg(cfg: ModelCfg) -> &'static ModelCfg {
+    let was = GLOBAL_CFG.get_or_init(|| cfg.clone());
+    assert_topology_matches(was, &cfg);
+    assert_eq!(
+        was.topk, cfg.topk,
+        "ModelCfg already fixed to different topk"
+    );
+    assert_eq!(
+        was.probit, cfg.probit,
+        "ModelCfg already fixed to a different probit routing config (compiled STQ_PROBIT_* constants)"
+    );
+    was
+}
+
+/// Initialize the process-wide `ModelCfg` from raw checkpoint topology JSON (`read_cfg`).
+///
+/// When `MetalBackend::open` already pinned `GLOBAL_CFG` with opt-in probit routing applied (`topk = base_topk + 1`),
+/// this preserves the pinned probit configuration while still enforcing exact checkpoint topology parity.
+pub fn init_global_cfg_from_topology(raw: ModelCfg) -> &'static ModelCfg {
+    assert!(
+        raw.probit.is_none(),
+        "raw topology config must not carry probit"
+    );
+    let was = GLOBAL_CFG.get_or_init(|| raw.clone());
+    assert_topology_matches(was, &raw);
     was
 }
 

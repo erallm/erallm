@@ -28,6 +28,7 @@ pub(crate) mod mps_pf;
 pub(crate) mod mtp;
 pub(crate) mod ple;
 pub(crate) mod prefill;
+pub(crate) mod probit;
 pub(crate) mod qsa;
 pub(crate) mod run;
 pub(crate) mod st;

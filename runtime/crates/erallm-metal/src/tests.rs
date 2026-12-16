@@ -188,6 +188,39 @@ fn metal_open_returns_structured_errors_without_panicking_0gpu() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn metal_open_validates_probit_opt_in_before_touching_filesystem_0gpu() {
+    use erallm_runtime::BackendLoadSpec;
+    use std::path::Path;
+
+    // Every case fails with `invalid_input` before the (non-existent) checkpoint or any Metal state is touched.
+    let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("does_not_exist_probit");
+    for kv in [
+        vec![("probit_tau", "1.5")],
+        vec![("probit_sigma", "0")],
+        vec![("probit_sigma", "nan")],
+        vec![("probit_sigma", "1.0"), ("probit_tau", "-1")],
+        vec![("probit_sigma", "1.0"), ("probit_sigmas", "1,2")],
+        vec![("probit_sigmas", "1,-2")],
+        vec![("probit_sigmas", "0,0")],
+    ] {
+        let mut spec = BackendLoadSpec::new(&missing);
+        for (k, v) in &kv {
+            spec.extra.insert((*k).into(), (*v).into());
+        }
+        let err = MetalStepDevice::open(&spec)
+            .err()
+            .unwrap_or_else(|| panic!("{kv:?} must be rejected"));
+        assert_eq!(err.code(), "invalid_input", "{kv:?}: {err}");
+    }
+    // A well-formed opt-in passes option parsing and reaches the missing checkpoint (`config_error`).
+    let mut spec = BackendLoadSpec::new(&missing);
+    spec.extra.insert("probit_sigma".into(), "1.0".into());
+    let err = MetalStepDevice::open(&spec).err().expect("missing dir");
+    assert_eq!(err.code(), "config_error", "{err}");
+}
+
 #[test]
 fn metal_configure_tmax_and_max_seq_explicit_validation_0gpu() {
     use std::env::VarError;

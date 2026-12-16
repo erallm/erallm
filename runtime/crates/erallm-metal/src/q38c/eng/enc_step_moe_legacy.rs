@@ -3,6 +3,10 @@ use super::*;
 impl<'a> Enc<'a> {
     pub(super) fn step_x_moe_legacy(&self, s: &Scr, ly: &Layer, st: St) {
         let mcfg = crate::model_cfg::global_cfg();
+        assert!(
+            mcfg.probit.is_none(),
+            "probit routing reached the legacy (non-STQ) MoE path"
+        );
         let (d, h) = (mcfg.d, mcfg.h());
         let (topk, inter, sh_i, pds) = (mcfg.topk, mcfg.inter, mcfg.sh_inter, mcfg.pd_slots());
         let mt = st.m;

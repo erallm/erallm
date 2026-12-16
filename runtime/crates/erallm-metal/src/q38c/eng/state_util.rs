@@ -415,7 +415,7 @@ pub fn read_cfg(st: &Store) -> serde_json::Value {
     let c = ckpt.document().clone();
     let mcfg = crate::model_cfg::ModelCfg::from_topology_json(&c)
         .unwrap_or_else(|e| panic!("architecture.topology: {e}"));
-    crate::model_cfg::init_global_cfg(mcfg.clone());
+    crate::model_cfg::init_global_cfg_from_topology(mcfg.clone());
     set_rope_cfg(mcfg.rope.clone());
     if is_stq_store(st) {
         // Manifest codec declarations are validated by `erallm_format::open_checkpoint`.
