@@ -104,6 +104,15 @@ typedef struct ErallmCudaBundleView {
   // further disable it (dev knob).
   int32_t mtp_enabled;
   int32_t reserved_flags;  // must be 0
+  // Opt-in calibrated probit soft-boundary MoE routing (`_v4`). Off: `probit_sigmas == NULL`,
+  // `probit_num_sigmas == 0`, `probit_tau == 0` (hard top-K, identical kernels to `_v3`). On:
+  // `probit_num_sigmas == num_hidden_layers` per-layer `sigma_l` (finite, >= 0, at least one > 0), `probit_tau`
+  // finite > 0; requires `num_experts_per_tok == 8`, `norm_topk_prob == 1`, `num_experts >= 9`. The engine then
+  // routes `num_experts_per_tok + 1` experts per token; the MTP layer stays hard top-K (`sigma_l = 0`).
+  const float* probit_sigmas;
+  size_t probit_num_sigmas;
+  float probit_tau;
+  int32_t reserved_probit;  // must be 0
 } ErallmCudaBundleView;
 
 typedef struct ErallmCudaMemStats {
@@ -116,9 +125,10 @@ typedef struct ErallmCudaMemStats {
   int32_t reserved;
 } ErallmCudaMemStats;
 
-/* `_v3`: 248-byte ErallmCudaBundleView (144-byte config with `norm_zero_centred`). The `_v2` symbol (240-byte
- * view) is intentionally not exported, so a stale caller fails to link instead of reading shifted pointers. */
-ErallmCudaEngine* erallm_cuda_engine_create_v3(const ErallmCudaBundleView* view, char* err_buf,
+/* `_v4`: 272-byte ErallmCudaBundleView (144-byte config; probit routing fields appended). The `_v3` (248-byte
+ * view) and `_v2` symbols are intentionally not exported, so a stale caller fails to link instead of reading
+ * shifted pointers. */
+ErallmCudaEngine* erallm_cuda_engine_create_v4(const ErallmCudaBundleView* view, char* err_buf,
                                                size_t err_cap);
 
 void erallm_cuda_engine_destroy(ErallmCudaEngine* eng);

@@ -16,11 +16,12 @@ use crate::ffi::{
     dtype_name_to_cuda, ErallmCudaBundleView, ErallmCudaModelConfig, ErallmCudaQuantHint,
     ErallmCudaTensorView, ERALLM_CUDA_DTYPE_U8,
 };
+use crate::probit::ProbitCfg;
 use crate::to_i32;
 
 /// Reserved internal tensor-name prefix strictly owned by host runtime metadata (never checkpoint data).
 pub(crate) const RESERVED_INTERNAL_TENSOR_PREFIX: &str = "__erallm.";
-/// Host-controlled synthetic descriptor carrying `checkpoint_dir/stq_lmh_frt1_v2.bin` across the 248B C-ABI.
+/// Host-controlled synthetic descriptor carrying `checkpoint_dir/stq_lmh_frt1_v2.bin` across the 272B C-ABI.
 pub(crate) const RESERVED_FRT1_CACHE_PATH_KEY: &str = "__erallm.frt1_cache_path";
 
 /// Reject any checkpoint tensor name colliding with host-controlled internal metadata keys (B1).
@@ -285,7 +286,7 @@ struct OwnedQuantEntry {
 }
 
 /// Owned C-ABI backing storage that keeps all `CString` / metadata buffers alive during
-/// `erallm_cuda_engine_create_v3` without pre-storing raw pointers into movable `Box`/`CString`s.
+/// `erallm_cuda_engine_create_v4` without pre-storing raw pointers into movable `Box`/`CString`s.
 #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
 pub(crate) struct OwnedBundleViewBuffers {
     config: ErallmCudaModelConfig,
@@ -294,6 +295,8 @@ pub(crate) struct OwnedBundleViewBuffers {
     tensors: Vec<OwnedTensorEntry>,
     frt1_cache: Option<(CString, Box<[u8]>)>,
     quant_overrides: Vec<OwnedQuantEntry>,
+    /// Opt-in probit routing (`None` = off: null / 0 / 0 view fields).
+    probit: Option<ProbitCfg>,
 }
 
 /// Non-moving view guard whose raw pointers are derived strictly from `&'a OwnedBundleViewBuffers`.
@@ -309,6 +312,7 @@ pub(crate) struct BorrowedBundleView<'a> {
     host_ctx: *mut c_void,
     has_ple: bool,
     load_mtp: bool,
+    probit: Option<&'a ProbitCfg>,
 }
 
 #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
@@ -334,6 +338,10 @@ impl BorrowedBundleView<'_> {
             ple_step_batch_bf16: self.has_ple.then_some(rust_ple_step_batch_bf16),
             mtp_enabled: i32::from(self.load_mtp),
             reserved_flags: 0,
+            probit_sigmas: self.probit.map_or(std::ptr::null(), |p| p.sigmas.as_ptr()),
+            probit_num_sigmas: self.probit.map_or(0, |p| p.sigmas.len()),
+            probit_tau: self.probit.map_or(0.0, |p| p.tau),
+            reserved_probit: 0,
         }
     }
 }
@@ -344,6 +352,7 @@ impl OwnedBundleViewBuffers {
         bundle: &CheckpointBundle,
         config: ErallmCudaModelConfig,
         frt1_cache_path: Option<&Path>,
+        probit: Option<ProbitCfg>,
     ) -> Result<Self> {
         let layer_is_linear: Vec<u8> = bundle
             .layer_is_linear()
@@ -419,6 +428,7 @@ impl OwnedBundleViewBuffers {
             tensors,
             frt1_cache,
             quant_overrides,
+            probit,
         })
     }
 
@@ -471,6 +481,7 @@ impl OwnedBundleViewBuffers {
             host_ctx,
             has_ple,
             load_mtp,
+            probit: self.probit.as_ref(),
         }
     }
 }
@@ -632,6 +643,7 @@ mod tests {
                 bits: 8,
                 group_size: 64,
             }],
+            probit: None,
         };
 
         let moved = build_and_move();
@@ -648,6 +660,20 @@ mod tests {
         assert_eq!(raw.num_tensors, 2);
         assert_eq!(raw.num_quant_overrides, 1);
         assert_eq!(raw.mtp_enabled, 1);
+        assert!(raw.probit_sigmas.is_null());
+        assert_eq!((raw.probit_num_sigmas, raw.probit_tau), (0, 0.0));
+        assert_eq!(raw.reserved_probit, 0);
+        let mut with_probit = build_and_move();
+        with_probit.probit = Some(ProbitCfg {
+            tau: 1.5,
+            sigmas: vec![0.25, 0.0],
+        });
+        let pv = with_probit.as_view(&rope, std::ptr::null_mut(), false, false);
+        let praw = pv.as_raw();
+        assert_eq!((praw.probit_num_sigmas, praw.probit_tau), (2, 1.5));
+        // SAFETY: `praw.probit_sigmas` borrows `with_probit`, stationary for this statement.
+        let s = unsafe { std::slice::from_raw_parts(praw.probit_sigmas, praw.probit_num_sigmas) };
+        assert_eq!(s, &[0.25, 0.0]);
         // SAFETY: `raw` borrows `borrowed` and `moved`, both stationary for this block.
         unsafe {
             let tviews = std::slice::from_raw_parts(raw.tensors, raw.num_tensors);

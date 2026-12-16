@@ -740,6 +740,19 @@ cudaError_t launch_router_gemv_topk_shared_m(const uint16_t* x_bf16_m, const uin
   return cudaGetLastError();
 }
 
+// Router softmax + top-K + shared slot only (logits already computed); the same kernel launch as above.
+cudaError_t launch_router_topk_plus_shared_m(const float* rtr_logits_m, const float* sh_logit_m,
+                                             int32_t* topk_ids_m, float* topk_wts_m, uint32_t M,
+                                             uint32_t ne, uint32_t topk, bool norm_topk_prob,
+                                             cudaStream_t stream) {
+  if (ne == 0u || ne > 256u || topk == 0u || topk > ne || M == 0u || M > 65535u) {
+    return cudaErrorInvalidValue;
+  }
+  k_router_topk_plus_shared<<<dim3(M), dim3(256u), 0, stream>>>(
+      rtr_logits_m, sh_logit_m, topk_ids_m, topk_wts_m, ne, topk, norm_topk_prob);
+  return cudaGetLastError();
+}
+
 cudaError_t launch_hc_rms_norm_bf16_2d(const uint16_t* h_bf16, const float* w_norm,
                                        uint16_t* normed_bf16, uint32_t T, uint32_t D, uint32_t hc,
                                        float eps, cudaStream_t stream) {

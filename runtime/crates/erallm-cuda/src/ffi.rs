@@ -176,7 +176,7 @@ pub type ErallmPleStepBatchBf16Fn = unsafe extern "C" fn(
     dst_bf16: *mut u16,
 ) -> i32;
 
-/// Complete zero-copy checkpoint bundle passed to `erallm_cuda_engine_create_v3`.
+/// Complete zero-copy checkpoint bundle passed to `erallm_cuda_engine_create_v4`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct ErallmCudaBundleView {
@@ -210,6 +210,14 @@ pub struct ErallmCudaBundleView {
     pub mtp_enabled: i32,
     /// Reserved (must be 0).
     pub reserved_flags: i32,
+    /// Opt-in probit routing: per-layer `sigma_l` (`len == num_hidden_layers`), or null when off.
+    pub probit_sigmas: *const f32,
+    /// Entries in `probit_sigmas` (`0` when off).
+    pub probit_num_sigmas: usize,
+    /// Probit soft-boundary half-width in units of `sigma_l` (`0` when off).
+    pub probit_tau: f32,
+    /// Reserved (must be 0).
+    pub reserved_probit: i32,
 }
 
 /// C-ABI memory telemetry matching `struct ErallmCudaMemStats`.
@@ -268,7 +276,7 @@ pub fn decode_c_err_buf(buf: &[c_char]) -> String {
 #[cfg(feature = "cuda")]
 #[allow(missing_docs)]
 extern "C" {
-    pub fn erallm_cuda_engine_create_v3(
+    pub fn erallm_cuda_engine_create_v4(
         view: *const ErallmCudaBundleView,
         err_buf: *mut c_char,
         err_cap: usize,

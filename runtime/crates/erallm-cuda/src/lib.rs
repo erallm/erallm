@@ -18,6 +18,7 @@ pub mod ffi;
 mod moe_layout;
 #[cfg(test)]
 mod moe_layout_tests;
+pub mod probit;
 mod spec_runtime;
 #[cfg(test)]
 mod tests;

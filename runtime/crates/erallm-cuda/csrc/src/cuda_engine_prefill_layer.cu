@@ -303,9 +303,8 @@ bool ErallmCudaEngine::run_prefill_mlp(const LayerWeightsGpu& lw, uint32_t T, ui
 
   cublas_linear_bf16(xa_bf, lw.w_rtr.ptr(), r_logits_bf, T, ne, d, compute_stream);
   cublas_linear_bf16(xa_bf, lw.w_sg.ptr(), sh_logits_bf, T, 1u, d, compute_stream);
-  chk_cuda(q4pre::launch_moe_prefill_router_topk(r_logits_bf, sh_logits_bf, r_idx_dev, r_sc_dev,
-                                                 sh_g_dev, T, ne, topk, cfg.norm_topk_prob != 0,
-                                                 compute_stream),
+  chk_cuda(launch_prefill_router(lw, r_logits_bf, sh_logits_bf, r_idx_dev, r_sc_dev, sh_g_dev, T,
+                                 compute_stream),
            "launch_moe_prefill_router_topk");
   W6M("router", compute_stream);
 
@@ -348,8 +347,8 @@ bool ErallmCudaEngine::run_prefill_mlp(const LayerWeightsGpu& lw, uint32_t T, ui
   }
   W6M("moe_shared", compute_stream);
 
-  chk_cuda(q4pre::launch_moe_prefill_sum_shared(arena_ptr<float>(ab, L.moe_y_slots_off), sh_g_dev,
-                                                sd, ba_f, T, topk, d, compute_stream),
+  chk_cuda(launch_prefill_moe_sum(arena_ptr<float>(ab, L.moe_y_slots_off), r_idx_dev, sh_g_dev, sd,
+                                  ba_f, T, compute_stream),
            "launch_moe_prefill_sum_shared");
   W6M("moe_sum", compute_stream);
   const bool normed = hc_write_prefill(h_bf16, ba_f, inj_bf, T, next_norm, hc_normed,
