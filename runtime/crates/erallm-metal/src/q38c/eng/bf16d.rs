@@ -684,9 +684,13 @@ mod tests {
         let opts = CompileOptions::new();
         opts.set_fast_math_enabled(false);
         let lib = dev.new_library_with_source(&src, &opts).unwrap();
+        let ple_8s_kernel = bf16d_kernel_names()
+            .into_iter()
+            .find(|n| n.ends_with("_unif_8s"))
+            .expect("8-shard PLE kernel name");
         let ps = dev
             .new_compute_pipeline_state_with_function(
-                &lib.get_function(K_PLE_SPEC1_UNIF_8S, None).unwrap(),
+                &lib.get_function(ple_8s_kernel, None).unwrap(),
             )
             .unwrap();
         let sh = MTLResourceOptions::StorageModeShared;
@@ -738,7 +742,7 @@ mod tests {
             assert_eq!(
                 out.iter().all(|v| v.is_finite()),
                 expect_written,
-                "k_ple_spec1_unif_8s cb={cb}"
+                "{ple_8s_kernel} cb={cb}"
             );
             if !expect_written {
                 assert!(
