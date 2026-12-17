@@ -106,10 +106,28 @@ def _scan_yaml_quote(line: str, quote: str | None) -> str | None:
     return quote
 
 
+_YAML_UNSUPPORTED_START = ("{", "[", "&", "*", "!")
+
+
+_QUOTED_YAML_KEY_RE = re.compile(r'^(?:"(?:\\.|[^"\\\r\n])*"|\'(?:\'\'|[^\'\r\n])*\')[ \t]*:')
+
+
+def _yaml_value_after_prefix(ind_s: str, label: str) -> str:
+    s = ind_s
+    while s.startswith(("- ", "-\t")) or s == "-":
+        s = s[1:].lstrip(" \t")
+    if s.startswith(("?", ":")):
+        raise ValueError(f"{label}: explicit YAML key/value syntax is not supported")
+    if _QUOTED_YAML_KEY_RE.match(s):
+        raise ValueError(f"{label}: quoted YAML mapping keys are not supported")
+    m = re.match(r"^[A-Za-z0-9_-]+[ \t]*:(.*)$", s)
+    return m.group(1).lstrip(" \t") if m else s
+
+
 def _parse_citation_top_level(text: str, label: str) -> dict[str, tuple[int, int, str]]:
     fields: dict[str, tuple[int, int, str]] = {}
     quote: str | None = None
-    in_block = False
+    block_indent: int | None = None
     pos = 0
     for line in text.splitlines(keepends=True):
         line_start, pos = pos, pos + len(line)
@@ -117,32 +135,46 @@ def _parse_citation_top_level(text: str, label: str) -> dict[str, tuple[int, int
         if quote is not None:
             quote = _scan_yaml_quote(body, quote)
             continue
-        if in_block:
-            if not body.strip() or body[0] in " \t":
+        if block_indent is not None:
+            if not body.strip():
                 continue
-            in_block = False
+            indent = len(body) - len(body.lstrip(" \t"))
+            if indent > block_indent:
+                continue
+            block_indent = None
         if not body.strip() or body.lstrip().startswith("#"):
             continue
         if body[0] in " \t":
-            ind_s = body.lstrip(" \t")
-            if ind_s.startswith(("'", '"')):
-                quote = _scan_yaml_quote(ind_s, None)
+            indent = len(body) - len(body.lstrip(" \t"))
+            ind_s = body[indent:]
+            val_s = _yaml_value_after_prefix(ind_s, label)
+            if ind_s.startswith(_YAML_UNSUPPORTED_START) or val_s.startswith(
+                _YAML_UNSUPPORTED_START
+            ):
+                raise ValueError(f"{label}: YAML flow collections/anchors are not supported")
+            if re.match(r"^[|>][+-]?\d*[+-]?(?:[ \t]*(?:#.*)?)?$", val_s):
+                block_indent = indent
+            elif val_s.startswith(("'", '"')):
+                quote = _scan_yaml_quote(val_s, None)
             continue
+        if body.startswith(_YAML_UNSUPPORTED_START):
+            raise ValueError(f"{label}: YAML flow collections/anchors are not supported")
         if body.startswith(('"', "'")):
             if re.match(r'^(?:"(?:\\.|[^"\\\r\n])*"|\'(?:\'\'|[^\'\r\n])*\')[ \t]*:', body):
                 raise ValueError(f"{label}: quoted top-level key is not supported")
-            quote = _scan_yaml_quote(body, None)
-            continue
+            raise ValueError(f"{label}: unsupported top-level YAML syntax")
         m = re.match(r"^([A-Za-z0-9_-]+)[ \t]*:(.*)$", body)
         if not m:
-            continue
+            raise ValueError(f"{label}: unsupported top-level YAML syntax")
         key, rest = m.group(1), m.group(2)
         if key in fields:
             raise ValueError(f"{label}: duplicate top-level key `{key}`")
         fields[key] = (line_start, pos, rest)
         stripped = rest.lstrip(" \t")
+        if stripped.startswith(_YAML_UNSUPPORTED_START):
+            raise ValueError(f"{label}: YAML flow collections/anchors are not supported")
         if re.match(r"^[|>][+-]?\d*[+-]?(?:[ \t]*(?:#.*)?)?$", stripped):
-            in_block = True
+            block_indent = 0
         elif stripped.startswith(("'", '"')):
             quote = _scan_yaml_quote(stripped, None)
     if quote is not None:

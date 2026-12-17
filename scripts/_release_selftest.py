@@ -273,6 +273,71 @@ def run_self_test(rel_mod: Any) -> int:
                 lambda s=bad_cff: rel_mod.parse_citation_version(s, "CITATION.cff"),
                 "quoted top-level key",
             )
+        # Flow collections (root or nested) and multi-doc markers must fail closed in both
+        # check_repo and prepare (cannot mask a stale root version with a col-0 nested version).
+        flow_cff = (
+            '{cff-version: 1.2.0, title: "Tool", message: "Cite", authors: [{alias: "T"}],\n'
+            '  version: "0.1.3"\n'
+            ', preferred-citation: {type: software, title: "Tool", authors: [{alias: "T"}],\n'
+            'version: "0.1.0"\n'
+            "},\n"
+            'date-released: "2026-12-10"\n'
+            "}\n"
+        )
+        nested_flow_cff = (
+            "cff-version: 1.2.0\n"
+            "preferred-citation: {\n"
+            'version: "0.1.0"\n'
+            "}\n"
+            'version: "0.1.3"\n'
+            'date-released: "2026-12-10"\n'
+        )
+        for bad_flow in (flow_cff, nested_flow_cff):
+            _expect_val_err(
+                lambda s=bad_flow: rel_mod.parse_citation_version(s, "CITATION.cff"),
+                "flow collections",
+            )
+            _expect_val_err(
+                lambda s=bad_flow: rel_mod.plan_citation_edit(
+                    s, "0.1.1", "2026-12-10", "CITATION.cff"
+                ),
+                "flow collections",
+            )
+            cff_path = root / "CITATION.cff"
+            orig_cff = cff_path.read_text(encoding="utf-8")
+            cff_path.write_text(bad_flow, encoding="utf-8")
+            assert rel_mod.check_repo(root)[1], "flow CITATION.cff must fail check_repo"
+            assert rel_mod.main([*prep_argv, "--dry-run"]) == 1
+            cff_path.write_text(orig_cff, encoding="utf-8")
+        # Indented quoted mapping keys and explicit `?` / `:` indicators must fail closed too.
+        for bad_indented, needle in (
+            (
+                'preferred-citation:\n  "x": {\nversion: "0.1.0"\n  }\ndate-released: "2026-12-10"\n',
+                "quoted YAML mapping keys",
+            ),
+            (
+                'preferred-citation:\n  ? title\n  : \'line\nversion: "0.1.0"\n\'\nversion: "0.1.3"\n',
+                "explicit YAML key/value",
+            ),
+        ):
+            _expect_val_err(
+                lambda s=bad_indented: rel_mod.parse_citation_version(s, "CITATION.cff"),
+                needle,
+            )
+            _expect_val_err(
+                lambda s=bad_indented: rel_mod.plan_citation_edit(
+                    s, "0.1.1", "2026-12-10", "CITATION.cff"
+                ),
+                needle,
+            )
+        # Indented multiline quoted scalar containing col-0 `version:` must not spoof root key.
+        assert (
+            rel_mod.parse_citation_version(
+                'preferred-citation:\n  message: "line1\nversion: \\"9.9.9\\"\n"\nversion: "0.1.0"\n',
+                "CITATION.cff",
+            )
+            == "0.1.0"
+        )
         assert (
             rel_mod.parse_citation_version(
                 'message: Please cite the project\'s authors.\nversion: "0.1.0"\n', "CITATION.cff"
