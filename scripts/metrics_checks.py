@@ -25,7 +25,9 @@ from _ts_metrics_lexer import (
     strip_ts_comments,
     tokenize_ts,
     ts_block_items,
+    ts_bool,
     ts_float,
+    ts_int,
     ts_str,
 )
 
@@ -120,8 +122,11 @@ def _check_ts_table(
     exp_prefix: str = "",
 ) -> None:
     rows: dict[str, TsObj] = {}
-    for obj in objs:
+    for idx, obj in enumerate(objs):
         if not (key := ts_str(obj.get(key_field))):
+            errors.append(
+                f"{WEBSITE_TS_REL}: unreadable or missing `{key_field}` in {label} entry #{idx + 1}"
+            )
             continue
         if key in rows:
             errors.append(f"{WEBSITE_TS_REL}: duplicate {label} `{key}`")
@@ -147,10 +152,7 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
     raw_text = path.read_text(encoding="utf-8")
     _check_forbidden(WEBSITE_TS_REL, raw_text, errors)
     exp_map = collect_ts_exports(tokenize_ts(raw_text))
-    pt = exp_map.get("PARAMS")
-    p_ok = bool(pt and pt[0][0] == "number" and (len(pt) == 1 or pt[1][:2] == ("ident", "as")))
-    p_raw = pt[0][1].replace("_", "") if p_ok and pt else ""
-    if not p_raw.isdigit() or int(p_raw) != int(metrics["total_params"]):
+    if ts_int(exp_map.get("PARAMS")) != int(metrics["total_params"]):
         errors.append(f"{WEBSITE_TS_REL}: PARAMS does not match {metrics['total_params']}")
     es_obj = parse_ts_obj(exp_map.get("EVALSCOPE"), errors, "EVALSCOPE", WEBSITE_TS_REL)
     es, es_i = metrics["evalscope"], ts_str(es_obj.get("items")) if es_obj else None
@@ -159,6 +161,10 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
     if es_v != es["version"] or not es_n.isdigit() or int(es_n) != int(es["items"]):
         errors.append(f"{WEBSITE_TS_REL}: EVALSCOPE mismatch against metrics.json")
     man = parse_ts_obj(exp_map.get("MANIFESTS"), errors, "MANIFESTS", WEBSITE_TS_REL)
+    if man is not None:
+        for mk, mv in man.items():
+            if ts_str(mv) is None:
+                errors.append(f"{WEBSITE_TS_REL}: unreadable value for MANIFESTS `{mk}`")
     for c in metrics["checkpoints"]:
         if not man or ts_str(man.get(c["variant"])) != c["manifest_prefix"]:
             errors.append(
@@ -194,17 +200,39 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
     ) is None:
         errors.append(f"{WEBSITE_TS_REL}: could not locate `comparisons` map")
     else:
-        cmp_objs = [
-            o
-            for k, v in cmp_map.items()
-            if (o := parse_ts_obj(v, errors, f"comparison `{k}`", WEBSITE_TS_REL)) is not None
-        ]
+        cmp_objs: list[TsObj] = []
+        for map_key, val_toks in cmp_map.items():
+            obj = parse_ts_obj(val_toks, errors, f"comparison `{map_key}`", WEBSITE_TS_REL)
+            if obj is None:
+                errors.append(
+                    f"{WEBSITE_TS_REL}: comparison `{map_key}` value is not a literal object"
+                )
+                continue
+            nested_id = ts_str(obj.get("id"))
+            if not nested_id:
+                errors.append(
+                    f"{WEBSITE_TS_REL}: unreadable or missing `id` in comparison `{map_key}`"
+                )
+                continue
+            if nested_id != map_key:
+                errors.append(
+                    f"{WEBSITE_TS_REL}: comparison map key `{map_key}` != nested `id` `{nested_id}`"
+                )
+                continue
+            cmp_objs.append(obj)
         cf = (("klDeltaPct", "kl_delta_pct"), ("diskSavedGib", "disk_saved_gib"))
         ci = [*metrics["checkpoints"], *metrics["sweep_points"]]
         cmp_exp = [(it["id"], [(tk, it["comparison"][jk]) for tk, jk in cf]) for it in ci]
         _check_ts_table(cmp_objs, "id", cmp_exp, "comparison", errors)
     if (fit_grps := _arr("fitGroups", "fitGroups")) is not None:
-        fit_ent = [e for g in fit_grps for e in (_objs(g.get("entries"), "fitGroups") or ())]
+        fit_ent: list[TsObj] = []
+        for idx, grp in enumerate(fit_grps):
+            if (grp_ent := _objs(grp.get("entries"), "fitGroups")) is None:
+                errors.append(
+                    f"{WEBSITE_TS_REL}: unreadable or missing `entries` in fitGroups #{idx + 1}"
+                )
+                continue
+            fit_ent.extend(grp_ent)
         fit_exp = []
         for c in metrics["checkpoints"]:
             v4k, rss = c["rtx4090"]["peak_vram_4k_gib"], c["mac_m4_max"]["peak_rss_gib"]
@@ -217,10 +245,14 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
         rtx_exp = [(nm, [(tk, rtx[jk]) for tk, jk in RTX_F]) for nm, rtx in ri]
         _check_ts_table(rtx_objs, "name", rtx_exp, "rtx4090Rows", errors)
     if (m4_objs := _arr("m4MaxRatios", "m4MaxRatios")) is not None:
+        got_lbls = [ts_str(o.get("label")) for o in m4_objs]
+        want_lbls = [str(r["label"]) for r in metrics["m4_max_prior_ratios"]]
         px = [ts_float(o.get("x")) for o in m4_objs]
         want = [float(r["x"]) for r in metrics["m4_max_prior_ratios"]]
-        if len(px) != len(want) or not all(
-            ok and _approx(v, w) for (ok, v), w in zip(px, want, strict=True)
+        if (
+            got_lbls != want_lbls
+            or len(px) != len(want)
+            or not all(ok and _approx(v, w) for (ok, v), w in zip(px, want, strict=True))
         ):
             errors.append(
                 f"{WEBSITE_TS_REL}: m4MaxRatios {[v if ok else None for ok, v in px]} != {want}"
@@ -514,18 +546,34 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
         assert strip_ts_comments(re_line) == re_line, "regex literal truncated by comment stripper"
         re_cls = r"const RE2 = /https?:[/][/][^/]+/g; const y = a / b; // drop"
         assert strip_ts_comments(re_cls) == r"const RE2 = /https?:[/][/][^/]+/g; const y = a / b; "
-        e33 = next(ln for ln in ts_orig.splitlines() if 'id: "e33"' in ln and "disk:" in ln)
+        assert ts_bool(tokenize_ts("true")) is True
+        assert ts_bool(tokenize_ts("false as const")) is False
+        assert ts_bool(tokenize_ts("true as boolean && false")) is None
+        assert ts_bool(tokenize_ts("(true)")) is None
+        ts_lines = ts_orig.splitlines()
+        e33 = next(ln for ln in ts_lines if 'id: "e33"' in ln and "disk:" in ln)
+        e42 = next(ln for ln in ts_lines if 'id: "e42"' in ln and "disk:" in ln)
         e33_bad = e33.replace("disk: 21.7", "disk: 999", 1)
+        e33_paren = e33_bad.replace('id: "e33"', 'id: ("e33")', 1)
         e33_tpl = e33.replace('short: "3.3bpw",', 'short: "3.3bpw", label: `Era ${PARAMS}`,', 1)
         e33_str = e33_bad.replace('name: "EraLLM 3.3bpw",', 'name: "disk: 21.7,",', 1)
         e33_dup_k = e33.replace("disk: 21.7,", "disk: 21.7, disk: 999,", 1)
         e33_nest = e33_bad.replace('short: "3.3bpw",', 'meta: { disk: 21.7 }, short: "3.3bpw",', 1)
         p_ln = "export const PARAMS = 56_376_690_595;"
+        man_ln = next(ln for ln in ts_lines if ln.startswith("export const MANIFESTS = "))
+        cmp_i = next(i for i, ln in enumerate(ts_lines) if ln.startswith("  e33: {"))
+        cmp_j = next(i for i, ln in enumerate(ts_lines) if ln.startswith("  e42: {"))
+        cmp_slice = "\n".join(ts_lines[cmp_i : cmp_j + 1])
+        cmp_swapped = cmp_slice.replace("  e33: {", "  __TMP__: {", 1)
+        cmp_swapped = cmp_swapped.replace("  e42: {", "  e33: {", 1)
+        cmp_swapped = cmp_swapped.replace("  __TMP__: {", "  e42: {", 1)
         fit_33 = '{ rate: "3.3bpw", kl: 0.079905, gpuPeak4k: 15.48, macRss: 23.1 },'
         fit_dup = f"{fit_33}\n      {fit_33}"
         m4_a = '  { label: "Decode vs llama.cpp, MTP on", x: 1.82 },'
         m4_b = '  { label: "Decode vs mlx, MTP on", x: 1.68 },'
+        m4_end = '  { label: "4K end-to-end vs mlx", x: 1.08 },\n];'
         e33_err = "point `e33`.disk=999.0 != metrics.json 21.7"
+        e42_inv = "point `e42`.disk=<missing/invalid> != metrics.json 27.85"
         gpu_err = "point `x608`.gpu=12.5 != metrics.json None"
         str_tok = 'name: "EraLLM // 3.3 /* ok */"'
         ts_cases: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
@@ -568,6 +616,51 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
             ("string comment tokens", 'name: "EraLLM 3.3bpw"', str_tok, ()),
             ("null gpu drift", "gpu: null", "gpu: 12.5", (gpu_err,)),
             ("m4MaxRatios order", f"{m4_a}\n{m4_b}", f"{m4_b}\n{m4_a}", ("m4MaxRatios",)),
+            (
+                "e42 trailing as expr",
+                e42,
+                e42.replace("disk: 27.85,", "disk: 27.85 as number + 1,", 1),
+                (e42_inv,),
+            ),
+            (
+                "e42 valid simple as",
+                e42,
+                e42.replace("disk: 27.85,", "disk: 27.85 as number,", 1),
+                (),
+            ),
+            (
+                "swapped comparison keys",
+                cmp_slice,
+                cmp_swapped,
+                (
+                    "comparison map key `e42` != nested `id` `e33`",
+                    "comparison map key `e33` != nested `id` `e42`",
+                ),
+            ),
+            (
+                "paren dup e33 id",
+                e33,
+                f"{e33}\n{e33_paren}",
+                ("unreadable or missing `id` in point",),
+            ),
+            (
+                "params trailing expr",
+                p_ln,
+                p_ln.replace(";", " as number + 1;", 1),
+                ("PARAMS does not match",),
+            ),
+            (
+                "manifests block suffix",
+                man_ln,
+                man_ln.replace("as const;", "as const + 1;", 1),
+                ("MANIFESTS missing",),
+            ),
+            (
+                "array concat suffix",
+                m4_end,
+                m4_end.replace("];", "].concat([]);", 1),
+                ("could not locate `m4MaxRatios` array",),
+            ),
         )
         for label, old, new, expected in ts_cases:
             assert old in ts_orig and old != new, f"TS self-test `{label}` invalid replacement"

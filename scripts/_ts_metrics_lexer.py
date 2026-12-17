@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Sequence
 
@@ -120,6 +121,47 @@ def _match_delim(tokens: Sequence[TsToken], start: int) -> int | None:
     return None
 
 
+def _is_simple_as_tail(tail: Sequence[TsToken]) -> bool:
+    return not tail or (len(tail) == 2 and tail[0][:2] == ("ident", "as") and tail[1][0] == "ident")
+
+
+def _consume_type_ref(tokens: Sequence[TsToken], idx: int) -> int | None:
+    n = len(tokens)
+    if idx < n and tokens[idx][:2] == ("ident", "readonly"):
+        idx += 1
+    if idx >= n or tokens[idx][0] != "ident" or tokens[idx][1] == "const":
+        return None
+    idx += 1
+    if idx < n and tokens[idx][:2] == ("punct", "<"):
+        idx += 1
+        while True:
+            if (nxt := _consume_type_ref(tokens, idx)) is None:
+                return None
+            idx = nxt
+            if idx < n and tokens[idx][:2] == ("punct", ","):
+                idx += 1
+                continue
+            if idx < n and tokens[idx][:2] == ("punct", ">"):
+                idx += 1
+                break
+            return None
+    while (
+        idx + 1 < n and tokens[idx][:2] == ("punct", "[") and tokens[idx + 1][:2] == ("punct", "]")
+    ):
+        idx += 2
+    return idx
+
+
+def _is_valid_block_suffix(tail: Sequence[TsToken]) -> bool:
+    if not tail:
+        return True
+    if tail[0][:2] == ("ident", "as") and len(tail) == 2 and tail[1][:2] == ("ident", "const"):
+        return True
+    if tail[0][:2] not in (("ident", "as"), ("ident", "satisfies")):
+        return False
+    return _consume_type_ref(tail, 1) == len(tail)
+
+
 def ts_block_items(tokens: Sequence[TsToken] | None, open_ch: str) -> list[list[TsToken]] | None:
     if not tokens:
         return None
@@ -128,7 +170,7 @@ def ts_block_items(tokens: Sequence[TsToken] | None, open_ch: str) -> list[list[
         s = s[1:-1]
     if not s or s[0][:2] != ("punct", open_ch) or (end := _match_delim(s, 0)) is None:
         return None
-    if end + 1 < len(s) and s[end + 1][:2] not in (("ident", "as"), ("ident", "satisfies")):
+    if not _is_valid_block_suffix(s[end + 1 :]):
         return None
     items: list[list[TsToken]] = []
     cur: list[TsToken] = []
@@ -228,25 +270,52 @@ def parse_ts_obj(
 
 
 def ts_str(tokens: Sequence[TsToken] | None) -> str | None:
-    if not tokens or (len(tokens) > 1 and tokens[1][:2] != ("ident", "as")):
+    if not tokens or not _is_simple_as_tail(tokens[1:]):
         return None
-    return unquote_ts(tokens[0][1]) if tokens[0][0] in ("string", "template") else None
+    kind, raw = tokens[0][0], tokens[0][1]
+    if kind == "string" or (kind == "template" and len(raw) >= 2 and raw.endswith("`")):
+        return unquote_ts(raw)
+    return None
+
+
+def ts_bool(tokens: Sequence[TsToken] | None) -> bool | None:
+    if not tokens or tokens[0][:2] not in (("ident", "true"), ("ident", "false")):
+        return None
+    return tokens[0][1] == "true" if _is_simple_as_tail(tokens[1:]) else None
+
+
+def ts_int(tokens: Sequence[TsToken] | None) -> int | None:
+    if not tokens:
+        return None
+    neg = tokens[0][:2] == ("punct", "-")
+    idx = 1 if neg else 0
+    if idx >= len(tokens) or tokens[idx][0] != "number":
+        return None
+    if not _is_simple_as_tail(tokens[idx + 1 :]):
+        return None
+    raw = tokens[idx][1].replace("_", "")
+    if not raw.isdigit():
+        return None
+    val = int(raw)
+    return -val if neg else val
 
 
 def ts_float(tokens: Sequence[TsToken] | None) -> tuple[bool, float | None]:
     if not tokens:
         return False, None
     if tokens[0][:2] == ("ident", "null"):
-        return (len(tokens) == 1 or tokens[1][:2] == ("ident", "as")), None
-    sign = -1.0 if tokens[0][:2] == ("punct", "-") else 1.0
-    idx = 1 if tokens[0][:2] in (("punct", "-"), ("punct", "+")) else 0
+        return _is_simple_as_tail(tokens[1:]), None
+    neg = tokens[0][:2] == ("punct", "-")
+    idx = 1 if neg else 0
     if idx >= len(tokens) or tokens[idx][0] != "number":
         return False, None
-    if idx + 1 < len(tokens) and tokens[idx + 1][:2] != ("ident", "as"):
+    if not _is_simple_as_tail(tokens[idx + 1 :]):
         return False, None
     raw = tokens[idx][1].replace("_", "")
     try:
         num = float(int(raw, 0)) if raw[:2].lower() in ("0x", "0b", "0o") else float(raw)
     except ValueError:
         return False, None
-    return True, sign * num
+    if not math.isfinite(num):
+        return False, None
+    return True, (-num if neg else num)
