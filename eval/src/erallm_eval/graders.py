@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import math
+import random
 import re
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
@@ -524,10 +525,13 @@ def _load_ifeval_backend() -> tuple[Any, Any, Any, Any, dict[str, str]]:
 def _call_with_seed_zero(detector_factory: Any, fn: Any, *args: Any) -> Any:
     sentinel = object()
     prev_seed = getattr(detector_factory, "seed", sentinel)
+    prev_random_state = random.getstate()
     try:
         detector_factory.seed = 0
+        random.seed(0)
         return fn(*args)
     finally:
+        random.setstate(prev_random_state)
         if prev_seed is sentinel:
             delattr(detector_factory, "seed")
         else:

@@ -515,10 +515,20 @@ def test_ifeval_resets_langdetect_seed_per_item_for_order_invariance(
     )
 
     # Seed MUST still be restored when an IFEval grading call raises an exception
+    import random as py_random
+
+    py_random.seed(12345)
+    expected_next = py_random.random()
+    py_random.seed(12345)
+    _ = grade_ifeval(pack_fwd, preds, subject_id="rand_check")
+    assert py_random.random() == expected_next
+
+    py_random.seed(12345)
     raise_on_key = 102
     with pytest.raises(RuntimeError, match="simulated grader crash"):
         grade_ifeval(pack_fwd, preds, subject_id="crash")
     assert fake_factory.seed == 42
+    assert py_random.random() == expected_next
 
 
 def test_score_summary_deserialization_validates_schema_version_and_binary_fields() -> None:
