@@ -380,3 +380,34 @@ fn unsupported_nested_rotary_geometry_rejected_before_process_state_mutation() {
     assert_eq!(crate::st::EMB_BITS.load(Ordering::Relaxed), 8);
     assert_eq!(crate::st::emb_bits(), 8);
 }
+
+#[test]
+fn p0_1_p1_1_p1_7_preflight_order_nonpublishing_openers_and_macos_gate() {
+    let step_src = include_str!("step_support.rs");
+    let body = &step_src[step_src.find("fn load_metal_bundle_locked(").unwrap()..];
+    let q8_pos = body
+        .find("let emb_q8_override = parse_emb_q8_env(std::env::var(\"Q38_EMB_Q8\"))?;")
+        .unwrap();
+    let val_pos = body.find("validate_store_tensors(").unwrap();
+    let lock_pos = body.find("load_model_under_lock(").unwrap();
+    assert!(q8_pos < val_pos && val_pos < lock_pos);
+    assert!(!step_src.contains("store.emb_bits.unwrap_or"));
+    assert!(step_src.contains("emb_bits: preflight.effective_emb_bits,"));
+
+    let pre_src = include_str!("store_preflight.rs");
+    assert!(pre_src.contains("Store::try_open_staged("));
+    assert!(pre_src.contains("Store::try_open_filtered_staged("));
+    assert!(!pre_src.contains("Store::try_open("));
+    assert!(!pre_src.contains("Store::try_open_filtered("));
+
+    let loader_src = include_str!("../q38c/eng/loader.rs");
+    assert!(loader_src.contains("Store::open_staged("));
+    assert!(!loader_src.contains("Store::open("));
+
+    let f3_src = include_str!("../q38c/moe_frt/f3_cfg.rs");
+    assert!(f3_src.contains("Store::open_filtered_staged("));
+    assert!(!f3_src.contains("Store::open_filtered("));
+
+    let mod_src = include_str!("mod.rs");
+    assert!(mod_src.contains("#[cfg(target_os = \"macos\")]\nmod store_preflight;"));
+}

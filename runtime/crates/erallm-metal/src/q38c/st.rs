@@ -26,9 +26,25 @@ pub struct Store {
     /// The validated **Checkpoint** configuration this store was opened from (passed explicitly;
     /// `None` for research overlay directories that are not runtime checkpoints).
     pub ckpt: Option<Arc<CheckpointConfig>>,
+    /// The validated **Manifest** this store was opened from (`Some` for all declared checkpoint
+    /// and manifest-backed overlay stores; `None` for non-manifest filtered overlays).
+    pub manifest: Option<Arc<erallm_format::Manifest>>,
     /// Validated `embed_tokens` quantization bit width (`4` or `8`), if `embed_tokens.{weight,scales}`
     /// are present in this store.
     pub emb_bits: Option<usize>,
+}
+
+/// Controls whether [`Store::open_files`] checks `Q38_EMB_Q8` and/or publishes [`EMB_BITS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmbBitsPolicy {
+    /// Staged open (preflight / checkpoint / worker overlay): detect `store.emb_bits` only;
+    /// defer `Q38_EMB_Q8` and [`EMB_BITS`] publication to effective-triplet preflight + lock.
+    Staged,
+    /// Standalone declared open ([`Store::try_open`]): check `Q38_EMB_Q8`, then publish
+    /// [`EMB_BITS`] only after manifest reconciliation and group-64 checks succeed.
+    CheckEnvOnly,
+    /// Standalone filtered open ([`Store::try_open_filtered`]): check `Q38_EMB_Q8` and publish.
+    CheckEnvAndPublish,
 }
 
 /// Default affine `group_size` and per-tensor overrides declared by the validated **Manifest**
@@ -99,7 +115,19 @@ impl Store {
         let ckpt = CheckpointConfig::from_manifest(dir, Arc::clone(&manifest))
             .ok()
             .map(Arc::new);
-        Store::open_declared(dir, &manifest, ckpt, true)
+        Store::open_declared(dir, manifest, ckpt, true)
+    }
+
+    /// Checked checkpoint store opener for staged preflight and worker overlay loads: runs the
+    /// same manifest and shard validation as [`Self::try_open`], without mutating process-wide
+    /// [`EMB_BITS`] or enforcing `Q38_EMB_Q8` against an individual overlay store.
+    pub fn try_open_staged(dir: &Path) -> Result<Store, String> {
+        let manifest = erallm_runtime::checkpoint::open_manifest(dir)
+            .map_err(|e| format!("checkpoint {}: {e}", dir.display()))?;
+        let ckpt = CheckpointConfig::from_manifest(dir, Arc::clone(&manifest))
+            .ok()
+            .map(Arc::new);
+        Store::open_declared(dir, manifest, ckpt, false)
     }
 
     /// Open the shards of an already validated **Checkpoint** without reopening it by path or
@@ -108,28 +136,60 @@ impl Store {
     pub fn try_open_checkpoint(ckpt: Arc<CheckpointConfig>) -> Result<Store, String> {
         let manifest = Arc::clone(ckpt.shared_manifest());
         let dir = ckpt.dir().to_path_buf();
-        Store::open_declared(&dir, &manifest, Some(ckpt), false)
+        Store::open_declared(&dir, manifest, Some(ckpt), false)
     }
 
     fn open_declared(
         dir: &Path,
-        manifest: &erallm_format::Manifest,
+        manifest: Arc<erallm_format::Manifest>,
         ckpt: Option<Arc<CheckpointConfig>>,
         publish_emb_bits: bool,
     ) -> Result<Store, String> {
-        let files = erallm_runtime::checkpoint::shard_files(dir, manifest);
+        let files = erallm_runtime::checkpoint::shard_files(dir, &manifest);
         if files.is_empty() {
             return Err(format!(
                 "no safetensors shards declared by {}/manifest.json",
                 dir.display()
             ));
         }
+        let emb_policy = if publish_emb_bits {
+            EmbBitsPolicy::CheckEnvOnly
+        } else {
+            EmbBitsPolicy::Staged
+        };
         // Declared checkpoint shards enforce exact Safetensors payload lengths matching
         // `erallm_assets::safetensors::SafetensorsStore`.
-        let store = Store::open_files(dir, files, &|_, _| true, ckpt, true, publish_emb_bits)?;
+        let store = Store::open_files(
+            dir,
+            files,
+            &|_, _| true,
+            ckpt,
+            Some(Arc::clone(&manifest)),
+            true,
+            emb_policy,
+        )?;
         store
-            .reconcile_with_manifest(manifest)
+            .reconcile_with_manifest(&manifest)
             .map_err(|e| format!("checkpoint {}: {e}", dir.display()))?;
+        if publish_emb_bits {
+            if let Some(b) = store.emb_bits {
+                if let Some(spec) = manifest.tensors.get(EMB_BASE) {
+                    if spec.codec != erallm_format::CODEC_AFFINE
+                        || spec.group_size != Some(64)
+                        || spec.bits.map(usize::from) != Some(b)
+                    {
+                        return Err(format!(
+                            "checkpoint {}: unsupported embed_tokens manifest declaration (codec={}, bits={:?}, group_size={:?}; Metal requires affine 4|8-bit group_size=64)",
+                            dir.display(),
+                            spec.codec,
+                            spec.bits,
+                            spec.group_size
+                        ));
+                    }
+                }
+                set_emb_bits(b);
+            }
+        }
         Ok(store)
     }
 
@@ -171,7 +231,36 @@ impl Store {
         keep: &dyn Fn(&Path, &str) -> bool,
     ) -> Result<Store, String> {
         let ckpt = CheckpointConfig::open(dir).ok().map(Arc::new);
-        Store::open_files(dir, files, keep, ckpt, false, true)
+        let manifest = ckpt.as_ref().map(|c| Arc::clone(c.shared_manifest()));
+        Store::open_files(
+            dir,
+            files,
+            keep,
+            ckpt,
+            manifest,
+            false,
+            EmbBitsPolicy::CheckEnvAndPublish,
+        )
+    }
+
+    /// Checked filtered store opener for staged preflight and worker research overlays
+    /// (`Q38_MOE_MIX`, `Q38_MOE_PE`) that never mutates process-wide [`EMB_BITS`].
+    pub fn try_open_filtered_staged(
+        dir: &Path,
+        files: Vec<PathBuf>,
+        keep: &dyn Fn(&Path, &str) -> bool,
+    ) -> Result<Store, String> {
+        let ckpt = CheckpointConfig::open(dir).ok().map(Arc::new);
+        let manifest = ckpt.as_ref().map(|c| Arc::clone(c.shared_manifest()));
+        Store::open_files(
+            dir,
+            files,
+            keep,
+            ckpt,
+            manifest,
+            false,
+            EmbBitsPolicy::Staged,
+        )
     }
 
     /// Open and index an explicit list of Safetensors shards.
@@ -186,8 +275,9 @@ impl Store {
         files: Vec<PathBuf>,
         keep: &dyn Fn(&Path, &str) -> bool,
         ckpt: Option<Arc<CheckpointConfig>>,
+        manifest: Option<Arc<erallm_format::Manifest>>,
         validate_payload_len: bool,
-        publish_emb_bits: bool,
+        emb_policy: EmbBitsPolicy,
     ) -> Result<Store, String> {
         let (mut maps, mut all) = (vec![], HashMap::<String, Vec<TInfo>>::new());
         for (fi, f) in files.iter().enumerate() {
@@ -263,7 +353,7 @@ impl Store {
             }
             maps.push(m);
         }
-        let (t, emb_bits) = try_resolve(dir, &files, all, publish_emb_bits)?;
+        let (t, emb_bits) = try_resolve(dir, &files, all, emb_policy)?;
         let (default_gs, gs_overrides) = quant_gs(ckpt.as_deref());
         Ok(Store {
             dir: dir.into(),
@@ -273,12 +363,17 @@ impl Store {
             default_gs,
             gs_overrides,
             ckpt,
+            manifest,
             emb_bits,
         })
     }
 
     pub fn open(dir: &Path) -> Store {
         Store::try_open(dir).unwrap_or_else(|e| panic!("{e}"))
+    }
+    /// Nonpublishing opener for worker overlay loaders (`Loader::new`).
+    pub fn open_staged(dir: &Path) -> Store {
+        Store::try_open_staged(dir).unwrap_or_else(|e| panic!("{e}"))
     }
     /// R74: a store over an explicit file list (Q38_MOE_MIX overlay / moe3chk): only the tensors `keep(file, name)` accepts
     pub fn open_filtered(
@@ -287,6 +382,14 @@ impl Store {
         keep: &dyn Fn(&Path, &str) -> bool,
     ) -> Store {
         Store::try_open_filtered(dir, files, keep).unwrap_or_else(|e| panic!("{e}"))
+    }
+    /// Nonpublishing filtered opener for worker research overlays (`moe_frt::mix_store`, `moe_pe`).
+    pub fn open_filtered_staged(
+        dir: &Path,
+        files: Vec<PathBuf>,
+        keep: &dyn Fn(&Path, &str) -> bool,
+    ) -> Store {
+        Store::try_open_filtered_staged(dir, files, keep).unwrap_or_else(|e| panic!("{e}"))
     }
     pub fn affine_gs_hint(&self, base: &str) -> Option<usize> {
         Some(
@@ -343,6 +446,7 @@ impl Drop for EmbBitsTestGuard {
         EMB_BITS.store(self.prev, std::sync::atomic::Ordering::Relaxed);
     }
 }
+const EMB_BASE: &str = "language_model.model.embed_tokens";
 const EMB: &str = "language_model.model.embed_tokens.";
 fn checked_embed_bits(w_shape: &[usize], s_shape: &[usize]) -> Result<usize, String> {
     if w_shape.len() < 2 || s_shape.len() < 2 || s_shape[1] == 0 {
@@ -358,12 +462,12 @@ fn checked_embed_bits(w_shape: &[usize], s_shape: &[usize]) -> Result<usize, Str
 
 /// Fail-closed resolver: a tensor name present in more than one shard is a hard error (never a
 /// silent pick). Records the `embed_tokens` bit width for kernel codegen; `Q38_EMB_Q8` (0 = 4-bit,
-/// 1 = 8-bit) must agree with the single declared embedding when set.
+/// 1 = 8-bit) must agree with the single declared embedding when set on standalone opens.
 fn try_resolve(
     dir: &Path,
     files: &[PathBuf],
     all: HashMap<String, Vec<TInfo>>,
-    publish_emb_bits: bool,
+    emb_policy: EmbBitsPolicy,
 ) -> Result<(HashMap<String, TInfo>, Option<usize>), String> {
     let fname = |i: &TInfo| {
         files[i.file]
@@ -388,20 +492,22 @@ fn try_resolve(
         t.get(&format!("{EMB}scales")),
     ) {
         let b = checked_embed_bits(&w.shape, &s.shape).map_err(|e| format!("{}: {e}", fname(w)))?;
-        let want = match std::env::var("Q38_EMB_Q8").as_deref() {
-            Ok("0") => Some(4),
-            Ok("1") => Some(8),
-            Ok(v) => return Err(format!("Q38_EMB_Q8={v}: expected 0 | 1")),
-            Err(_) => None,
-        };
-        if let Some(want) = want.filter(|&w| w != b) {
-            return Err(format!(
-                "Q38_EMB_Q8 requests {want}-bit embed_tokens but {} holds {b}-bit",
-                dir.display()
-            ));
-        }
-        if publish_emb_bits {
-            set_emb_bits(b);
+        if emb_policy != EmbBitsPolicy::Staged {
+            let want = match std::env::var("Q38_EMB_Q8").as_deref() {
+                Ok("0") => Some(4),
+                Ok("1") => Some(8),
+                Ok(v) => return Err(format!("Q38_EMB_Q8={v}: expected 0 | 1")),
+                Err(_) => None,
+            };
+            if let Some(want) = want.filter(|&w| w != b) {
+                return Err(format!(
+                    "Q38_EMB_Q8 requests {want}-bit embed_tokens but {} holds {b}-bit",
+                    dir.display()
+                ));
+            }
+            if emb_policy == EmbBitsPolicy::CheckEnvAndPublish {
+                set_emb_bits(b);
+            }
         }
         emb_bits = Some(b);
     }
@@ -411,8 +517,8 @@ fn try_resolve(
 #[cfg(test)]
 mod tests {
     use super::{
-        checked_embed_bits, checked_tensor_range, try_resolve, validate_tensor_payload_len, Store,
-        TInfo, EMB,
+        checked_embed_bits, checked_tensor_range, try_resolve, validate_tensor_payload_len,
+        EmbBitsPolicy, Store, TInfo, EMB,
     };
     use erallm_runtime::CheckpointConfig;
     use std::collections::HashMap;
@@ -651,7 +757,7 @@ mod tests {
             Path::new("."),
             &[PathBuf::from("shard.safetensors")],
             all,
-            false,
+            EmbBitsPolicy::Staged,
         )
         .expect_err("wrapping scales shape must return Err, not panic");
         assert!(err.contains("embed_tokens"), "{err}");

@@ -30,6 +30,8 @@ mod speculative_resolve;
 mod step;
 #[cfg(target_os = "macos")]
 mod step_support;
+#[cfg(target_os = "macos")]
+mod store_preflight;
 
 use std::env::VarError;
 use std::path::{Path, PathBuf};
