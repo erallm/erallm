@@ -8,7 +8,6 @@ CHANGELOG.md, and lockfiles), self-test.
 from __future__ import annotations
 
 import argparse
-import ast
 import datetime as dt
 import json
 import re
@@ -18,6 +17,18 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from _release_parsers import (
+    extract_init_version,
+    parse_citation_version,
+    pep503_dep_name,
+    plan_citation_edit,
+)
+from _release_parsers import (
+    replace_once as _replace_once,
+)
+from _release_parsers import (
+    replace_toml_section_once as _replace_toml_section_once,
+)
 from _release_selftest import run_self_test
 from commit_check import ALLOWED_SCOPES, BOT_AUTHORS, scan_privacy
 
@@ -184,63 +195,8 @@ def load_changesets(root: Path) -> tuple[list[Changeset], list[str]]:
     return items, errors
 
 
-def parse_citation_version(text: str, label: str = "CITATION.cff") -> str:
-    for ln in text.splitlines():
-        if m := re.match(r'^version:\s*["\']?([^"\'#]+?)["\']?\s*(?:#.*)?$', ln):
-            return m.group(1).strip()
-    raise ValueError(f"{label}: missing `version:` field")
-
-
 def read_citation_version(path: Path) -> str:
     return parse_citation_version(path.read_text(encoding="utf-8"), path.name)
-
-
-def _binds_version(n: ast.AST, allowed: set[ast.Name]) -> bool:
-    if isinstance(n, ast.Name):
-        return (
-            n.id == "__version__" and isinstance(n.ctx, (ast.Store, ast.Del)) and n not in allowed
-        )
-    if isinstance(n, ast.alias):
-        return (n.asname or n.name.split(".")[0]) == "__version__"
-    if isinstance(n, ast.MatchMapping):
-        return n.rest == "__version__"
-    bind_t = (
-        ast.ExceptHandler,
-        ast.MatchAs,
-        ast.MatchStar,
-        ast.FunctionDef,
-        ast.AsyncFunctionDef,
-        ast.ClassDef,
-    )
-    return isinstance(n, bind_t) and n.name == "__version__"
-
-
-def extract_init_version(text: str, label: str) -> str:
-    try:
-        tree = ast.parse(text, filename=label)
-    except SyntaxError as exc:
-        raise ValueError(f"{label}: syntax error: {exc.msg}") from exc
-    valid: list[tuple[ast.Name, str]] = []
-    for s in tree.body:
-        if isinstance(s, ast.Assign) and len(s.targets) == 1:
-            tgt = s.targets[0]
-        elif isinstance(s, ast.AnnAssign):
-            tgt = s.target
-        else:
-            continue
-        if (
-            isinstance(tgt, ast.Name)
-            and tgt.id == "__version__"
-            and isinstance(s.value, ast.Constant)
-            and isinstance(s.value.value, str)
-        ):
-            valid.append((tgt, s.value.value))
-    allowed = {t for t, _ in valid}
-    if any(_binds_version(n, allowed) for n in ast.walk(tree)):
-        raise ValueError(f"{label}: non-literal or dynamic __version__ binding")
-    if len(valid) != 1:
-        raise ValueError(f"{label}: expected 1 top-level literal __version__, found {len(valid)}")
-    return valid[0][1]
 
 
 def _validate_cargo_toml(
@@ -289,9 +245,12 @@ def _validate_pyproject_toml(
         pin = f"{pkg}>={expected},<{upper}"
         loc = f"optional-dependencies.{extra}" if extra else "dependencies"
         target = v if isinstance(v := (opt.get(extra) if extra else deps), list) else []
-        rx = rf"^{re.escape(pkg)}(?:[><=!~;\s]|$)"
+        base_norm = pep503_dep_name(pkg.split("[", 1)[0])
         exact = sum(isinstance(x, str) and x == pin for x in target)
-        if exact != 1 or any(isinstance(x, str) and x != pin and re.match(rx, x) for x in target):
+        other_same = any(
+            isinstance(x, str) and x != pin and pep503_dep_name(x) == base_norm for x in target
+        )
+        if exact != 1 or other_same:
             errs.append(f"{rel}: {pfx}{loc} must include `{pin}`")
     return errs
 
@@ -366,81 +325,6 @@ def compute_next_version(current: SemVer, changesets: list[Changeset]) -> SemVer
     return None
 
 
-def _replace_once(text: str, pattern: str, repl: str, label: str) -> str:
-    rx = re.compile(pattern, flags=re.MULTILINE)
-    m = rx.search(text)
-    if m is None:
-        raise ValueError(f"{label}: expected 1 match for pattern `{pattern}`, found 0")
-    pos, n = m.start() + 1, 1
-    while pos <= len(text) and (nxt := rx.search(text, pos)) is not None:
-        n += 1
-        pos = nxt.start() + 1
-    if n != 1:
-        raise ValueError(f"{label}: expected 1 match for pattern `{pattern}`, found {n}")
-    return text[: m.start()] + m.expand(repl) + text[m.end() :]
-
-
-def _toml_table_ranges(text: str) -> list[tuple[str, int, int]]:
-    """Return `(table_name, body_start, body_end)` for top-level TOML table headers."""
-    ranges: list[tuple[str, int, int]] = []
-    delim: str | None = None
-    cur_name: str | None = None
-    depth = cur_start = pos = 0
-    for line in text.splitlines(keepends=True):
-        line_start, pos = pos, pos + len(line)
-        if delim is None and depth == 0:
-            hm = re.match(r"^\s*(\[\[?)(.+?)(\]\]?)\s*(?:#.*)?$", line)
-            if hm and len(hm.group(1)) == len(hm.group(3)):
-                if cur_name is not None:
-                    ranges.append((cur_name, cur_start, line_start))
-                cur_name, cur_start = hm.group(2).strip(), pos
-                continue
-        i, n = 0, len(line)
-        while i < n:
-            ch = line[i]
-            if delim is not None:
-                if delim in ('"""', "'''"):
-                    if delim == '"""' and ch == "\\":
-                        i += 2
-                        continue
-                    if line.startswith(delim, i):
-                        end_q = i + 3
-                        while end_q < n and line[end_q] == delim[0] and end_q - i < 5:
-                            end_q += 1
-                        delim, i = None, end_q
-                        continue
-                elif delim == '"' and ch == "\\":
-                    i += 2
-                    continue
-                elif ch == delim:
-                    delim = None
-                i += 1
-                continue
-            if ch == "#":
-                break
-            if line.startswith(('"""', "'''"), i):
-                delim, i = line[i : i + 3], i + 3
-                continue
-            if ch in ('"', "'"):
-                delim = ch
-            elif ch in "[{":
-                depth += 1
-            elif ch in "]}" and depth > 0:
-                depth -= 1
-            i += 1
-    if cur_name is not None:
-        ranges.append((cur_name, cur_start, len(text)))
-    return ranges
-
-
-def _replace_toml_section_once(text: str, section: str, pattern: str, repl: str, label: str) -> str:
-    sec_ranges = [(s, e) for name, s, e in _toml_table_ranges(text) if name == section]
-    if len(sec_ranges) != 1:
-        raise ValueError(f"{label}: expected 1 `[{section}]` section, found {len(sec_ranges)}")
-    start, end = sec_ranges[0]
-    return text[:start] + _replace_once(text[start:end], pattern, repl, label) + text[end:]
-
-
 def _plan_file_edits(path: Path, edits: list[tuple[str, str, str]]) -> str:
     txt = path.read_text(encoding="utf-8")
     for pat, repl, label in edits:
@@ -451,7 +335,6 @@ def _plan_file_edits(path: Path, edits: list[tuple[str, str, str]]) -> str:
 def _plan_manifest_edits(root: Path, new_ver: SemVer, release_date: str) -> dict[Path, str]:
     ver_s, upper_s = str(new_ver), new_ver.upper_compat_bound()
     v_repl, p_repl = rf"\g<1>{ver_s}\g<2>", rf"\g<1>{ver_s},<{upper_s}\g<2>"
-    d_repl = rf"\g<1>{release_date}\g<2>"
     ws_pat = r'(\[workspace\.package\]\nversion\s*=\s*")[^"]+(")'
     cargo_edits = [(ws_pat, v_repl, "Cargo.toml [workspace.package]")]
     for c in INTERNAL_CRATES:
@@ -482,21 +365,17 @@ def _plan_manifest_edits(root: Path, new_ver: SemVer, release_date: str) -> dict
             raise ValueError(f"missing {init_rel}")
         init_txt = _replace_once(
             init_path.read_text(encoding="utf-8"),
-            r'^(__version__\s*=\s*")[^"]+(")',
+            r'^(__version__[ \t]*(?::[^=\r\n]+)?=[ \t]*")[^"]+(")',
             v_repl,
             init_rel,
         )
         if (planned_ver := extract_init_version(init_txt, init_rel)) != ver_s:
             raise ValueError(f"{init_rel}: planned __version__ `{planned_ver}` != `{ver_s}`")
         planned[init_path] = init_txt
-    cff_edits = [
-        (r'^(version:\s*")[^"]+(")', v_repl, "CITATION.cff version"),
-        (r'^(date-released:\s*")[^"]+(")', d_repl, "CITATION.cff date-released"),
-    ]
-    cff_txt = _plan_file_edits(root / "CITATION.cff", cff_edits)
-    if (cff_ver := parse_citation_version(cff_txt, "CITATION.cff")) != ver_s:
-        raise ValueError(f"CITATION.cff: planned version `{cff_ver}` != `{ver_s}`")
-    planned[root / "CITATION.cff"] = cff_txt
+    cff_path = root / "CITATION.cff"
+    planned[cff_path] = plan_citation_edit(
+        cff_path.read_text(encoding="utf-8"), ver_s, release_date, "CITATION.cff"
+    )
     return planned
 
 

@@ -137,7 +137,7 @@ def run_self_test(rel_mod: Any) -> int:
         tracked = [*seed_files, ".changesets/fix-header-check.md"]
         prep_argv = ["prepare", "--repo", str(root), "--date", "2026-12-10", "--no-lock"]
         for mut_rel, mutate, needle in (
-            ("CITATION.cff", lambda s: s + 'version: "0.1.0"\n', "found 2"),
+            ("CITATION.cff", lambda s: s + 'version: "0.1.0"\n', "EXIT1"),
             ("CHANGELOG.md", lambda s: s + "\n## [Unreleased]\n", "found 2"),
             ("CHANGELOG.md", lambda s: s + "\n## [0.1.1] - 2026-12-09\n", "already exists"),
             (
@@ -210,16 +210,63 @@ def run_self_test(rel_mod: Any) -> int:
                 ),
                 "planned [workspace.dependencies].erallm-format",
             ),
+            (
+                "CITATION.cff",
+                lambda s: (
+                    "message: 'Please cite:\nversion: \"0.1.0\"\n'\n"
+                    + s.replace('version: "0.1.0"', "version: 0.1.0", 1)
+                ),
+                "expected 1 match",
+            ),
+            (
+                "eval/pyproject.toml",
+                lambda s: s.replace(
+                    '"erallm-format>=0.1.0,<0.2.0",',
+                    '"erallm-format>=0.1.0,<0.2.0",\n    "erallm_format==0.0.9",',
+                    1,
+                ),
+                "must include",
+            ),
+            (
+                "eval/pyproject.toml",
+                lambda s: s.replace(
+                    '"erallm-format>=0.1.0,<0.2.0",',
+                    '"erallm-format>=0.1.0,<0.2.0",\n    "erallm-format[foo]==0.0.9",',
+                    1,
+                ),
+                "must include",
+            ),
         ):
             mut_path = root / mut_rel
             orig = mut_path.read_text(encoding="utf-8")
             mut_path.write_text(mutate(orig), encoding="utf-8")
             snap = {rel: (root / rel).read_bytes() for rel in tracked}
             for argv in ([*prep_argv, "--dry-run"], prep_argv):
-                _expect_val_err(lambda a=argv: rel_mod.main(a), needle)
+                if needle in ("must include", "EXIT1"):
+                    assert rel_mod.main(argv) == 1
+                else:
+                    _expect_val_err(lambda a=argv: rel_mod.main(a), needle)
                 for rel, raw in snap.items():
                     assert (root / rel).read_bytes() == raw, f"partial mutation in {rel}"
             mut_path.write_text(orig, encoding="utf-8")
+        # Wildcard import rebinding must fail AST check; annotated literal __version__ must work
+        # consistently across check_repo AND prepare.
+        _expect_val_err(
+            lambda: rel_mod.extract_init_version('__version__ = "0.1.0"\nfrom x import *\n', "m"),
+            "non-literal or dynamic",
+        )
+        # Duplicate top-level CITATION.cff version key must fail check_repo and parse_citation_version.
+        _expect_val_err(
+            lambda: rel_mod.parse_citation_version(
+                'version: "0.1.0"\nversion: "0.1.0"\n', "CITATION.cff"
+            ),
+            "duplicate top-level key",
+        )
+        # Annotated literal __version__: str = "0.1.0" succeeds through both check and prepare.
+        eval_init.write_text('__version__: str = "0.1.0"\n', encoding="utf-8")
+        assert not rel_mod.check_repo(root)[1]
+        assert rel_mod.main([*prep_argv, "--dry-run"]) == 0
+        eval_init.write_text('__version__ = "0.1.0"\n', encoding="utf-8")
         # Valid TOML edge cases inside [project]: col-0 [example] in multiline string (with 4-quote
         # close), col-0 nested array, indented [tool.example], and bracketed quoted table header.
         toml_edge = (
