@@ -37,6 +37,17 @@ impl TensorOrigin {
     }
 }
 
+/// Manifest declaration state for `language_model.model.embed_tokens` on the effective store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EmbedManifestDecl<'a> {
+    /// Store has no manifest (non-manifest research overlay).
+    NoManifest,
+    /// Store has a manifest, but `EMBED_TOKENS_BASE` is absent (e.g., separate `raw` tensors).
+    Missing,
+    /// Store has a manifest declaring `EMBED_TOKENS_BASE`.
+    Declared(EmbedCodecDecl<'a>),
+}
+
 /// Manifest declaration metadata for `language_model.model.embed_tokens` on the effective store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EmbedCodecDecl<'a> {
@@ -76,12 +87,14 @@ pub(crate) fn store_tensor_desc<'a>(
     })
 }
 
-pub(crate) fn store_embed_decl(store: &crate::st::Store) -> Option<EmbedCodecDecl<'_>> {
-    let tensors = &store.manifest.as_ref()?.tensors;
-    let spec = tensors
-        .get(EMBED_TOKENS_BASE)
-        .or_else(|| tensors.get(EMBED_WEIGHT_KEY))?;
-    Some(EmbedCodecDecl {
+pub(crate) fn store_embed_decl(store: &crate::st::Store) -> EmbedManifestDecl<'_> {
+    let Some(manifest) = store.manifest.as_deref() else {
+        return EmbedManifestDecl::NoManifest;
+    };
+    let Some(spec) = manifest.tensors.get(EMBED_TOKENS_BASE) else {
+        return EmbedManifestDecl::Missing;
+    };
+    EmbedManifestDecl::Declared(EmbedCodecDecl {
         codec: &spec.codec,
         bits: spec.bits.map(usize::from),
         group_size: spec.group_size,
@@ -257,7 +270,7 @@ pub(crate) fn validate_effective_embed_tokens<'a, M>(
     label: &str,
     emb_q8_override: Option<usize>,
     get: impl Fn(&'a M, &str) -> Option<TensorShapeDesc<'a>> + Copy,
-    get_decl: impl Fn(&'a M) -> Option<EmbedCodecDecl<'a>>,
+    get_decl: impl Fn(&'a M) -> EmbedManifestDecl<'a>,
 ) -> Result<usize> {
     if vocab == 0 || hidden_size == 0 || !hidden_size.is_multiple_of(METAL_EMBED_GROUP_SIZE) {
         return Err(RuntimeError::Format(format!(
@@ -301,8 +314,18 @@ pub(crate) fn validate_effective_embed_tokens<'a, M>(
         TensorOrigin::Overlay(idx) => overlays[idx],
         TensorOrigin::Base => base,
     };
-    if let Some(decl) = get_decl(origin_store) {
-        reconcile_embed_manifest_decl(decl, vocab, hidden_size, bits, label)?;
+    match get_decl(origin_store) {
+        EmbedManifestDecl::NoManifest => {}
+        EmbedManifestDecl::Missing => {
+            return Err(RuntimeError::Format(format!(
+                "{label}: manifest on {} declares no affine '{EMBED_TOKENS_BASE}' entry (Metal requires '{}' 4|8-bit group-{METAL_EMBED_GROUP_SIZE})",
+                w_origin.label(),
+                erallm_format::CODEC_AFFINE
+            )));
+        }
+        EmbedManifestDecl::Declared(decl) => {
+            reconcile_embed_manifest_decl(decl, vocab, hidden_size, bits, label)?;
+        }
     }
     if let Some(want) = emb_q8_override {
         if want != bits {

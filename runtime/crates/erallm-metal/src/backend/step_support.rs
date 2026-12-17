@@ -37,6 +37,15 @@ static METAL_OPEN_LOCK: Mutex<()> = Mutex::new(());
 /// Locked process-global Metal profile + active device lease state (B2/M-B2/R10-M2).
 static LOCKED_PROCESS_PROFILE: Mutex<ProcessMetalLockState> =
     Mutex::new(ProcessMetalLockState::new());
+
+#[cfg(test)]
+pub(crate) fn locked_process_profile_snapshot() -> super::open_guards::ProcessProfileState {
+    LOCKED_PROCESS_PROFILE
+        .lock()
+        .expect("Metal process profile lock not poisoned")
+        .profile
+        .clone()
+}
 /// Deferred-drop reaper keeping timed-out CBs and GPU/mmap owners alive until completion (B1).
 static QUARANTINE_REAPER: QuarantineReaper = QuarantineReaper::new();
 

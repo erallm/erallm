@@ -19,7 +19,7 @@ use crate::backend::open_guards::{
     RopeProfile, TensorShapeDesc,
 };
 use crate::backend::open_ple_guards::ParsedMoeMix;
-use crate::backend::step_support::load_metal_bundle_locked;
+use crate::backend::step_support::{load_metal_bundle_locked, locked_process_profile_snapshot};
 use crate::st::{emb_bits, set_emb_bits, EmbBitsTestGuard, Store, EMB_BITS};
 
 type TensorMap = HashMap<String, (String, Vec<usize>, usize)>;
@@ -31,16 +31,22 @@ struct OwnedEmbedDecl {
     shape: Vec<usize>,
 }
 
+enum FakeManifestDecl {
+    NoManifest,
+    Missing,
+    Declared(OwnedEmbedDecl),
+}
+
 struct FakeStore {
     tensors: TensorMap,
-    decl: Option<OwnedEmbedDecl>,
+    decl: FakeManifestDecl,
 }
 
 impl FakeStore {
     fn new() -> Self {
         Self {
             tensors: HashMap::new(),
-            decl: None,
+            decl: FakeManifestDecl::NoManifest,
         }
     }
 
@@ -70,7 +76,7 @@ impl FakeStore {
             vec![vocab, groups],
             vocab * groups * 2,
         );
-        self.decl = Some(OwnedEmbedDecl {
+        self.decl = FakeManifestDecl::Declared(OwnedEmbedDecl {
             codec: "affine".into(),
             bits: Some(bits),
             group_size: Some(gs),
@@ -88,14 +94,17 @@ impl FakeStore {
         })
     }
 
-    fn embed_decl(&self) -> Option<EmbedCodecDecl<'_>> {
-        let d = self.decl.as_ref()?;
-        Some(EmbedCodecDecl {
-            codec: &d.codec,
-            bits: d.bits,
-            group_size: d.group_size,
-            shape: &d.shape,
-        })
+    fn embed_decl(&self) -> EmbedManifestDecl<'_> {
+        match &self.decl {
+            FakeManifestDecl::NoManifest => EmbedManifestDecl::NoManifest,
+            FakeManifestDecl::Missing => EmbedManifestDecl::Missing,
+            FakeManifestDecl::Declared(d) => EmbedManifestDecl::Declared(EmbedCodecDecl {
+                codec: &d.codec,
+                bits: d.bits,
+                group_size: d.group_size,
+                shape: &d.shape,
+            }),
+        }
     }
 }
 
@@ -209,6 +218,25 @@ fn build_bf16_embed_checkpoint(name: &str, vocab: usize) -> PathBuf {
     dir
 }
 
+fn assert_err_all<T>(res: Result<T>, needles: &[&str]) {
+    let msg = res.err().expect("expected Err").to_string();
+    for needle in needles {
+        assert!(msg.contains(needle), "missing `{needle}` in: {msg}");
+    }
+}
+
+fn assert_config_err<T>(res: Result<T>, needles: &[&str]) {
+    match res {
+        Err(RuntimeError::Config(msg)) => {
+            for needle in needles {
+                assert!(msg.contains(needle), "missing `{needle}` in: {msg}");
+            }
+        }
+        Err(other) => panic!("expected Config error, got {other}"),
+        Ok(_) => panic!("expected Config error, got Ok"),
+    }
+}
+
 #[test]
 fn p0_1_rejects_both_alias_cases_and_malformed_embed_triplets() {
     let (v, d) = (16usize, 2048usize);
@@ -231,114 +259,164 @@ fn p0_1_rejects_both_alias_cases_and_malformed_embed_triplets() {
     assert_eq!(check(&base4, &[], None).unwrap(), 4);
     assert_eq!(check(&base8, &[], None).unwrap(), 8);
 
-    // Witness 1: 4-bit g128 (256 U32 words, 16 BF16 scales/biases) aliases 8-bit g64 by ratio alone.
-    // Must reject both WITH and WITHOUT manifest declaration.
-    let mut alias_4b_g128 = FakeStore::new().with_embed_affine(v, d, 4, 128);
-    let err1 = check(&alias_4b_g128, &[], None).unwrap_err();
-    assert!(err1.to_string().contains("[16, 32]"), "{err1}");
-    alias_4b_g128.decl = None;
-    let err1_nodecl = check(&alias_4b_g128, &[], None).unwrap_err();
-    assert!(
-        err1_nodecl.to_string().contains("[16, 32]"),
-        "{err1_nodecl}"
-    );
+    // Witness 1 (4-bit g128 aliases 8-bit g64) & Witness 2 (8-bit g32 aliases 4-bit g64),
+    // both WITH and WITHOUT manifest declaration.
+    for (bits, gs, bad_shape) in [(4, 128, "[16, 16]"), (8, 32, "[16, 64]")] {
+        let mut alias = FakeStore::new().with_embed_affine(v, d, bits, gs);
+        let expect_shape = format!("embed_tokens.scales shape {bad_shape}");
+        let needles = [
+            expect_shape.as_str(),
+            "!= expected [16, 32]",
+            "group_size=64",
+        ];
+        assert_err_all(check(&alias, &[], None), &needles);
+        alias.decl = FakeManifestDecl::NoManifest;
+        assert_err_all(check(&alias, &[], None), &needles);
+    }
 
-    // Witness 2: 8-bit g32 (512 U32 words, 64 BF16 scales/biases) aliases 4-bit g64 by ratio alone.
-    let mut alias_8b_g32 = FakeStore::new().with_embed_affine(v, d, 8, 32);
-    let err2 = check(&alias_8b_g32, &[], None).unwrap_err();
-    assert!(err2.to_string().contains("[16, 32]"), "{err2}");
-    alias_8b_g32.decl = None;
-    assert!(check(&alias_8b_g32, &[], None).is_err());
-
-    // Short vocab rows, wrong rank, and non-multiple-of-64 hidden_size rejected.
+    // Short vocab rows, wrong rank, and non-multiple-of-64 hidden_size rejected for exact reasons.
     let short_rows = FakeStore::new().with_embed_affine(v - 1, d, 4, 64);
-    assert!(check(&short_rows, &[], None).is_err());
+    assert_err_all(
+        check(&short_rows, &[], None),
+        &["embed_tokens.scales shape [15, 32]", "!= expected [16, 32]"],
+    );
     let mut bad_rank = FakeStore::new().with_embed_affine(v, d, 4, 64);
     bad_rank.tensors.get_mut(EMBED_WEIGHT_KEY).unwrap().1 = vec![1, v, d / 8];
-    assert!(check(&bad_rank, &[], None).is_err());
-    assert!(validate_effective_embed_tokens(
-        &base4,
-        &[],
-        v,
-        96,
-        "bad_d",
-        None,
-        FakeStore::desc,
-        FakeStore::embed_decl,
-    )
-    .is_err());
+    assert_err_all(
+        check(&bad_rank, &[], None),
+        &[
+            "embed_tokens.weight shape [1, 16, 256]",
+            "!= expected [16, 256] (4-bit) or [16, 512] (8-bit)",
+        ],
+    );
+    assert_err_all(
+        validate_effective_embed_tokens(
+            &base4,
+            &[],
+            v,
+            96,
+            "bad_d",
+            None,
+            FakeStore::desc,
+            FakeStore::embed_decl,
+        ),
+        &[
+            "invalid embed_tokens dimensions",
+            "hidden_size=96",
+            "divisible by 64",
+        ],
+    );
 
     // Wrong dtypes rejected (U8 weight, F16 scales, F32 biases).
-    for (key, dtype) in [
-        (EMBED_WEIGHT_KEY, "U8"),
-        (EMBED_SCALES_KEY, "F16"),
-        (EMBED_BIASES_KEY, "F32"),
+    for (key, suffix, dtype) in [
+        (EMBED_WEIGHT_KEY, "weight", "U8"),
+        (EMBED_SCALES_KEY, "scales", "F16"),
+        (EMBED_BIASES_KEY, "biases", "F32"),
     ] {
         let mut bad = FakeStore::new().with_embed_affine(v, d, 4, 64);
         bad.tensors.get_mut(key).unwrap().0 = dtype.into();
-        assert!(check(&bad, &[], None).is_err(), "{key}={dtype}");
+        let expect = format!("unsupported embed_tokens.{suffix} dtype '{dtype}'");
+        assert_err_all(check(&bad, &[], None), &[&expect]);
     }
 
-    // Missing biases rejected.
+    // Missing biases, BF16-only layout, and truncated weight payload bytes rejected.
     let mut no_biases = FakeStore::new().with_embed_affine(v, d, 4, 64);
     no_biases.tensors.remove(EMBED_BIASES_KEY);
-    let err_nb = check(&no_biases, &[], None).unwrap_err();
-    assert!(err_nb.to_string().contains(EMBED_BIASES_KEY), "{err_nb}");
-
-    // BF16-only embedding rejected explicitly.
+    assert_err_all(
+        check(&no_biases, &[], None),
+        &["missing required tensor", EMBED_BIASES_KEY],
+    );
     let mut bf16_only = FakeStore::new();
     bf16_only.insert(EMBED_WEIGHT_KEY, "BF16", vec![v, d], v * d * 2);
-    let err_bf16 = check(&bf16_only, &[], None).unwrap_err();
-    assert!(err_bf16.to_string().contains("BF16"), "{err_bf16}");
-
-    // Truncated weight payload bytes rejected.
+    assert_err_all(
+        check(&bf16_only, &[], None),
+        &["unsupported embed_tokens layout", "BF16"],
+    );
     let mut short_bytes = FakeStore::new().with_embed_affine(v, d, 4, 64);
     short_bytes.tensors.get_mut(EMBED_WEIGHT_KEY).unwrap().2 -= 4;
-    assert!(check(&short_bytes, &[], None).is_err());
+    assert_err_all(
+        check(&short_bytes, &[], None),
+        &["embed_tokens.weight byte len", "!= expected"],
+    );
+}
+
+#[test]
+fn p0_1_rejects_mixed_origin_manifest_conflicts_and_q8_overrides() {
+    let (v, d) = (16usize, 2048usize);
+    let check = |base: &FakeStore, ovs: &[&FakeStore], q8: Option<usize>| {
+        validate_effective_embed_tokens(
+            base,
+            ovs,
+            v,
+            d,
+            "test",
+            q8,
+            FakeStore::desc,
+            FakeStore::embed_decl,
+        )
+    };
+    let base4 = FakeStore::new().with_embed_affine(v, d, 4, 64);
+    let base8 = FakeStore::new().with_embed_affine(v, d, 8, 64);
 
     // Mixed base/overlay origins rejected (weight in overlay, scales/biases in base; and missing bias in overlay).
     let mut ov_weight_only = FakeStore::new();
     ov_weight_only.insert(EMBED_WEIGHT_KEY, "U32", vec![v, d / 4], v * d);
-    let err_mix1 = check(&base4, &[&ov_weight_only], None).unwrap_err();
-    assert!(err_mix1.to_string().contains("mixed-origin"), "{err_mix1}");
-
+    assert_err_all(
+        check(&base4, &[&ov_weight_only], None),
+        &[
+            "mixed-origin",
+            "weight=overlay[0], scales=base, biases=base",
+        ],
+    );
     let mut ov_no_bias = FakeStore::new().with_embed_affine(v, d, 8, 64);
     ov_no_bias.tensors.remove(EMBED_BIASES_KEY);
-    let err_mix2 = check(&base4, &[&ov_no_bias], None).unwrap_err();
-    assert!(err_mix2.to_string().contains("mixed-origin"), "{err_mix2}");
+    assert_err_all(
+        check(&base4, &[&ov_no_bias], None),
+        &[
+            "mixed-origin",
+            "weight=overlay[0], scales=overlay[0], biases=base",
+        ],
+    );
 
-    // Manifest declaration conflicts rejected (declared bits != weight shape).
+    // Manifest declaration conflicts and missing affine base entry rejected.
     let mut bad_decl_bits = FakeStore::new().with_embed_affine(v, d, 4, 64);
-    bad_decl_bits.decl = Some(OwnedEmbedDecl {
+    bad_decl_bits.decl = FakeManifestDecl::Declared(OwnedEmbedDecl {
         codec: "affine".into(),
         bits: Some(8),
         group_size: Some(64),
         shape: vec![v, d],
     });
-    assert!(check(&bad_decl_bits, &[], None).is_err());
+    assert_err_all(
+        check(&bad_decl_bits, &[], None),
+        &["manifest declares embed_tokens bits=Some(8) != resolved 4-bit"],
+    );
+    let mut missing_decl = FakeStore::new().with_embed_affine(v, d, 8, 64);
+    missing_decl.decl = FakeManifestDecl::Missing;
+    assert_err_all(
+        check(&missing_decl, &[], None),
+        &["declares no affine", EMBED_TOKENS_BASE],
+    );
 
     // Q38_EMB_Q8 parsing & conflict checks (base and complete 8-bit overlay over 4-bit base).
     assert_eq!(parse_emb_q8_env(Err(VarError::NotPresent)).unwrap(), None);
     assert_eq!(parse_emb_q8_env(Ok("0".into())).unwrap(), Some(4));
     assert_eq!(parse_emb_q8_env(Ok("1".into())).unwrap(), Some(8));
-    assert!(matches!(
-        parse_emb_q8_env(Ok("2".into())),
-        Err(RuntimeError::Config(_))
-    ));
-    assert!(matches!(
+    assert_config_err(parse_emb_q8_env(Ok("2".into())), &["Q38_EMB_Q8=2"]);
+    assert_config_err(
         check(&base4, &[], Some(8)),
-        Err(RuntimeError::Config(_))
-    ));
+        &["Q38_EMB_Q8 requests 8-bit", "holds 4-bit"],
+    );
     assert_eq!(check(&base4, &[&base8], Some(8)).unwrap(), 8);
-    assert!(matches!(
+    assert_config_err(
         check(&base4, &[&base8], Some(4)),
-        Err(RuntimeError::Config(_))
-    ));
+        &["Q38_EMB_Q8 requests 4-bit", "holds 8-bit"],
+    );
 }
 
 #[test]
 fn p0_1_on_disk_alias_and_bf16_checkpoints_rejected_before_emb_bits_mutation() {
-    let _emb_guard = EmbBitsTestGuard::set(8);
+    // Distinct uninitialized sentinel `0`: neither 4-bit nor 8-bit publication can mask mutation.
+    let _emb_guard = EmbBitsTestGuard::set(0);
     let v = 16usize;
 
     // 1. 4-bit g128 checkpoint (aliases 8-bit g64): rejected by both load_metal_bundle_locked
@@ -349,12 +427,12 @@ fn p0_1_on_disk_alias_and_bf16_checkpoints_rejected_before_emb_bits_mutation() {
         .expect("4-bit g128 must fail preflight");
     assert_eq!(err.code(), "format_error", "{err}");
     assert!(err.to_string().contains("[16, 32]"), "{err}");
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 8);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
     let st_err = Store::try_open(&dir_4b_g128)
         .err()
         .expect("standalone try_open must reject 4-bit g128");
     assert!(st_err.contains("group_size=Some(128)"), "{st_err}");
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 8);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
     cleanup(&dir_4b_g128);
 
     // 2. 8-bit g32 checkpoint (aliases 4-bit g64): rejected before any EMB_BITS mutation.
@@ -364,12 +442,12 @@ fn p0_1_on_disk_alias_and_bf16_checkpoints_rejected_before_emb_bits_mutation() {
         .expect("8-bit g32 must fail preflight");
     assert_eq!(err.code(), "format_error", "{err}");
     assert!(err.to_string().contains("[16, 32]"), "{err}");
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 8);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
     let st_err = Store::try_open(&dir_8b_g32)
         .err()
         .expect("standalone try_open must reject 8-bit g32");
     assert!(st_err.contains("group_size=Some(32)"), "{st_err}");
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 8);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
     cleanup(&dir_8b_g32);
 
     // 3. BF16-only embedding checkpoint: rejected explicitly before any global mutation.
@@ -379,7 +457,7 @@ fn p0_1_on_disk_alias_and_bf16_checkpoints_rejected_before_emb_bits_mutation() {
         .expect("BF16-only embed_tokens must fail preflight");
     assert_eq!(err.code(), "format_error", "{err}");
     assert!(err.to_string().contains("BF16"), "{err}");
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 8);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
     cleanup(&dir_bf16);
 
     // 4. Valid 4-bit g64 & 8-bit g64 base controls pass validate_store_tensors_with_overlays
@@ -396,7 +474,7 @@ fn p0_1_on_disk_alias_and_bf16_checkpoints_rejected_before_emb_bits_mutation() {
         validate_store_tensors_with_overlays(&st8, &[], &dir_8b, ckpt8.config(), None).unwrap();
     assert_eq!(bits4, 4);
     assert_eq!(bits8, 8);
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 8);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
 
     // Verify both shader strides (`PD / 8u` for 4-bit, `PD / 4u` for 8-bit, `PD / 64` for scales/biases).
     set_emb_bits(4);
@@ -472,9 +550,18 @@ fn p1_1_staged_overlays_and_failed_reconciliation_never_mutate_emb_bits() {
     let ov8_dir = build_embed_head_checkpoint("metal_p11_ov8", v, v, 8, 64, false, true);
     let ov4_dir = build_embed_head_checkpoint("metal_p11_ov4", v, v, 4, 64, false, true);
 
-    // 1. Opening 8-bit overlay via open_overlay_stores_from_lookup MUST NOT mutate EMB_BITS.
+    // 1a. Single conflicting 8-bit overlay against sentinel 4 cannot be masked by a second overlay.
     let ov8_str = ov8_dir.to_string_lossy().into_owned();
     let ov4_str = ov4_dir.to_string_lossy().into_owned();
+    let (_, single_ov) =
+        open_overlay_stores_from_lookup(|k| (k == "Q38_DENSE4").then(|| ov8_str.clone())).unwrap();
+    assert_eq!(single_ov.len(), 1);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+    assert_eq!(emb_bits(), 4);
+    drop(single_ov);
+
+    // 1b. Two-overlay open against distinct uninitialized sentinel 0 (neither 8 nor 4 can restore 0).
+    set_emb_bits(0);
     let (_, overlays) = open_overlay_stores_from_lookup(|k| {
         if k == "Q38_DENSE4" {
             Some(ov8_str.clone())
@@ -486,8 +573,7 @@ fn p1_1_staged_overlays_and_failed_reconciliation_never_mutate_emb_bits() {
     })
     .unwrap();
     assert_eq!(overlays.len(), 2);
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
-    assert_eq!(emb_bits(), 4);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
 
     // 2. Effective resolution picks Q38_DENSE4 (8-bit) over Q38_DENSE3 (4-bit) and base (4-bit).
     let ckpt = Arc::new(CheckpointConfig::open(&base_dir).unwrap());
@@ -501,7 +587,7 @@ fn p1_1_staged_overlays_and_failed_reconciliation_never_mutate_emb_bits() {
     )
     .unwrap();
     assert_eq!(eff_bits, 8);
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
 
     // 3. Failed manifest reconciliation (stray undeclared tensor in 8-bit overlay shard) MUST NOT
     //    mutate EMB_BITS via either try_open_staged or standalone try_open!
@@ -521,12 +607,12 @@ fn p1_1_staged_overlays_and_failed_reconciliation_never_mutate_emb_bits() {
         .err()
         .expect("stray tensor fails staged reconciliation");
     assert!(err_staged.contains("not declared"), "{err_staged}");
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
     let err_standalone = Store::try_open(&stray_dir)
         .err()
         .expect("stray tensor fails standalone reconciliation");
     assert!(err_standalone.contains("not declared"), "{err_standalone}");
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
 
     // 4. Filtered mix overlay containing 8-bit embed_tokens in signs.safetensors MUST NOT mutate EMB_BITS.
     let mix_root = erallm_runtime::fixtures::scratch_dir("metal_p11_mix_emb");
@@ -550,7 +636,7 @@ fn p1_1_staged_overlays_and_failed_reconciliation_never_mutate_emb_bits() {
     };
     let mix_store = open_mix_overlay_store(&mix).unwrap();
     assert_eq!(mix_store.emb_bits, Some(8));
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
 
     // 5. Active lease, profile conflict, and clean retry on ProcessMetalLockState.
     let p4 = sample_metal_profile(v, 4);
@@ -559,12 +645,22 @@ fn p1_1_staged_overlays_and_failed_reconciliation_never_mutate_emb_bits() {
         profile: ProcessProfileState::Ready(p4.clone()),
         active_devices: 1,
     };
-    assert!(lock_state.ensure_no_active_device().is_err());
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+    assert_config_err(
+        lock_state.ensure_no_active_device(),
+        &["active MetalStepDevice"],
+    );
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
     lock_state.release_device_lease();
     assert!(lock_state.ensure_no_active_device().is_ok());
-    assert!(lock_state.profile.verify_compat(&p8).is_err());
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+    assert_config_err(
+        lock_state.profile.verify_compat(&p8),
+        &[
+            "Metal process-global profile mismatch",
+            "emb_bits: 4",
+            "emb_bits: 8",
+        ],
+    );
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
     assert!(lock_state.profile.verify_compat(&p4).is_ok());
 
     drop((base_store, overlays, mix_store));
@@ -576,7 +672,48 @@ fn p1_1_staged_overlays_and_failed_reconciliation_never_mutate_emb_bits() {
 }
 
 const SUBPROC_ENV_BASE: &str = "ERALLM_TEST_P11_BASE";
+const SUBPROC_ENV_SENTINEL: &str = "ERALLM_TEST_P11_SENTINEL";
 const SUBPROC_MARKER: &str = "ERALLM_P11_WORKER_ISOLATION_OK";
+
+fn run_p11_worker_child(
+    base_dir: &Path,
+    dense4: Option<&Path>,
+    dense3: Option<&Path>,
+    sentinel: usize,
+) {
+    let exe = std::env::current_exe().expect("current test binary path");
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args([
+        "--ignored",
+        "--exact",
+        "backend::store_preflight::tests::p1_1_worker_loader_child_proc",
+        "--nocapture",
+    ])
+    .env(SUBPROC_ENV_BASE, base_dir)
+    .env(SUBPROC_ENV_SENTINEL, sentinel.to_string())
+    .env_remove("Q38_DENSE4")
+    .env_remove("Q38_DENSE3")
+    .env_remove("Q38_MOE_MIX")
+    .env_remove("Q38_EMB_Q8");
+    if let Some(d4) = dense4 {
+        cmd.env("Q38_DENSE4", d4);
+    }
+    if let Some(d3) = dense3 {
+        cmd.env("Q38_DENSE3", d3);
+    }
+    let out = cmd.output().expect("spawn p1_1 worker isolation child");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "child failed (sentinel={sentinel}, status={:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        out.status
+    );
+    assert!(
+        stdout.contains(SUBPROC_MARKER),
+        "child did not execute test body (sentinel={sentinel}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
 
 #[test]
 fn p1_1_worker_loader_reopening_dense_overlays_never_mutates_emb_bits_subprocess() {
@@ -585,50 +722,33 @@ fn p1_1_worker_loader_reopening_dense_overlays_never_mutates_emb_bits_subprocess
     let ov8_dir = build_embed_head_checkpoint("metal_subproc_ov8", v, v, 8, 64, false, true);
     let ov4_dir = build_embed_head_checkpoint("metal_subproc_ov4", v, v, 4, 64, false, true);
 
-    let exe = std::env::current_exe().expect("current test binary path");
-    let out = std::process::Command::new(&exe)
-        .args([
-            "--ignored",
-            "--exact",
-            "backend::store_preflight::tests::p1_1_worker_loader_child_proc",
-            "--nocapture",
-        ])
-        .env(SUBPROC_ENV_BASE, &base_dir)
-        .env("Q38_DENSE4", &ov8_dir)
-        .env("Q38_DENSE3", &ov4_dir)
-        .env_remove("Q38_MOE_MIX")
-        .env_remove("Q38_EMB_Q8")
-        .output()
-        .expect("spawn p1_1 worker isolation child");
+    // Case 1: Single conflicting 8-bit overlay against sentinel 4 (no second overlay can mask publication).
+    run_p11_worker_child(&base_dir, Some(&ov8_dir), None, 4);
+    // Case 2: Both 8-bit Q38_DENSE4 and 4-bit Q38_DENSE3 against distinct uninitialized sentinel 0
+    //         (neither 8 nor 4 can restore 0, while still exercising two-overlay precedence).
+    run_p11_worker_child(&base_dir, Some(&ov8_dir), Some(&ov4_dir), 0);
+
     cleanup(&base_dir);
     cleanup(&ov8_dir);
     cleanup(&ov4_dir);
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "child failed ({:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        out.status
-    );
-    assert!(
-        stdout.contains(SUBPROC_MARKER),
-        "child did not execute test body:\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
 }
 
 #[test]
 #[ignore = "invoked by p1_1_worker_loader_reopening_dense_overlays_never_mutates_emb_bits_subprocess"]
 fn p1_1_worker_loader_child_proc() {
     let base_dir = PathBuf::from(std::env::var(SUBPROC_ENV_BASE).expect("base dir env"));
+    let sentinel: usize = std::env::var(SUBPROC_ENV_SENTINEL)
+        .expect("sentinel env")
+        .parse()
+        .expect("parse sentinel");
     let ckpt = Arc::new(CheckpointConfig::open(&base_dir).unwrap());
     let base_store = Store::try_open_checkpoint(Arc::clone(&ckpt)).unwrap();
 
-    // Pin sentinel EMB_BITS=4 before preflight AND worker Loader::new.
-    set_emb_bits(4);
+    // Pin sentinel EMB_BITS before preflight, worker Loader::new, and full load retries.
+    set_emb_bits(sentinel);
 
-    // 1. Preflight resolves Q38_DENSE4 (8-bit) over Q38_DENSE3 (4-bit) & base (4-bit) without mutating EMB_BITS,
-    //    and enforces Q38_EMB_Q8 against the effective 8-bit overlay (accepts 8, rejects 4).
+    // 1. Preflight resolves the effective 8-bit overlay without mutating EMB_BITS, and enforces
+    //    Q38_EMB_Q8 against the effective 8-bit overlay (accepts 8, rejects 4).
     let preflight = validate_store_tensors(&base_store, &base_dir, ckpt.config(), None).unwrap();
     assert_eq!(preflight.effective_emb_bits, 8);
     assert_eq!(
@@ -637,28 +757,40 @@ fn p1_1_worker_loader_child_proc() {
             .effective_emb_bits,
         8
     );
-    assert!(matches!(
+    assert_config_err(
         validate_store_tensors(&base_store, &base_dir, ckpt.config(), Some(4)),
-        Err(RuntimeError::Config(_))
-    ));
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+        &["Q38_EMB_Q8 requests 4-bit", "holds 8-bit"],
+    );
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), sentinel);
 
-    // 2. Worker Loader::new reopens Q38_DENSE4 (8-bit) + Q38_DENSE3 (4-bit) via Store::open_staged
-    //    WITHOUT mutating EMB_BITS, and resolves embed_tokens.weight to the 8-bit overlay bytes.
+    // 2. Worker Loader::new reopens dense overlays via Store::open_staged WITHOUT mutating EMB_BITS,
+    //    and resolves embed_tokens.weight to the 8-bit overlay bytes.
     let ld = crate::eng::Loader::new(&base_store);
-    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), sentinel);
     let expected_8bit_bytes = ckpt.config().vocab * ckpt.config().hidden_size;
     assert_eq!(ld.bytes_of(EMBED_WEIGHT_KEY), expected_8bit_bytes);
 
-    // 3. Full load_metal_bundle_locked fails later in preflight (no PLE table tensors) without mutating EMB_BITS;
-    //    a retry after rejection sees clean state and produces the same deterministic error.
+    // 3. Full load_metal_bundle_locked passes embedding/head preflight and fails at PLE config
+    //    validation without mutating EMB_BITS or LOCKED_PROCESS_PROFILE; a retry sees clean state
+    //    and returns the exact same diagnostic.
+    let profile_before = locked_process_profile_snapshot();
+    assert_eq!(profile_before, ProcessProfileState::Uninitialized);
+    let mut errs = Vec::with_capacity(2);
     for _ in 0..2 {
         let err = load_metal_bundle_locked(&BackendLoadSpec::new(&base_dir))
             .err()
-            .expect("embed-only checkpoint fails later in preflight");
+            .expect("embed-only checkpoint must fail PLE config preflight");
         assert_eq!(err.code(), "format_error", "{err}");
-        assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+        let msg = err.to_string();
+        assert!(
+            msg.contains("PLE Q4PLES1: expected ngram_size=3 and heads_per_ngram=8"),
+            "unexpected preflight error (expected PLE diagnostic): {msg}"
+        );
+        assert_eq!(EMB_BITS.load(Ordering::Relaxed), sentinel);
+        assert_eq!(locked_process_profile_snapshot(), profile_before);
+        errs.push(msg);
     }
+    assert_eq!(errs[0], errs[1]);
 
     println!("{SUBPROC_MARKER}");
 }
