@@ -196,6 +196,7 @@ pub fn library(cfg: &ModelCfg) -> String {
     let (d, inter, sh_i, ne, topk) = (cfg.d, cfg.inter, cfg.sh_inter, cfg.ne, cfg.topk);
     let (it_d, ot_i, d_h128, i_h128) = (cfg.d_t16(), cfg.i_t16(), cfg.d_h128(), cfg.i_h128());
     let gu_tiles = it_d * ot_i;
+    let probit_consts = crate::probit::consts_msl(cfg);
     write!(
         s,
         r#"#include <metal_stdlib>
@@ -213,7 +214,7 @@ constant constexpr uint STQ_D_H128 = {d_h128}u;
 constant constexpr uint STQ_I_H128 = {i_h128}u;
 constant constexpr uint STQ_GU_TILES = {gu_tiles}u;
 constant constexpr uint STQ_NUM_EXPERTS = {ne}u;
-constant constexpr uint STQ_TOPK = {topk}u;
+constant constexpr uint STQ_TOPK = {topk}u;{probit_consts}
 constant constexpr uint STQ_MAX_SLOTS = 6u * STQ_TOPK;
 constant constexpr uint STQ_MOE_MAX_TASKS = 64u;
 
@@ -300,7 +301,7 @@ __attribute__((always_inline)) static inline uint w6h_live(uint width, uint mask
     );
     s.push_str(super::msl_wave6d_smat::W6D_K6_BL_SRC);
     s.push_str(&super::msl_wave6e::wave6h_readers());
-    super::msl_wave6h_moe::emit_topk_helper(&mut s);
+    super::msl_wave6h_moe::emit_topk_helper(&mut s, cfg);
     super::msl_wave6h_k6::emit(&mut s);
     ple::emit(&mut s);
     super::msl_wave6h_moe::emit(&mut s, cfg);

@@ -11,6 +11,7 @@ pub fn fuse_msl(d: usize, nst: usize, topk: usize, eps: f32, b_edn: &str, b_sdn:
     fuse_msl_cfg(d, nst, topk, 640, 6, eps, b_edn, b_sdn)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn fuse_msl_cfg(
     d: usize,
     nst: usize,
@@ -21,6 +22,26 @@ pub fn fuse_msl_cfg(
     b_edn: &str,
     b_sdn: &str,
 ) -> String {
+    fuse_msl_cfg_probit(d, nst, topk, inter, out_nsl, eps, b_edn, b_sdn, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn fuse_msl_cfg_probit(
+    d: usize,
+    nst: usize,
+    topk: usize,
+    inter: usize,
+    out_nsl: usize,
+    eps: f32,
+    b_edn: &str,
+    b_sdn: &str,
+    probit: bool,
+) -> String {
+    let combine_loop = if probit {
+        "for (uint k = 0; k < FTOPK; k++) { const float w = ew[k]; if (w != 0.0f) a += part[k * FD + i] * w; }"
+    } else {
+        "for (uint k = 0; k < FTOPK; k++) a += part[k * FD + i] * ew[k];"
+    };
     crate::model_cfg::norm_msl(format!(
         r#"
 constant constexpr uint FD = {d}, FNST = {nst}, FTOPK = {topk}, FINTER = {inter}, FOUT_NSL = {out_nsl};
@@ -71,7 +92,7 @@ kernel void k_moe_write(device const float* part [[buffer(0)]], device const flo
   float d = 0.0f; for (uint i = tid; i < FD; i += 256) d += bff(sgw[i]) * x[i];
   d = simd_sum(d); if (lane == 0) red[sg] = d; threadgroup_barrier(mem_flags::mem_threadgroup);
   float g = 0.0f; for (uint k = 0; k < 8; k++) g += red[k];
-  if (c < FNST * FD) {{ const uint i = c % FD; float a = 0.0f; for (uint k = 0; k < FTOPK; k++) a += part[k * FD + i] * ew[k];
+  if (c < FNST * FD) {{ const uint i = c % FD; float a = 0.0f; {combine_loop}
     h[c] += (a + sgf(g) * part[FTOPK * FD + i]) * inj[c / FD]; }}
 }}
 "#

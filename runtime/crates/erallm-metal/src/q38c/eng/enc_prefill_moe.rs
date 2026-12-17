@@ -77,7 +77,7 @@ impl<'a> Enc<'a> {
             .expect("prefill_layer: STQ layer requires BF16 router");
         assert_eq!(r.bits, 16, "prefill_layer: expected BF16 router");
         let use_moe_pf = w6 || (pf_on && mt > 6 && self.k.ps.contains_key("k_stq_egu_mma_pf"));
-        self.prefill_router(s, a, r, x, mt, use_moe_pf, w6);
+        self.prefill_router(s, a, r, x, mt, use_moe_pf, w6, ly.idx);
         self.prefill_shared_gu(s, ly, x, ctl, mt);
         let sp = ly
             .stq_pe
@@ -107,8 +107,11 @@ impl<'a> Enc<'a> {
         mt: usize,
         use_moe_pf: bool,
         w6: bool,
+        layer_idx: usize,
     ) {
         let mcfg = crate::model_cfg::global_cfg();
+        // `cfg.w` = bits of the layer's probit `sigma_l` (0 = hard top-K; probit-off kernels never read it).
+        let sigma_bits = mcfg.probit_sigma_bits(layer_idx);
         if use_moe_pf {
             if w6 {
                 let n = "k_rtr_bf16_h16_w6";
@@ -135,7 +138,7 @@ impl<'a> Enc<'a> {
             let e = self.b("k_rtr_topk_pf");
             e.set_compute_pipeline_state(&self.k.ps["k_rtr_topk_pf"]);
             bind(e, &[(&s.rs, 0), (&s.eid, 0), (&s.ew, 0)]);
-            let cfg_t = [rsh() as u32, mt as u32, 0u32, 0u32];
+            let cfg_t = [rsh() as u32, mt as u32, 0u32, sigma_bits];
             e.set_bytes(3, 16, cfg_t.as_ptr() as *const _);
             e.dispatch_thread_groups(g1(mt), MTLSize::new(256, 1, 1));
         } else {
@@ -152,7 +155,7 @@ impl<'a> Enc<'a> {
                     (&s.ctr, 0),
                 ],
             );
-            let cfg_rtr = [rsh() as u32, mt as u32, 0u32, 0u32];
+            let cfg_rtr = [rsh() as u32, mt as u32, 0u32, sigma_bits];
             e.set_bytes(6, 16, cfg_rtr.as_ptr() as *const _);
             e.dispatch_thread_groups(g1(mcfg.rtr_tgs()), MTLSize::new(256, 1, 1));
         }

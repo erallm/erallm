@@ -5,6 +5,8 @@ pub(super) fn emit_rtr_bf16_topk(s: &mut String, cfg: &ModelCfg) {
     let rtr_tgs = cfg.rtr_tgs();
     let single_pass = cfg.ne <= 256;
     emit_topk_helpers(s, single_pass);
+    s.push_str(crate::probit::helper_msl(cfg));
+    let start = s.len();
 
     for w in 1..=6usize {
         writeln!(
@@ -114,12 +116,7 @@ kernel void k_rtr_bf16_topk_m{w}(
     threadgroup_barrier(mem_flags::mem_threadgroup);
     stq_topk_256(p, cv, ci, sel, tid, lane, sg);
     if (tid == 0u) {
-      float sm = 0.0f;
-      for (uint k = 0u; k < STQ_TOPK; k++) sm += p[sel[k]];
-      for (uint k = 0u; k < STQ_TOPK; k++) {
-        eid[t * STQ_TOPK + k] = sel[k];
-        ew[t * STQ_TOPK + k] = p[sel[k]] / sm;
-      }
+@RTR_WRITE6@
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
@@ -155,12 +152,7 @@ kernel void k_rtr_bf16_topk_m{w}(
     threadgroup_barrier(mem_flags::mem_threadgroup);
     stq_topk_512(p, cv, ci, sel, tid, lane, sg);
     if (tid == 0u) {
-      float sm = 0.0f;
-      for (uint k = 0u; k < STQ_TOPK; k++) sm += p[sel[k]];
-      for (uint k = 0u; k < STQ_TOPK; k++) {
-        eid[t * STQ_TOPK + k] = sel[k];
-        ew[t * STQ_TOPK + k] = p[sel[k]] / sm;
-      }
+@RTR_WRITE6@
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
@@ -253,12 +245,7 @@ kernel void k_rtr_bf16_topk_m32(
     threadgroup_barrier(mem_flags::mem_threadgroup);
     stq_topk_256(p, cv, ci, sel, tid, lane, sg);
     if (tid == 0u) {
-      float sm = 0.0f;
-      for (uint k = 0u; k < STQ_TOPK; k++) sm += p[sel[k]];
-      for (uint k = 0u; k < STQ_TOPK; k++) {
-        eid[t * STQ_TOPK + k] = sel[k];
-        ew[t * STQ_TOPK + k] = p[sel[k]] / sm;
-      }
+@RTR_WRITE6@
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
@@ -294,12 +281,7 @@ kernel void k_rtr_bf16_topk_m32(
     threadgroup_barrier(mem_flags::mem_threadgroup);
     stq_topk_512(p, cv, ci, sel, tid, lane, sg);
     if (tid == 0u) {
-      float sm = 0.0f;
-      for (uint k = 0u; k < STQ_TOPK; k++) sm += p[sel[k]];
-      for (uint k = 0u; k < STQ_TOPK; k++) {
-        eid[t * STQ_TOPK + k] = sel[k];
-        ew[t * STQ_TOPK + k] = p[sel[k]] / sm;
-      }
+@RTR_WRITE6@
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
@@ -308,6 +290,9 @@ kernel void k_rtr_bf16_topk_m32(
 "#,
         );
     }
+    // Hard top-K (probit off) re-emits the exact legacy block; probit routes every kernel through `stq_probit_write_rows`.
+    let tail = s.split_off(start);
+    s.push_str(&tail.replace("@RTR_WRITE6@\n", &crate::probit::rtr_write_block(cfg, 6)));
 }
 
 pub(super) fn emit_topk_helpers(s: &mut String, single_pass: bool) {

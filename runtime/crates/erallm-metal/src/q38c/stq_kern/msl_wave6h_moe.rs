@@ -11,8 +11,19 @@ use super::*;
 #[path = "msl_wave6h_moe_rag.rs"]
 mod rag;
 
-pub(super) fn emit_topk_helper(s: &mut String) {
-    s.push_str(TOPK);
+pub(super) fn emit_topk_helper(s: &mut String, cfg: &ModelCfg) {
+    if cfg.probit.is_none() {
+        s.push_str(TOPK);
+        return;
+    }
+    // Probit: shared `stq_probit_write` helper + the lane-0 soft-boundary writer instead of the per-lane hard writer.
+    s.push_str(crate::probit::helper_msl(cfg));
+    assert_eq!(
+        TOPK.matches(TOPK_HARD_WRITE).count(),
+        1,
+        "w6h hard top-K writer moved"
+    );
+    s.push_str(&TOPK.replace(TOPK_HARD_WRITE, TOPK_PROBIT_WRITE));
 }
 
 pub(super) fn emit(s: &mut String, cfg: &ModelCfg) {
@@ -71,6 +82,21 @@ kernel void k_rtr_bf16_u4_w6h_m$M(
     if (lane == 0u && t < live) rs[ulong(t) * cfg.x + row] = v;
   }
 }
+"#;
+
+/// Legacy per-lane hard top-K writer of `w6h_rtr_topk_body` (replaced verbatim under probit).
+const TOPK_HARD_WRITE: &str = r#"    if (lane < STQ_TOPK) {
+      eid[ulong(t) * STQ_TOPK + lane] = sel[lane];
+      ew[ulong(t) * STQ_TOPK + lane] = (sm > 0.0f) ? (sw[lane] / sm) : (1.0f / float(STQ_TOPK));
+    }
+"#;
+
+/// Probit writer: lane 0 writes all `STQ_TOPK` slots through the shared `stq_probit_write` (`sigma_l` = `cfg.w` bits).
+const TOPK_PROBIT_WRITE: &str = r#"    (void)sm;
+    if (lane == 0u) {
+      const float delta = max(0.0f, rs[row_off + sel[STQ_TOPK - 2u]] - rs[row_off + sel[STQ_TOPK - 1u]]);
+      stq_probit_write(sel, sw, delta, as_type<float>(cfg.w), eid + ulong(t) * STQ_TOPK, ew + ulong(t) * STQ_TOPK);
+    }
 "#;
 
 const TOPK: &str = r#"

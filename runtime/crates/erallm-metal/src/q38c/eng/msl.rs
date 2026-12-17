@@ -574,7 +574,7 @@ pub fn library_src() -> String {
         d,
     );
     src += &crate::mtp::mtp_msl(cfg.eps);
-    src += &fuse::fuse_msl_cfg(
+    src += &fuse::fuse_msl_cfg_probit(
         d,
         cfg.hc,
         cfg.topk,
@@ -583,6 +583,7 @@ pub fn library_src() -> String {
         cfg.eps,
         &body_name(Aff::A4, inter, 1, &od),
         &b(Aff::A8, sh_i, &o1),
+        cfg.probit.is_some(),
     );
     src += &fuse::edn_sdn(
         "k_edn_sdn_a4",

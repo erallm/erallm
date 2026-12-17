@@ -44,6 +44,10 @@ impl<'a> Enc<'a> {
         }
         if let Some(m) = &self.k.mega {
             if m.handles(ly) {
+                assert!(
+                    mcfg.probit.is_none(),
+                    "probit routing is incompatible with the Q38_MEGA affine router"
+                );
                 assert!(mt == 1 && st.c == pos);
                 m.encode(self.b("k_mgdn"), s, ly, pos, pos % nslot());
                 return;
@@ -143,7 +147,7 @@ impl<'a> Enc<'a> {
             .as_ref()
             .filter(|r| w6h_on && r.bits == 16 && stq_on() && ne() == mcfg.ne)
         {
-            w6h_sact_done = self.w6h_rtr_shgu(s, a, r, ly.stq_shx, ctl, w6h_masked, mt);
+            w6h_sact_done = self.w6h_rtr_shgu(s, a, r, ly.stq_shx, ctl, w6h_masked, mt, ly.idx);
             tk_done = true;
             if !w6h_sact_done {
                 if ly.rsh.gs == 128 {
@@ -201,7 +205,12 @@ impl<'a> Enc<'a> {
             {
                 e.set_buffer(i as u64, Some(b), *o);
             }
-            let cfg = [rsh() as u32, (self.ian.get() != 0) as u32, 0u32, 0u32];
+            let cfg = [
+                rsh() as u32,
+                (self.ian.get() != 0) as u32,
+                0u32,
+                mcfg.probit_sigma_bits(ly.idx),
+            ];
             e.set_bytes(7, 16, cfg.as_ptr() as *const _);
             e.dispatch_thread_groups(g1(mcfg.rtr_tgs()), MTLSize::new(256, 1, 1));
             tk_done = true;
@@ -489,6 +498,10 @@ impl<'a> Enc<'a> {
             && ly.rtr.as_ref().is_some_and(|r| r.bits != 16))
             && !tk_done
         {
+            assert!(
+                mcfg.probit.is_none(),
+                "probit routing reached the legacy affine k_topk (STQ BF16 router required)"
+            );
             self.run2("k_topk", &[(&s.rs, 0), (&s.eid, 0), (&s.ew, 0)], 1, mt, 512);
         }
         if self.step_x_moe_fast(s, ly, st, w6h_sact_done) {

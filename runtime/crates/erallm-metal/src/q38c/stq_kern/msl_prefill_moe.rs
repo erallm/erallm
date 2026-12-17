@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn emit_m2_prefill_moe(s: &mut String, cfg: &ModelCfg) {
     let single_pass = cfg.ne <= 256;
+    let start = s.len();
     let plan_nsg = cfg.ne / 32;
     let i_h128 = cfg.i_h128();
     let d_h128 = cfg.d_h128();
@@ -448,12 +449,7 @@ kernel void k_rtr_topk_pf(
   threadgroup_barrier(mem_flags::mem_threadgroup);
   stq_topk_256(p, cv, ci, sel, tid, lane, sg);
   if (tid == 0u) {
-    float sm = 0.0f;
-    for (uint k = 0u; k < STQ_TOPK; k++) sm += p[sel[k]];
-    for (uint k = 0u; k < STQ_TOPK; k++) {
-      eid[t * STQ_TOPK + k] = sel[k];
-      ew[t * STQ_TOPK + k] = p[sel[k]] / sm;
-    }
+@RTR_WRITE4@
   }
 }
 "#,
@@ -484,12 +480,7 @@ kernel void k_rtr_topk_pf(
   threadgroup_barrier(mem_flags::mem_threadgroup);
   stq_topk_512(p, cv, ci, sel, tid, lane, sg);
   if (tid == 0u) {
-    float sm = 0.0f;
-    for (uint k = 0u; k < STQ_TOPK; k++) sm += p[sel[k]];
-    for (uint k = 0u; k < STQ_TOPK; k++) {
-      eid[t * STQ_TOPK + k] = sel[k];
-      ew[t * STQ_TOPK + k] = p[sel[k]] / sm;
-    }
+@RTR_WRITE4@
   }
 }
 "#,
@@ -576,4 +567,7 @@ kernel void k_a8_mma_pf(
 
 "#,
     );
+    // `k_rtr_topk_pf` write block: exact legacy hard top-K when probit is off.
+    let tail = s.split_off(start);
+    s.push_str(&tail.replace("@RTR_WRITE4@\n", &crate::probit::rtr_write_block(cfg, 4)));
 }

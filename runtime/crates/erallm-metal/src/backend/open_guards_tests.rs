@@ -49,6 +49,7 @@ fn sample_kernel_profile() -> KernelModelProfile {
             theta_bits: 1e7f64.to_bits(),
             rot_dim: 64,
         },
+        probit: None,
     }
 }
 

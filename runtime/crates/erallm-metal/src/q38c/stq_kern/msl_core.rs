@@ -18,6 +18,7 @@ pub(super) fn emit_header(s: &mut String, cfg: &ModelCfg) {
     let d_h128 = cfg.d_h128();
     let i_h128 = cfg.i_h128();
     let gu_tiles = it_d * ot_i;
+    let probit_consts = crate::probit::consts_msl(cfg);
     let max_slots = 6 * topk;
     let prefill_max_slots = 32 * topk;
     let pf_max_slots = STQ_PF_MAX_M * topk;
@@ -53,7 +54,7 @@ constant constexpr uint STQ_D_H128 = {d_h128}u;
 constant constexpr uint STQ_I_H128 = {i_h128}u;
 constant constexpr uint STQ_GU_TILES = {gu_tiles}u;
 constant constexpr uint STQ_NUM_EXPERTS = {ne}u;
-constant constexpr uint STQ_TOPK = {topk}u;
+constant constexpr uint STQ_TOPK = {topk}u;{probit_consts}
 constant constexpr uint STQ_MAX_SLOTS = {max_slots}u;
 constant constexpr uint STQ_MOE_MAX_TASKS = 64u;
 constant constexpr uint STQ_PREFILL_MAX_SLOTS = {prefill_max_slots}u;
