@@ -13,7 +13,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from erallm_eval.graders import classify_truncation
+from erallm_eval._records import (
+    accumulate_record_metrics,
+    optional_nonneg_int,
+    validate_run_record,
+)
 from erallm_eval.schema import (
     PROMPT_MODES,
     RUN_RECORD_SCHEMA_VERSION,
@@ -21,9 +25,10 @@ from erallm_eval.schema import (
     RunRecord,
     compute_run_fingerprint,
     load_jsonl,
-    reject_nonfinite,
+    load_verified_pack,
+    loads_strict_json,
+    select_nonblank_prompt_text,
     validate_prompt_ids,
-    verify_pack,
 )
 
 ServerProfile = Literal["erallm", "llama-server", "tabbyapi"]
@@ -197,7 +202,7 @@ def _http_json(
     except urllib.error.URLError as exc:
         raise RuntimeError(f"network error on {url}: {exc.reason}") from exc
 
-    parsed = json.loads(raw_bytes.decode("utf-8"), parse_constant=reject_nonfinite)
+    parsed = loads_strict_json(raw_bytes.decode("utf-8"))
     if not isinstance(parsed, dict):
         raise RuntimeError(f"expected JSON object from {path}, got {type(parsed).__name__}")
     return parsed, resp_headers
@@ -260,19 +265,10 @@ def _extract_prompt(item: Mapping[str, Any], prompt_mode: PromptMode, ctx: str) 
                 "(pass --prompt-mode rendered explicitly if token IDs are unavailable)"
             )
         return validate_prompt_ids(item["prompt_ids"], context=ctx)
-    rendered = item.get("rendered")
-    if isinstance(rendered, str) and rendered:
-        return rendered
-    prompt_txt = item.get("prompt")
-    if isinstance(prompt_txt, str) and prompt_txt:
-        return prompt_txt
+    chosen_text, _ = select_nonblank_prompt_text(item)
+    if chosen_text is not None:
+        return chosen_text
     raise ValueError(f"{ctx}: missing 'rendered' or 'prompt' text while prompt_mode='rendered'")
-
-
-def _optional_nonneg_int(val: Any) -> int | None:
-    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
-        return None
-    return val
 
 
 def _query_one_item(
@@ -328,8 +324,8 @@ def _query_one_item(
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     if isinstance(usage, Mapping):
-        prompt_tokens = _optional_nonneg_int(usage.get("prompt_tokens"))
-        completion_tokens = _optional_nonneg_int(usage.get("completion_tokens"))
+        prompt_tokens = optional_nonneg_int(usage.get("prompt_tokens"))
+        completion_tokens = optional_nonneg_int(usage.get("completion_tokens"))
 
     if config.prompt_mode == "ids":
         expected_len = len(prompt)
@@ -378,119 +374,6 @@ def _query_one_item(
     )
 
 
-def _validate_existing_record(row: Mapping[str, Any], ctx: str) -> str:
-    """Validate an existing JSONL record schema and internal fingerprint; return its fingerprint."""
-    sv = row.get("schema_version")
-    if isinstance(sv, bool) or not isinstance(sv, int) or sv != RUN_RECORD_SCHEMA_VERSION:
-        raise ValueError(
-            f"{ctx}: requires schema_version == {RUN_RECORD_SCHEMA_VERSION}, got {sv!r}"
-        )
-    if "text" not in row or not isinstance(row["text"], str):
-        raise ValueError(f"{ctx}: missing or non-string 'text'")
-    if "finish_reason" not in row:
-        raise ValueError(f"{ctx}: missing required key 'finish_reason'")
-    fr = row["finish_reason"]
-    if fr is not None and (not isinstance(fr, str) or not fr.strip()):
-        raise ValueError(f"{ctx}: 'finish_reason' must be null or non-empty str")
-
-    for tok_key in ("prompt_tokens", "completion_tokens"):
-        if tok_key not in row:
-            raise ValueError(f"{ctx}: missing required key {tok_key!r}")
-        tval = row[tok_key]
-        if tval is not None and (isinstance(tval, bool) or not isinstance(tval, int) or tval < 0):
-            raise ValueError(f"{ctx}: {tok_key!r} must be null or non-negative int")
-
-    max_tokens = row.get("max_tokens")
-    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
-        raise ValueError(f"{ctx}: 'max_tokens' must be a positive int")
-
-    if "wall_s" not in row:
-        raise ValueError(f"{ctx}: missing required key 'wall_s'")
-    raw_wall = row["wall_s"]
-    if raw_wall is not None and (
-        isinstance(raw_wall, bool)
-        or not isinstance(raw_wall, (int, float))
-        or not math.isfinite(float(raw_wall))
-        or float(raw_wall) < 0.0
-    ):
-        raise ValueError(f"{ctx}: 'wall_s' must be null or finite non-negative number")
-
-    raw_idx = row.get("index")
-    if raw_idx is not None and (isinstance(raw_idx, bool) or not isinstance(raw_idx, int)):
-        raise ValueError(f"{ctx}: 'index' must be null or int")
-    raw_req_id = row.get("request_id")
-    if raw_req_id is not None and not isinstance(raw_req_id, str):
-        raise ValueError(f"{ctx}: 'request_id' must be null or str")
-    raw_timings = row.get("timings")
-    if raw_timings is not None and not isinstance(raw_timings, Mapping):
-        raise ValueError(f"{ctx}: 'timings' must be null or mapping")
-
-    pack_sha = row.get("pack_sha256")
-    if (
-        not isinstance(pack_sha, str)
-        or len(pack_sha) != 64
-        or any(ch not in "0123456789abcdef" for ch in pack_sha)
-    ):
-        raise ValueError(f"{ctx}: missing or invalid 64-char hex 'pack_sha256'")
-    prompt_mode = row.get("prompt_mode")
-    if not isinstance(prompt_mode, str) or prompt_mode not in PROMPT_MODES:
-        raise ValueError(f"{ctx}: invalid 'prompt_mode' {prompt_mode!r}")
-    server_profile = row.get("server_profile")
-    if not isinstance(server_profile, str) or server_profile not in SERVER_PROFILES:
-        raise ValueError(f"{ctx}: invalid 'server_profile' {server_profile!r}")
-    model = row.get("model")
-    if not isinstance(model, str) or not model.strip():
-        raise ValueError(f"{ctx}: missing or invalid 'model'")
-    seed = row.get("seed")
-    if isinstance(seed, bool) or not isinstance(seed, int):
-        raise ValueError(f"{ctx}: missing or invalid integer 'seed'")
-    raw_temp = row.get("temperature")
-    if (
-        isinstance(raw_temp, bool)
-        or not isinstance(raw_temp, (int, float))
-        or not math.isfinite(float(raw_temp))
-        or float(raw_temp) < 0.0
-    ):
-        raise ValueError(f"{ctx}: missing or invalid 'temperature'")
-    raw_top_p = row.get("top_p")
-    if (
-        isinstance(raw_top_p, bool)
-        or not isinstance(raw_top_p, (int, float))
-        or not math.isfinite(float(raw_top_p))
-        or not (0.0 < float(raw_top_p) <= 1.0)
-    ):
-        raise ValueError(f"{ctx}: missing or invalid 'top_p'")
-    raw_stop = row.get("stop")
-    if not isinstance(raw_stop, list) or not all(isinstance(s, str) for s in raw_stop):
-        raise ValueError(f"{ctx}: missing or invalid list[str] 'stop'")
-
-    recorded_fp = row.get("run_fingerprint")
-    if (
-        not isinstance(recorded_fp, str)
-        or len(recorded_fp) != 64
-        or any(ch not in "0123456789abcdef" for ch in recorded_fp)
-    ):
-        raise ValueError(f"{ctx}: missing or invalid 'run_fingerprint'")
-    computed_fp = compute_run_fingerprint(
-        schema_version=sv,
-        pack_sha256=pack_sha,
-        model=model,
-        server_profile=server_profile,
-        prompt_mode=prompt_mode,
-        max_tokens=max_tokens,
-        temperature=float(raw_temp),
-        top_p=float(raw_top_p),
-        seed=seed,
-        stop=raw_stop,
-    )
-    if recorded_fp != computed_fp:
-        raise ValueError(
-            f"{ctx}: run_fingerprint integrity mismatch "
-            f"(recorded {recorded_fp}, computed {computed_fp})"
-        )
-    return recorded_fp
-
-
 def _load_existing_records(output_path: Path) -> tuple[dict[str, dict[str, Any]], str | None]:
     if not output_path.exists():
         return {}, None
@@ -504,7 +387,7 @@ def _load_existing_records(output_path: Path) -> tuple[dict[str, dict[str, Any]]
             raise ValueError(f"{ctx}: existing record missing 'id'")
         if item_id in out:
             raise ValueError(f"{ctx}: duplicate id {item_id!r} in output JSONL")
-        rec_fp = _validate_existing_record(row, ctx)
+        rec_fp = validate_run_record(row, ctx)
         if file_fp is None:
             file_fp = rec_fp
         elif rec_fp != file_fp:
@@ -581,14 +464,13 @@ def run_benchmark(
 ) -> RunSummary:
     """Execute a benchmark pack over `/v1/completions` with resume and optional replay check."""
     config.validate()
-    pack_manifest = verify_pack(
+    pack_manifest, all_items = load_verified_pack(
         pack_path,
         task=task,
         manifest_path=manifest_path,
         expected_sha256=expected_sha256,
         require_prompt_ids=(config.prompt_mode == "ids"),
     )
-    all_items = load_jsonl(pack_path)
     all_items_by_id = {str(item["id"]): item for item in all_items}
     target_items = all_items[: config.limit] if config.limit is not None else all_items
 
@@ -698,46 +580,12 @@ def run_benchmark(
         )
 
     ordered_records = [existing[str(item["id"])] for item in target_items]
-    trunc_true = 0
-    trunc_known = 0
-    trunc_unknown = 0
-    ctoks: list[int] = []
-    walls: list[float] = []
-    paired_ctoks: list[int] = []
-    paired_walls: list[float] = []
-
-    for rec in ordered_records:
-        tr = classify_truncation(rec, default_max_tokens=None)
-        if tr is None:
-            trunc_unknown += 1
-        else:
-            trunc_known += 1
-            if tr:
-                trunc_true += 1
-        ct = _optional_nonneg_int(rec.get("completion_tokens"))
-        if ct is not None:
-            ctoks.append(ct)
-        raw_w = rec.get("wall_s")
-        wall: float | None = None
-        if (
-            not isinstance(raw_w, bool)
-            and isinstance(raw_w, (int, float))
-            and math.isfinite(float(raw_w))
-            and float(raw_w) >= 0.0
-        ):
-            wall = float(raw_w)
-            walls.append(wall)
-        if ct is not None and wall is not None:
-            paired_ctoks.append(ct)
-            paired_walls.append(wall)
-
-    total_wall_s = round(sum(walls), 3) if walls else None
-    total_ctoks = (
-        sum(ctoks) if len(ctoks) == len(ordered_records) else (sum(ctoks) if ctoks else None)
-    )
-    eff_tok_s: float | None = None
-    if paired_walls and sum(paired_walls) > 0.0:
-        eff_tok_s = round(sum(paired_ctoks) / sum(paired_walls), 2)
+    diag = accumulate_record_metrics(ordered_records, default_max_tokens=None)
+    raw_total_wall = diag["total_wall_s"]
+    raw_total_ctoks = diag["total_completion_tokens"]
+    raw_eff_tok_s = diag["effective_tok_s"]
+    raw_trunc_cnt = diag["trunc_cnt"]
+    raw_trunc_unk = diag["trunc_unknown_cnt"]
 
     return RunSummary(
         pack_path=str(pack_path),
@@ -755,11 +603,11 @@ def run_benchmark(
         completed_items=len(ordered_records),
         new_items=new_items,
         resumed_items=resumed_items,
-        total_wall_s=total_wall_s,
-        total_completion_tokens=total_ctoks,
-        effective_tok_s=eff_tok_s,
-        trunc_cnt=trunc_true if trunc_known > 0 else None,
-        trunc_unknown_cnt=trunc_unknown,
+        total_wall_s=float(raw_total_wall) if raw_total_wall is not None else None,
+        total_completion_tokens=int(raw_total_ctoks) if raw_total_ctoks is not None else None,
+        effective_tok_s=float(raw_eff_tok_s) if raw_eff_tok_s is not None else None,
+        trunc_cnt=int(raw_trunc_cnt) if raw_trunc_cnt is not None else None,
+        trunc_unknown_cnt=int(raw_trunc_unk) if raw_trunc_unk is not None else 0,
         replay_check=replay_summary,
         run_fingerprint=run_fingerprint,
     )
