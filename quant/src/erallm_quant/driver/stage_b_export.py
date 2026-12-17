@@ -18,7 +18,6 @@ from erallm_quant.config import (
     validate_safe_component,
 )
 
-from .calib_wiring import load_dense_calib_bundle
 from .env_lock import _scoped_inproc_env, acquire_site_lock
 from .repack import _UNSET
 
@@ -126,7 +125,6 @@ def run_stage_b(
             (not bool(d_cfg.no_assemble)) if assemble_shards is None else bool(assemble_shards)
         )
         policy = dense.DenseExportPolicy.from_dense_config(d_cfg)
-        dense_cal_ov = load_dense_calib_bundle(cfg, pub_p, allowed_r)
         sb_read_roots = (*allowed_r, job_p, out_p) if allowed_r else ()
 
         res = dense.run_stage_b_trunk_and_assembly(
@@ -165,7 +163,7 @@ def run_stage_b(
             allowed_write_roots=eff_write_roots,
             allowed_cache_roots=cfg.site_allowed_cache_roots,
             policy=policy,
-            calib_override=dense_cal_ov,
+            calib_bundle=cfg.calib.dense_calib_bundle,
         )
         backends = kernels.backend_usage_delta(be_before)
         return {**res, "backends": backends}
@@ -240,14 +238,6 @@ def run_export(
         be_before = kernels.get_backend_usage()
 
         policy = dense.DenseExportPolicy.from_dense_config(d_cfg)
-        pub_p = (
-            check_read_path(
-                check_not_tmp(cfg.calib.public_kld_npz), allowed_r, "calib.public_kld_npz"
-            )
-            if cfg.calib.public_kld_npz is not None
-            else None
-        )
-        dense_cal_ov = load_dense_calib_bundle(cfg, pub_p, allowed_r)
         res = dense.run_export_inprocess(
             bf16_dir=cfg.bf16_dir,
             infra_dir=cfg.infra_dir,
@@ -281,7 +271,7 @@ def run_export(
             allowed_write_roots=eff_write_roots,
             allowed_cache_roots=cfg.site_allowed_cache_roots,
             policy=policy,
-            calib_override=dense_cal_ov,
+            calib_bundle=cfg.calib.dense_calib_bundle,
         )
         backends = kernels.backend_usage_delta(be_before)
         return {**res, "backends": backends}

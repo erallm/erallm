@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from erallm_quant import calib, capture, export, hessian, seq
+from erallm_quant.calib_bundle import load_dense_calib_bundle_from_path
 from erallm_quant.config import check_not_tmp, check_read_path
 from erallm_quant.export import (
     NW_BY_K,
@@ -144,7 +145,7 @@ def run_stage_b_trunk_and_assembly(
     allowed_cache_roots: Iterable[str | Path] = (),
     emit_manifest: bool = True,
     policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
-    calib_override: tuple[np.ndarray, dict[str, Any]] | None = None,
+    calib_bundle: str | Path | None = None,
 ) -> dict[str, Any]:
     """Stage B: per-layer resumable dense STQ-K6 + affine (RTN or GPTQ) + BF16 + MTP + final sharded assembly."""
     dev_t = torch_mod.device(device)
@@ -162,7 +163,7 @@ def run_stage_b_trunk_and_assembly(
         validate_dense_fisher(dense_fisher, cfg)
 
     if calib_seqs != 0:
-        if calib_override is None and (
+        if calib_bundle is None and (
             infra_dir is None or not (Path(infra_dir) / "calib4x_ml_ids.npz").is_file()
         ):
             raise FileNotFoundError(
@@ -240,13 +241,12 @@ def run_stage_b_trunk_and_assembly(
     calib_digest: str | None = None
     eff_calib_seqs = 0
     if use_calib:
-        if calib_override is not None:
-            cal_ids_pre, calib_audit = calib_override
-            cal_ids_pre = np.ascontiguousarray(cal_ids_pre, dtype=np.int64)
+        if calib_bundle is not None:
+            cal_ids_pre, calib_audit = load_dense_calib_bundle_from_path(
+                calib_bundle, int(calib_seqs), public_kld_npz, allowed_read_roots
+            )
             eff_calib_seqs = int(cal_ids_pre.shape[0])
-            calib_digest = hashlib.sha256(cal_ids_pre.tobytes()).hexdigest()[:16]
-            if str(calib_audit.get("calib_digest")) != calib_digest:
-                raise ValueError("Stage B calib_override digest mismatch")
+            calib_digest = str(calib_audit["calib_digest"])
             atomic_write_json(
                 stage_b_dir / "calib_audit.json",
                 calib_audit,

@@ -436,6 +436,23 @@ def test_calib_bundle_validation_decontamination_and_security(tmp_path: Path) ->
             mp_un, eval_exclusion_paths=(ev_short,), allowed_read_roots=(tmp_path,)
         )
 
+    # Multi-split eval exclusion .npz (like public_kld_blocks512.npz) validates and audits all splits.
+    ev_multi_a = rng.integers(180_000, 200_000, size=(2, DOC_LEN), dtype=np.int32)
+    ev_multi_b = rng.integers(200_000, 220_000, size=(2, DOC_LEN), dtype=np.int32)
+    ev_multi_path = tmp_path / "public_kld_blocks512.npz"
+    np.savez(ev_multi_path, wikitext2_test=ev_multi_a, flores_zh=ev_multi_b)
+    meta_m, _ = validate_calib_bundle(
+        mp_un, eval_exclusion_paths=(ev_multi_path,), allowed_read_roots=(tmp_path,)
+    )
+    assert meta_m.decontamination_audited is True
+    leaky_multi = cal_tokens.copy()
+    leaky_multi[3, 12:28] = ev_multi_b[1, 30:46]
+    mp_leak_m = _write_calib_bundle(tmp_path / "leak_multi", tokens=leaky_multi)
+    with pytest.raises(ValueError, match="overlapping 16-grams"):
+        validate_calib_bundle(
+            mp_leak_m, eval_exclusion_paths=(ev_multi_path,), allowed_read_roots=(tmp_path,)
+        )
+
     # 1D and 2D eval overlap both fail closed.
     leaky_2d = cal_tokens.copy()
     leaky_2d[2, 20:36] = ev_tokens_2d[1, 40:56]

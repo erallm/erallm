@@ -126,30 +126,45 @@ def _load_token_array(path: Path, n_seqs: int, window_len: int) -> np.ndarray:
     return _validate_integer_tokens(raw, "calibration tokens")
 
 
-def _load_eval_exclusion_tokens(path: Path, ngram_n: int) -> np.ndarray:
-    if path.suffix == ".npz":
-        with np.load(path, allow_pickle=False) as data:
-            raw: np.ndarray | None = None
-            for key in ("input_ids", "ids", "blocks"):
-                if key in data:
-                    raw = np.asarray(data[key])
-                    break
-            _req(raw is not None, f"eval exclusion npz {path.name} has no token array key")
-            assert raw is not None
-    elif path.suffix == ".npy":
-        raw = np.asarray(np.load(path, allow_pickle=False))
-    else:
-        raise ValueError(f"unsupported eval exclusion format: {path.suffix!r}")
+def _validate_eval_array(raw: np.ndarray, label: str, ngram_n: int) -> np.ndarray:
     _req(
         raw.ndim in (1, 2),
-        f"eval exclusion {path.name} must be 1D or 2D, got ndim={raw.ndim}",
+        f"{label} must be 1D or 2D, got ndim={raw.ndim}",
     )
     seq_len = int(raw.shape[-1]) if raw.ndim >= 1 else 0
     _req(
         seq_len >= ngram_n,
-        f"eval exclusion {path.name} sequence length {seq_len} < ngram_n={ngram_n}",
+        f"{label} sequence length {seq_len} < ngram_n={ngram_n}",
     )
-    return _validate_integer_tokens(raw, f"eval exclusion {path.name}")
+    return _validate_integer_tokens(raw, label)
+
+
+def _load_eval_exclusion_arrays(path: Path, ngram_n: int) -> tuple[np.ndarray, ...]:
+    if path.suffix == ".npz":
+        with np.load(path, allow_pickle=False) as data:
+            for key in ("input_ids", "ids", "blocks"):
+                if key in data:
+                    return (
+                        _validate_eval_array(
+                            np.asarray(data[key]), f"eval exclusion {path.name}", ngram_n
+                        ),
+                    )
+            _req(bool(data.files), f"eval exclusion npz {path.name} has no token array key")
+            return tuple(
+                _validate_eval_array(
+                    np.asarray(data[key]), f"eval exclusion {path.name}[{key}]", ngram_n
+                )
+                for key in sorted(data.files)
+            )
+    if path.suffix == ".npy":
+        return (
+            _validate_eval_array(
+                np.asarray(np.load(path, allow_pickle=False)),
+                f"eval exclusion {path.name}",
+                ngram_n,
+            ),
+        )
+    raise ValueError(f"unsupported eval exclusion format: {path.suffix!r}")
 
 
 def _check_safe_read_file(
@@ -311,8 +326,9 @@ def validate_calib_bundle(
         for ep in excl_list:
             if not ep.is_file():
                 raise FileNotFoundError(f"Missing eval exclusion corpus: {ep}")
-            ev_ids = _load_eval_exclusion_tokens(ep, ngram_n)
-            ev_ng = ngram_set(ev_ids, n=ngram_n)
+            ev_ng: set[bytes] = set()
+            for ev_ids in _load_eval_exclusion_arrays(ep, ngram_n):
+                ev_ng.update(ngram_set(ev_ids, n=ngram_n))
             _req(len(ev_ng) > 0, f"eval exclusion corpus {ep.name} produced zero {ngram_n}-grams")
             overlap = cal_ng & ev_ng
             _req(
@@ -343,8 +359,64 @@ def validate_calib_bundle(
     return meta, ids
 
 
+def _slice_domain_mixture(
+    domain_mixture: tuple[tuple[str, int], ...], n_select: int
+) -> dict[str, int]:
+    """Compute exact per-domain sequence counts covered by prefix `[0, n_select)` in sorted domain order."""
+    rem = int(n_select)
+    out: dict[str, int] = {}
+    for dom, cnt in domain_mixture:
+        if rem <= 0:
+            break
+        take = min(int(cnt), rem)
+        if take > 0:
+            out[dom] = take
+            rem -= take
+    return out
+
+
+def load_dense_calib_bundle_from_path(
+    bundle_path: str | Path,
+    n_want: int,
+    pub_npz: str | Path | None,
+    allowed_read_roots: Iterable[str | Path] = (),
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Validate a dense calibration bundle against `pub_npz` and return `(seqs, audit)`."""
+    if pub_npz is None:
+        raise ValueError(
+            "calib.dense_calib_bundle requires calib.public_kld_npz for 16-gram decontamination audit"
+        )
+    meta, ids = validate_calib_bundle(
+        bundle_path, eval_exclusion_paths=(pub_npz,), allowed_read_roots=allowed_read_roots
+    )
+    if n_want < 1:
+        raise ValueError(f"calib.dense_calib_seqs must be >= 1, got {n_want}")
+    if n_want > meta.n_seqs:
+        raise ValueError(f"calib.dense_calib_seqs={n_want} exceeds bundle n_seqs={meta.n_seqs}")
+    sel = np.ascontiguousarray(ids[:n_want], dtype=np.int64)
+    dig = hashlib.sha256(sel.tobytes()).hexdigest()[:16]
+    selected_mix = _slice_domain_mixture(meta.domain_mixture, n_want)
+    audit: dict[str, Any] = {
+        "source": "calib_bundle",
+        "bundle_id": meta.bundle_id,
+        "row_order": "sorted_domain_contiguous",
+        "tokens_sha256": meta.tokens_sha256,
+        "calib_digest": dig,
+        "total_seqs": int(sel.shape[0]),
+        "window_len": int(meta.window_len),
+        "domain_mixture": selected_mix,
+        "source_domain_mixture": dict(meta.domain_mixture),
+        "zero_leakage_verified": True,
+        "public_kld_zero_overlap_verified": True,
+        "decontamination_audited": bool(meta.decontamination_audited),
+        "eval_exclusion_sha256": [{"name": n, "sha256": s} for n, s in meta.eval_exclusion_sha256],
+    }
+    return sel, audit
+
+
 __all__ = [
     "CALIB_BUNDLE_SCHEMA_VERSION",
     "CalibBundleMetadata",
+    "load_dense_calib_bundle_from_path",
     "validate_calib_bundle",
 ]

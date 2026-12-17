@@ -15,24 +15,8 @@ from typing import Any
 
 import numpy as np
 
-from erallm_quant.calib_bundle import validate_calib_bundle
+from erallm_quant.calib_bundle import load_dense_calib_bundle_from_path, validate_calib_bundle
 from erallm_quant.config import RecipeConfig
-
-
-def _slice_domain_mixture(
-    domain_mixture: tuple[tuple[str, int], ...], n_select: int
-) -> dict[str, int]:
-    """Compute exact per-domain sequence counts covered by prefix `[0, n_select)` in sorted domain order."""
-    rem = int(n_select)
-    out: dict[str, int] = {}
-    for dom, cnt in domain_mixture:
-        if rem <= 0:
-            break
-        take = min(int(cnt), rem)
-        if take > 0:
-            out[dom] = take
-            rem -= take
-    return out
 
 
 def load_expert_calib_bundle(
@@ -105,35 +89,9 @@ def load_dense_calib_bundle(
     bpath = cfg.calib.dense_calib_bundle
     if bpath is None:
         return None
-    if pub_npz is None:
-        raise ValueError(
-            "calib.dense_calib_bundle requires calib.public_kld_npz for 16-gram decontamination audit"
-        )
-    meta, ids = validate_calib_bundle(
-        bpath, eval_exclusion_paths=(pub_npz,), allowed_read_roots=allowed_read_roots
+    return load_dense_calib_bundle_from_path(
+        bpath, int(cfg.calib.dense_calib_seqs), pub_npz, allowed_read_roots
     )
-    n_want = int(cfg.calib.dense_calib_seqs)
-    if n_want > meta.n_seqs:
-        raise ValueError(f"calib.dense_calib_seqs={n_want} exceeds bundle n_seqs={meta.n_seqs}")
-    sel = np.ascontiguousarray(ids[:n_want], dtype=np.int64)
-    dig = hashlib.sha256(sel.tobytes()).hexdigest()[:16]
-    selected_mix = _slice_domain_mixture(meta.domain_mixture, n_want)
-    audit: dict[str, Any] = {
-        "source": "calib_bundle",
-        "bundle_id": meta.bundle_id,
-        "row_order": "sorted_domain_contiguous",
-        "tokens_sha256": meta.tokens_sha256,
-        "calib_digest": dig,
-        "total_seqs": int(sel.shape[0]),
-        "window_len": int(meta.window_len),
-        "domain_mixture": selected_mix,
-        "source_domain_mixture": dict(meta.domain_mixture),
-        "zero_leakage_verified": True,
-        "public_kld_zero_overlap_verified": True,
-        "decontamination_audited": bool(meta.decontamination_audited),
-        "eval_exclusion_sha256": [{"name": n, "sha256": s} for n, s in meta.eval_exclusion_sha256],
-    }
-    return sel, audit
 
 
 __all__ = ["load_dense_calib_bundle", "load_expert_calib_bundle"]

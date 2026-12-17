@@ -307,7 +307,7 @@ def run_export_inprocess(
     allowed_write_roots: Iterable[str | Path] = (),
     allowed_cache_roots: Iterable[str | Path] = (),
     policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
-    calib_override: tuple[np.ndarray, dict[str, Any]] | None = None,
+    calib_bundle: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run full native `erallm-checkpoint` v1 export in process (Stages A, B, C, manifest, Stage D)."""
     torch = require_torch()
@@ -455,7 +455,7 @@ def run_export_inprocess(
             allowed_cache_roots=allowed_cache_roots,
             emit_manifest=bool(run_c_first),
             policy=policy,
-            calib_override=calib_override,
+            calib_bundle=calib_bundle,
         )
 
         max_active_gib = budget.max_active_non_ple_gib if budget is not None else None
