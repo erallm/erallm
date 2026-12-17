@@ -91,6 +91,7 @@ impl<'a> StreamEmitter<'a> {
             .map_or(0, ToolCallStreamParser::tool_call_count)
     }
 
+    #[must_use]
     pub(crate) fn emit_safe<W: Write>(&mut self, out: &mut W, safe: &str, stopped: bool) -> bool {
         let released = self.logprob_q.release(safe.len(), stopped);
         let released_end = self.logprob_q.released_bytes();
@@ -228,6 +229,7 @@ impl<'a> StreamEmitter<'a> {
         self.emit_spanned_tool_events(out, events)
     }
 
+    #[must_use]
     pub(crate) fn finish<W: Write>(&mut self, out: &mut W, tail: &str, stopped: bool) -> bool {
         let released = if stopped {
             self.logprob_q.release(tail.len(), true)
