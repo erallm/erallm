@@ -5,6 +5,9 @@ use crate::error::{Result, RuntimeError};
 pub use crate::rope::RopeConfig;
 use crate::rope::{parse_opt_f64_bounds, resolve_partial_rotary_factor};
 
+/// Upper bound on transformer layer count supported by runtime configuration and per-layer masks.
+pub const MAX_MODEL_LAYERS: usize = 4096;
+
 /// Tensor storage / quantization data types supported across EraLLM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DType {
@@ -389,8 +392,11 @@ impl ModelConfig {
 
     /// Enforce every tiling, head-ratio, and kernel invariant up front.
     pub fn validate(&self) -> Result<()> {
-        if self.num_layers == 0 {
-            return Err(RuntimeError::Config("num_layers must be > 0".into()));
+        if self.num_layers == 0 || self.num_layers > MAX_MODEL_LAYERS {
+            return Err(RuntimeError::Config(format!(
+                "num_layers={} out of range 1..={MAX_MODEL_LAYERS}",
+                self.num_layers
+            )));
         }
         if self.hc_count != 4 {
             return Err(RuntimeError::Config(format!(

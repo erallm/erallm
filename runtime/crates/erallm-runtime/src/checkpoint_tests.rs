@@ -3,11 +3,15 @@
 
 use std::fs;
 
-use crate::checkpoint::{manifest_ple_path, open_manifest, CheckpointConfig};
+use crate::checkpoint::{
+    build_layer_has_ple, manifest_ple_path, open_manifest, parse_layer_is_linear,
+    try_reserve_layer_mask, CheckpointConfig,
+};
 use crate::fixtures::{
     cleanup, minimal_checkpoint, minimal_checkpoint_dir, qwen4_checkpoint, read_manifest,
     write_manifest,
 };
+use crate::{ModelConfig, RuntimeError, MAX_MODEL_LAYERS};
 
 fn err_text<T>(r: crate::Result<T>) -> String {
     match r {
@@ -161,4 +165,119 @@ fn manifest_reopen_reflects_edits() {
     // Without an explicit (or legacy) PLE EOS, Backends get a hard error, not the stop list.
     assert!(ckpt.ple_eos_token_id().is_err());
     cleanup(&dir);
+}
+
+#[test]
+fn num_layers_bounds_reject_over_capacity_before_allocation_and_accept_boundaries() {
+    // 1. ModelConfig::validate and from_topology_json reject 0 and > MAX_MODEL_LAYERS.
+    for invalid in [
+        0,
+        MAX_MODEL_LAYERS + 1,
+        1 << 30,
+        u32::MAX as usize,
+        usize::MAX,
+    ] {
+        let mut cfg = ModelConfig::qwen4_35b();
+        cfg.num_layers = invalid;
+        let err = cfg.validate().unwrap_err();
+        assert!(matches!(err, RuntimeError::Config(_)), "{invalid}: {err}");
+
+        let json_err = ModelConfig::from_topology_json(&serde_json::json!({
+            "model_type": "qwen4_moe",
+            "text_config": { "num_hidden_layers": invalid }
+        }))
+        .unwrap_err();
+        assert!(
+            matches!(json_err, RuntimeError::Config(_)),
+            "{invalid}: {json_err}"
+        );
+
+        // Mask builders independently reject unvalidated infeasible depths without allocating.
+        let lin_err = parse_layer_is_linear(&serde_json::json!({}), &cfg).unwrap_err();
+        assert!(
+            matches!(lin_err, RuntimeError::Config(_)),
+            "{invalid}: {lin_err}"
+        );
+        let ple_err = build_layer_has_ple(&cfg).unwrap_err();
+        assert!(
+            matches!(ple_err, RuntimeError::Config(_)),
+            "{invalid}: {ple_err}"
+        );
+    }
+
+    // Direct fallible reservation check proves try_reserve_exact maps overflow to Config error.
+    let reserve_err = try_reserve_layer_mask(usize::MAX, "layer_is_linear").unwrap_err();
+    assert!(
+        matches!(reserve_err, RuntimeError::Config(_)),
+        "{reserve_err}"
+    );
+
+    // 2. CheckpointConfig::open rejects over-capacity num_layers BEFORE meta_gate or mask work.
+    for huge in [MAX_MODEL_LAYERS + 1, 1 << 30, u32::MAX as usize, usize::MAX] {
+        let dir = qwen4_checkpoint(&format!("ckpt_huge_layers_{huge}"));
+        let mut manifest = read_manifest(&dir);
+        manifest["architecture"]["num_layers"] = huge.into();
+        manifest["architecture"]["topology"]
+            .as_object_mut()
+            .unwrap()
+            .remove("layer_types");
+        write_manifest(&dir, &manifest);
+
+        let err = CheckpointConfig::open_with_meta_gate(&dir, |_| {
+            panic!("meta_gate must not run for infeasible num_layers={huge}");
+        })
+        .unwrap_err();
+        assert!(matches!(err, RuntimeError::Config(_)), "{huge}: {err}");
+        cleanup(&dir);
+    }
+
+    // 2b. Nested `topology.text_config = {}` must NOT shadow an infeasible canonical
+    //     `architecture.num_layers` and bypass the depth guard into `meta_gate`.
+    for huge in [MAX_MODEL_LAYERS + 1, usize::MAX] {
+        let dir = qwen4_checkpoint(&format!("ckpt_huge_layers_nested_tc_{huge}"));
+        let mut manifest = read_manifest(&dir);
+        manifest["architecture"]["num_layers"] = huge.into();
+        let topo = manifest["architecture"]["topology"]
+            .as_object_mut()
+            .unwrap();
+        topo.remove("layer_types");
+        topo.insert("text_config".into(), serde_json::json!({}));
+        write_manifest(&dir, &manifest);
+
+        let err = CheckpointConfig::open_with_meta_gate(&dir, |_| {
+            panic!("meta_gate must not run when text_config={{}} shadows num_layers={huge}");
+        })
+        .unwrap_err();
+        assert!(matches!(err, RuntimeError::Config(_)), "{huge}: {err}");
+        cleanup(&dir);
+    }
+
+    // 3. Valid boundary depths (1, normal 40, and MAX_MODEL_LAYERS) open cleanly without layer_types.
+    for depth in [1usize, 40, MAX_MODEL_LAYERS] {
+        let dir = qwen4_checkpoint(&format!("ckpt_valid_depth_{depth}"));
+        let mut manifest = read_manifest(&dir);
+        manifest["architecture"]["num_layers"] = depth.into();
+        let topo = manifest["architecture"]["topology"]
+            .as_object_mut()
+            .unwrap();
+        topo.remove("layer_types");
+        topo.insert("ple_layer_ids".into(), serde_json::json!([1, depth]));
+        write_manifest(&dir, &manifest);
+
+        let ckpt = CheckpointConfig::open(&dir).expect("valid boundary depth");
+        assert_eq!(ckpt.config().num_layers, depth);
+        assert_eq!(ckpt.layer_is_linear().len(), depth);
+        assert_eq!(ckpt.layer_has_ple().len(), depth);
+        assert!(ckpt.layer_has_ple()[0]);
+        assert!(ckpt.layer_has_ple()[depth - 1]);
+        assert_eq!(
+            ckpt.layer_is_linear()[0],
+            !ckpt.config().is_full_attn_layer(0)
+        );
+        assert_eq!(
+            ckpt.layer_is_linear()[depth - 1],
+            !ckpt.config().is_full_attn_layer(depth - 1)
+        );
+        cleanup(&dir);
+    }
 }

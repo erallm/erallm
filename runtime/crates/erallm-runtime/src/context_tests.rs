@@ -196,3 +196,33 @@ fn mock_and_driver_max_context_and_overflow_enforcement() {
         })
     ));
 }
+
+#[test]
+fn driver_check_prompt_capacity_guards_before_allocation() {
+    let bounded_dev = MockStepDevice::new("m-cap", ModelConfig::qwen4_35b(), vec![], vec![1])
+        .with_max_context(16);
+    let bounded = GenerationDriver::new(Box::new(bounded_dev));
+    assert!(bounded.check_prompt_capacity(1).is_ok());
+    assert!(bounded.check_prompt_capacity(16).is_ok());
+    for huge in [17usize, 1 << 30, usize::MAX] {
+        let err = bounded.check_prompt_capacity(huge).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                RuntimeError::ContextLengthExceeded {
+                    prompt_tokens,
+                    max_context: 16
+                } if prompt_tokens == huge
+            ),
+            "{huge}: {err}"
+        );
+    }
+
+    let unbounded = GenerationDriver::new(Box::new(MockStepDevice::new(
+        "m-unbounded",
+        ModelConfig::qwen4_35b(),
+        vec![],
+        vec![1],
+    )));
+    assert!(unbounded.check_prompt_capacity(16).is_ok());
+}

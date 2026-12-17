@@ -16,7 +16,8 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use erallm_runtime::{
     BackendCatalog, BackendLoadSpec, CheckpointConfig, FinishReason, GenerateOutcome,
-    GenerateRequest, GenerationDefaults, GenerationDriver, ModelConfig, SamplingParams,
+    GenerateRequest, GenerationDefaults, GenerationDriver, ModelConfig, RuntimeError,
+    SamplingParams,
 };
 use erallm_server::stop::StopFilter;
 use erallm_server::{serve_listener_with_shutdown, ServerState, DEFAULT_DRAIN_TIMEOUT};
@@ -28,7 +29,8 @@ use serde_json::{json, Value};
 
 use cli::{
     non_loopback_no_key_warning, normalize_bind_host, parse_args_os, resolve_allowed_hosts,
-    BenchCmd, CheckCmd, Command, RunCmd, ServeCmd, DEPRECATION_DEFAULT_HELLO_PROMPT,
+    validate_bench_prompt_len, BenchCmd, CheckCmd, Command, RunCmd, ServeCmd,
+    DEPRECATION_DEFAULT_HELLO_PROMPT,
 };
 
 fn main() -> Result<()> {
@@ -382,25 +384,45 @@ fn format_bench_rep_json(row: &BenchRepRow<'_>) -> Value {
     })
 }
 
-fn build_bench_prompt_ids(prompt_len: usize, file_tokens: Option<&[u32]>) -> Result<Vec<u32>> {
-    if prompt_len == 0 {
-        bail!("--prompt-len must be >= 1");
+fn try_reserve_prompt_tokens(prompt_len: usize) -> std::result::Result<Vec<u32>, RuntimeError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(prompt_len).map_err(|e| {
+        RuntimeError::InvalidInput(format!(
+            "failed to allocate benchmark prompt of {prompt_len} tokens: {e}"
+        ))
+    })?;
+    Ok(out)
+}
+
+fn build_bench_prompt_ids(
+    prompt_len: usize,
+    max_context: Option<usize>,
+    file_tokens: Option<&[u32]>,
+) -> Result<Vec<u32>> {
+    validate_bench_prompt_len(prompt_len, max_context)?;
+    if let Some(toks) = file_tokens {
+        if toks.is_empty() {
+            bail!("--prompt-file tokenized to 0 tokens");
+        }
     }
+    let mut out = try_reserve_prompt_tokens(prompt_len)?;
     match file_tokens {
         Some(toks) => {
-            if toks.is_empty() {
-                bail!("--prompt-file tokenized to 0 tokens");
+            for i in 0..prompt_len {
+                out.push(toks[i % toks.len()]);
             }
-            Ok((0..prompt_len).map(|i| toks[i % toks.len()]).collect())
         }
-        None => Ok((0..prompt_len).map(|i| ((i % 200) + 32) as u32).collect()),
+        None => {
+            for i in 0..prompt_len {
+                out.push(((i % 200) + 32) as u32);
+            }
+        }
     }
+    Ok(out)
 }
 
 fn run_bench(cmd: &BenchCmd) -> Result<()> {
-    if cmd.prompt_len == 0 {
-        bail!("--prompt-len must be >= 1");
-    }
+    validate_bench_prompt_len(cmd.prompt_len, cmd.load.explicit_max_context())?;
     if cmd.gen_len == 0 {
         bail!("--gen-len must be >= 1");
     }
@@ -410,6 +432,7 @@ fn run_bench(cmd: &BenchCmd) -> Result<()> {
     let mut spec = cmd.load.to_load_spec()?;
     spec.prefix_cache = cmd.prefix_cache;
     let (driver, tokenizer) = open_driver_and_tokenizer_with_spec(&cmd.load.backend, spec, true)?;
+    driver.check_prompt_capacity(cmd.prompt_len)?;
     let file_tokens = match &cmd.prompt_file {
         Some(path) => {
             let text = std::fs::read_to_string(path)
@@ -422,7 +445,8 @@ fn run_bench(cmd: &BenchCmd) -> Result<()> {
         }
         None => None,
     };
-    let prompt_ids = build_bench_prompt_ids(cmd.prompt_len, file_tokens.as_deref())?;
+    let prompt_ids =
+        build_bench_prompt_ids(cmd.prompt_len, driver.max_context(), file_tokens.as_deref())?;
     let mut sampling = SamplingParams::default();
     sampling.temperature = 0.0;
     sampling.max_tokens = cmd.gen_len;

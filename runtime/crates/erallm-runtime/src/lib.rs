@@ -43,7 +43,7 @@ pub use catalog::{
     DEFAULT_PREFILL_M,
 };
 pub use checkpoint::{CheckpointConfig, CheckpointMeta, QuantHint};
-pub use config::{DType, ModelConfig, RopeConfig};
+pub use config::{DType, ModelConfig, RopeConfig, MAX_MODEL_LAYERS};
 pub use driver::GenerationDriver;
 pub use error::{Result, RuntimeError};
 pub use generation::GenerationDefaults;

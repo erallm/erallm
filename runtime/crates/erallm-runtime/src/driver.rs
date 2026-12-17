@@ -203,6 +203,20 @@ impl GenerationDriver {
         self.max_context
     }
 
+    /// Check whether `prompt_tokens` fits within this driver's active context capacity
+    /// before allocating a full prompt buffer or acquiring the session lease.
+    pub fn check_prompt_capacity(&self, prompt_tokens: usize) -> Result<()> {
+        if let Some(max_context) = self.max_context {
+            if prompt_tokens > max_context {
+                return Err(RuntimeError::ContextLengthExceeded {
+                    prompt_tokens,
+                    max_context,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Reset mutable KV/GDN/PLE recurrent sequence state on the underlying device.
     pub fn reset(&self) -> Result<()> {
         let Some(mut lease) = self.acquire_device_cancellable(&|| false)? else {
@@ -260,14 +274,7 @@ impl GenerationDriver {
     ) -> Result<GenerateOutcome> {
         let vocab_size = self.vocab_size();
         req.validate(vocab_size)?;
-        if let Some(max_context) = self.max_context {
-            if req.prompt_ids.len() > max_context {
-                return Err(RuntimeError::ContextLengthExceeded {
-                    prompt_tokens: req.prompt_ids.len(),
-                    max_context,
-                });
-            }
-        }
+        self.check_prompt_capacity(req.prompt_ids.len())?;
 
         if is_cancelled() {
             return Ok(cancelled_outcome(req.prompt_ids.len()));

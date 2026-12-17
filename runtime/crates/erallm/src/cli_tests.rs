@@ -9,7 +9,7 @@ use erallm_runtime::{fixtures, SpeculativeMode};
 
 use crate::cli::{
     non_loopback_no_key_warning, parse_args, Command, HelpTopic, RunCmd, ServeCmd,
-    DEPRECATION_CHECKPOINT, DEPRECATION_MAX_SEQ, DEPRECATION_SERVED_NAME,
+    DEPRECATION_CHECKPOINT, DEPRECATION_MAX_SEQ, DEPRECATION_SERVED_NAME, MAX_BENCH_PROMPT_LEN,
 };
 use crate::hf_resolve::resolve_model_ref_offline_only;
 use crate::serve_opts::{
@@ -489,4 +489,30 @@ fn serve_max_body_bytes_defaults_parses_and_rejects_zero() {
 
     assert!(parse_args(&v(&["serve", "m", "--max-body-bytes", "0"])).is_err());
     assert!(parse_args(&v(&["serve", "m", "--max-body-bytes", "-1"])).is_err());
+}
+
+#[test]
+fn bench_prompt_len_bounds_reject_huge_and_accept_boundaries() {
+    for valid in [1usize, 512, MAX_BENCH_PROMPT_LEN] {
+        let val = valid.to_string();
+        let Command::Bench(b) = parse_args(&v(&["bench", "m", "--prompt-len", &val])).unwrap()
+        else {
+            panic!("expected Bench");
+        };
+        assert_eq!(b.prompt_len, valid);
+    }
+    let zero_err = parse_args(&v(&["bench", "m", "--prompt-len", "0"])).unwrap_err();
+    assert_eq!(zero_err.to_string(), "--prompt-len must be >= 1");
+
+    for invalid in [MAX_BENCH_PROMPT_LEN + 1, 1 << 30, usize::MAX] {
+        let val = invalid.to_string();
+        let err = parse_args(&v(&["bench", "m", "--prompt-len", &val])).unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<erallm_runtime::RuntimeError>(),
+                Some(erallm_runtime::RuntimeError::InvalidInput(_))
+            ),
+            "{invalid}: {err:#}"
+        );
+    }
 }
