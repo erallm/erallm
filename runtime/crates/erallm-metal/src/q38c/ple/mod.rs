@@ -216,12 +216,14 @@ impl Q4Ples1Header {
                 path.display()
             ));
         }
-        if code_bits % 8 != 0 || code_bytes < 3 || code_bits != code_bytes * 8 {
+        if code_bits % 8 != 0 || code_bits != code_bytes * 8 {
             return Err(format!(
                 "{}: Q4PLES1 invalid code_bits={code_bits} / code_bytes={code_bytes}",
                 path.display()
             ));
         }
+        erallm_assets::ple::validate_runtime_q4ples1_code_bytes(code_bytes)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if scale_bits != Q4PLES1_SCALE_BITS {
             return Err(format!(
                 "{}: Q4PLES1 scale_bits={scale_bits} != {Q4PLES1_SCALE_BITS}",

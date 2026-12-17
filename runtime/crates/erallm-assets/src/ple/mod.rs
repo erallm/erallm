@@ -32,11 +32,27 @@ pub const Q4PLES1_MAX_SHARD_BYTES: usize = 3_600_000_000;
 pub const Q4PLES1_MAX_SHARDS: usize = 8;
 /// VM page alignment (16 KiB Apple Silicon page size).
 pub const Q4PLES1_PAGE_ALIGN: usize = 16_384;
+/// Minimum `Q4PLES1\0` code-row width in bytes accepted by runtime decoders (`24` bits).
+pub const Q4PLES1_RUNTIME_MIN_CODE_BYTES: usize = 3;
+/// Maximum `Q4PLES1\0` code-row width in bytes accepted by runtime decoders (`32768` bits).
+pub const Q4PLES1_RUNTIME_MAX_CODE_BYTES: usize = 4096;
+
+/// Enforce the runtime `Q4PLES1\0` code-row width contract (`3..=4096` bytes).
+pub fn validate_runtime_q4ples1_code_bytes(code_bytes: usize) -> Result<()> {
+    if !(Q4PLES1_RUNTIME_MIN_CODE_BYTES..=Q4PLES1_RUNTIME_MAX_CODE_BYTES).contains(&code_bytes) {
+        return Err(FormatError::Contract(format!(
+            "Q4PLES1 unsupported runtime code_bytes={code_bytes} (expected {Q4PLES1_RUNTIME_MIN_CODE_BYTES}..={Q4PLES1_RUNTIME_MAX_CODE_BYTES})"
+        )));
+    }
+    Ok(())
+}
 
 mod hasher;
 pub use hasher::{
     decode_q4ples1_row_bf16_u16, f32_to_bf16_u16, f32_to_fp8_e4m3fn, fp8_e4m3fn_to_f32, ieee_crc32,
-    plan_code_shards_checked, CodeShardPlanError, PleTokenHasher,
+    plan_code_shards_checked, validate_ple_row_intervals, validate_ple_row_intervals_checked,
+    CodeShardPlanError, PleRowIntervalError, PleTokenHasher, PLE_HEADS_PER_NGRAM, PLE_NGRAM_SIZE,
+    PLE_NUM_HEADS,
 };
 
 /// Parsed binary header + shared per-head metadata for canonical `Q4PLES1\0` split-plane tables.
@@ -237,12 +253,13 @@ fn parse_fixed_ple_header(path: &Path, bytes: &[u8], file_len: u64) -> Result<Fi
             path.display()
         )));
     }
-    if code_bits % 8 != 0 || code_bytes < 3 || code_bits != code_bytes * 8 {
+    if !code_bits.is_multiple_of(8) || code_bits != code_bytes * 8 {
         return Err(FormatError::Contract(format!(
             "{}: Q4PLES1 invalid code_bits={code_bits} / code_bytes={code_bytes}",
             path.display()
         )));
     }
+    validate_runtime_q4ples1_code_bytes(code_bytes)?;
     if scale_bits != Q4PLES1_SCALE_BITS {
         return Err(FormatError::Contract(format!(
             "{}: Q4PLES1 scale_bits={scale_bits} != {Q4PLES1_SCALE_BITS}",

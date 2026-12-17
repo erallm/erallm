@@ -34,9 +34,10 @@ pub use host_assets::{
 pub use mmap::{advise_dontneed, MmapFile};
 pub use ple::{
     decode_q4ples1_row_bf16_u16, f32_to_bf16_u16, f32_to_fp8_e4m3fn, fp8_e4m3fn_to_f32, ieee_crc32,
-    plan_code_shards, PleMmapView, PleTokenHasher, Q4Ples1Header, Q4Ples1Table,
-    Q4PLES1_FLAG_MEAN_FP8, Q4PLES1_FLAG_UNIFORM_F, Q4PLES1_FLAG_VALIN_UNIT_NORM, Q4PLES1_MAGIC,
-    Q4PLES1_VERSION, Q4PLES1_WINDOW_L,
+    plan_code_shards, validate_ple_row_intervals, validate_runtime_q4ples1_code_bytes, PleMmapView,
+    PleTokenHasher, Q4Ples1Header, Q4Ples1Table, Q4PLES1_FLAG_MEAN_FP8, Q4PLES1_FLAG_UNIFORM_F,
+    Q4PLES1_FLAG_VALIN_UNIT_NORM, Q4PLES1_MAGIC, Q4PLES1_RUNTIME_MAX_CODE_BYTES,
+    Q4PLES1_RUNTIME_MIN_CODE_BYTES, Q4PLES1_VERSION, Q4PLES1_WINDOW_L,
 };
 pub use probit::{ProbitCfg, ProbitRequest, ProbitSigma};
 pub use safetensors::{

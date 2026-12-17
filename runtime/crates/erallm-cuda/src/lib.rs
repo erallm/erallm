@@ -24,6 +24,7 @@ mod spec_runtime;
 mod tests;
 
 pub use bundle::CheckpointBundle;
+use erallm_assets::ple::{PLE_HEADS_PER_NGRAM, PLE_NGRAM_SIZE, PLE_NUM_HEADS};
 use erallm_runtime::{
     BackendDiagnostics, BackendFactory, BackendLoadSpec, ModelConfig, Result, RuntimeError,
     StepDevice,
@@ -154,7 +155,7 @@ fn validate_cuda_quant_hints(
     Ok(())
 }
 
-fn validate_cuda_single_ple(cfg: &ModelConfig) -> Result<()> {
+fn validate_cuda_single_ple(cfg: &ModelConfig) -> Result<bool> {
     // Constant-space scan: reject any second distinct in-range PLE layer without allocating O(num_layers)
     // and report only the first two conflicting IDs so diagnostic space is O(1).
     let mut first_ple: Option<usize> = None;
@@ -170,6 +171,18 @@ fn validate_cuda_single_ple(cfg: &ModelConfig) -> Result<()> {
                 }
             }
         }
+    }
+    Ok(first_ple.is_some())
+}
+
+pub(crate) fn validate_cuda_ple_hash_geometry(cfg: &ModelConfig, ngram_size: usize) -> Result<()> {
+    // `ModelConfig::from_topology_json` derives `ple_heads = (ngram_size - 1) * heads_per_ngram`,
+    // so requiring `ngram_size == 3` and `ple_heads == 16` uniquely enforces `3 x 8` hashing.
+    if ngram_size != PLE_NGRAM_SIZE || cfg.ple_heads != PLE_NUM_HEADS {
+        return Err(RuntimeError::Config(format!(
+            "CUDA PLE requires ngram_size={PLE_NGRAM_SIZE} and heads_per_ngram={PLE_HEADS_PER_NGRAM} (ple_heads={PLE_NUM_HEADS}), got ngram_size={ngram_size}, ple_heads={}",
+            cfg.ple_heads
+        )));
     }
     Ok(())
 }
@@ -480,14 +493,16 @@ fn validate_cuda_limits_borrowed(
             "invalid PLE geometry or zero vocab_size for CUDA".into(),
         ));
     }
+    if validate_cuda_single_ple(cfg)? {
+        validate_cuda_ple_hash_geometry(cfg, ngram_size)?;
+    }
     if !cfg.rms_norm_eps.is_finite() || cfg.rms_norm_eps < 0.0 {
         return Err(RuntimeError::Config(
             "rms_norm_eps must be finite and >= 0".into(),
         ));
     }
     validate_cuda_quant_hints(default_quant, quant_overrides)?;
-    validate_cuda_i32_fields_and_derived_dims(cfg, ngram_size, max_seq)?;
-    validate_cuda_single_ple(cfg)
+    validate_cuda_i32_fields_and_derived_dims(cfg, ngram_size, max_seq)
 }
 
 /// Eagerly validate ALL config-only CUDA kernel limits (model geometry, PLE dilation, quantization

@@ -35,7 +35,7 @@ pub fn bf16d_kernel_names() -> Vec<&'static str> {
 }
 
 pub fn bf16d_msl() -> String {
-    r#"#include <metal_stdlib>
+    const RAW: &str = r#"#include <metal_stdlib>
 #include <metal_simdgroup_matrix>
 using namespace metal;
 // K, N, M, XS (x token stride), XKS (1: x K-sliced [K/1024][XM][1024]), XM, YS (y token stride), YC (y col off),
@@ -225,8 +225,14 @@ kernel void k_ple_spec1_unif_8s(
     out_h[d] = bfd_rbf(mu + alpha_q * (qv[u] * inv_norm)) * wscale;
   }
 }
-"#
-    .to_string()
+"#;
+    let width_guard = format!(
+        "code_bytes < {}u || code_bytes > {}u ||",
+        erallm_assets::ple::Q4PLES1_RUNTIME_MIN_CODE_BYTES,
+        erallm_assets::ple::Q4PLES1_RUNTIME_MAX_CODE_BYTES,
+    );
+    debug_assert!(RAW.contains("code_bytes < 3u ||"));
+    RAW.replacen("code_bytes < 3u ||", &width_guard, 1)
 }
 
 /// One raw BF16 projection dispatch (see the module docs for the layouts).
@@ -659,5 +665,87 @@ mod tests {
             h.extents(),
             Ok((256 * 8192 * 2, 8192 * 2 * 4, 8 * 2 * 256 * 4))
         );
+    }
+
+    #[test]
+    fn bf16d_ple_8s_msl_enforces_shared_runtime_code_bytes_bounds() {
+        let src = bf16d_msl();
+        let expected = format!(
+            "code_bytes < {}u || code_bytes > {}u ||",
+            erallm_assets::ple::Q4PLES1_RUNTIME_MIN_CODE_BYTES,
+            erallm_assets::ple::Q4PLES1_RUNTIME_MAX_CODE_BYTES,
+        );
+        assert!(src.contains(&expected), "missing guard `{expected}`");
+        assert!(!src.contains("code_bytes < 3u || shard_rows"));
+
+        let Some(dev) = Device::system_default() else {
+            return;
+        };
+        let opts = CompileOptions::new();
+        opts.set_fast_math_enabled(false);
+        let lib = dev.new_library_with_source(&src, &opts).unwrap();
+        let ps = dev
+            .new_compute_pipeline_state_with_function(
+                &lib.get_function(K_PLE_SPEC1_UNIF_8S, None).unwrap(),
+            )
+            .unwrap();
+        let sh = MTLResourceOptions::StorageModeShared;
+        let mk = |n: usize| {
+            let z = vec![0u8; n.max(16)];
+            dev.new_buffer_with_data(z.as_ptr() as _, z.len() as u64, sh)
+        };
+        let (scales, rows, mm, ls, mu, musc, ctl) = (
+            mk(16),
+            mk(64),
+            mk(128),
+            mk(128),
+            mk(16 * 128),
+            mk(64),
+            mk(16),
+        );
+        let q = dev.new_command_queue();
+        for (cb, expect_written) in [(2u32, false), (3, true), (4096, true), (4097, false)] {
+            let shard = mk(cb as usize);
+            let init = vec![f32::NAN; 16 * 128];
+            let emb = dev.new_buffer_with_data(init.as_ptr() as _, (init.len() * 4) as u64, sh);
+            let cfg0 = [cb, 1u32, 1u32, 0u32];
+            let cfg1 = [0u32, 1u32, 1.0f32.to_bits(), 128u32];
+            let cbuf = q.new_command_buffer();
+            let enc = cbuf.new_compute_command_encoder();
+            enc.set_compute_pipeline_state(&ps);
+            for i in [0u64, 1, 2, 3, 14, 15, 16, 17] {
+                enc.set_buffer(i, Some(&shard), 0);
+            }
+            for (i, b) in [
+                (4u64, &scales),
+                (5, &rows),
+                (6, &mm),
+                (7, &ls),
+                (8, &mu),
+                (9, &musc),
+                (10, &emb),
+                (11, &ctl),
+            ] {
+                enc.set_buffer(i, Some(b), 0);
+            }
+            enc.set_bytes(12, 16, cfg0.as_ptr() as _);
+            enc.set_bytes(13, 16, cfg1.as_ptr() as _);
+            enc.dispatch_thread_groups(MTLSize::new(16, 1, 1), MTLSize::new(32, 1, 1));
+            enc.end_encoding();
+            cbuf.commit();
+            cbuf.wait_until_completed();
+            let out = unsafe { std::slice::from_raw_parts(emb.contents() as *const f32, 16 * 128) };
+            assert_eq!(
+                out.iter().all(|v| v.is_finite()),
+                expect_written,
+                "k_ple_spec1_unif_8s cb={cb}"
+            );
+            if !expect_written {
+                assert!(
+                    out.iter().all(|v| v.is_nan()),
+                    "expected early return for cb={cb}"
+                );
+            }
+        }
     }
 }

@@ -3,10 +3,17 @@
 use erallm_format::{FormatError, Result};
 
 use super::{
-    Q4PLES1_FLAG_MEAN_FP8, Q4PLES1_FLAG_VALIN_UNIT_NORM, Q4PLES1_MAX_SHARDS,
-    Q4PLES1_MAX_SHARD_BYTES, Q4PLES1_PAGE_ALIGN,
+    validate_runtime_q4ples1_code_bytes, Q4PLES1_FLAG_MEAN_FP8, Q4PLES1_FLAG_VALIN_UNIT_NORM,
+    Q4PLES1_MAX_SHARDS, Q4PLES1_MAX_SHARD_BYTES, Q4PLES1_PAGE_ALIGN,
 };
 use crate::trellis::{decode_hash_mask_w15, f16_to_f32};
+
+/// Fixed PLE n-gram order implemented by [`PleTokenHasher`] (bigrams and trigrams).
+pub const PLE_NGRAM_SIZE: usize = 3;
+/// Fixed PLE head count per n-gram order (`8` bigram + `8` trigram heads).
+pub const PLE_HEADS_PER_NGRAM: usize = 8;
+/// Total PLE hash heads (`(PLE_NGRAM_SIZE - 1) * PLE_HEADS_PER_NGRAM = 16`).
+pub const PLE_NUM_HEADS: usize = (PLE_NGRAM_SIZE - 1) * PLE_HEADS_PER_NGRAM;
 
 /// Standard IEEE 802.3 CRC32 (matches Python `zlib.crc32(data) & 0xFFFFFFFF`).
 #[inline]
@@ -82,7 +89,8 @@ pub fn decode_q4ples1_row_bf16_u16(
     flags: u32,
 ) -> Result<Vec<u16>> {
     let code_bytes = codes.len();
-    if mu_fp8.len() != head_dim || code_bytes < 3 || head_dim == 0 {
+    validate_runtime_q4ples1_code_bytes(code_bytes)?;
+    if mu_fp8.len() != head_dim || head_dim == 0 {
         return Err(FormatError::Contract(format!(
             "invalid Q4PLES1 decode inputs: code_bytes={code_bytes}, head_dim={head_dim}, mu_fp8={}",
             mu_fp8.len()
@@ -143,6 +151,121 @@ pub fn decode_q4ples1_row_bf16_u16(
     Ok(out)
 }
 
+/// Typed failure for [`validate_ple_row_intervals_checked`], allowing callers to preserve
+/// backend-specific error strings while sharing widened reachable-interval validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PleRowIntervalError {
+    /// `sizes` or `offsets` does not contain [`PLE_NUM_HEADS`] entries.
+    HeadCountMismatch {
+        /// Length of `sizes`.
+        sizes_len: usize,
+        /// Length of `offsets`.
+        offsets_len: usize,
+    },
+    /// `total_rows` is zero.
+    EmptyTable,
+    /// A head has a non-positive modulus `size` or negative `offset`.
+    InvalidInterval {
+        /// Zero-based head index (`0..16`).
+        head: usize,
+        /// Per-head modulus (table vocabulary size).
+        size: i64,
+        /// Per-head base row offset.
+        offset: i64,
+    },
+    /// A head's reachable half-open interval `[offset, offset + size)` exceeds `total_rows`.
+    OutOfBounds {
+        /// Zero-based head index (`0..16`).
+        head: usize,
+        /// Per-head base row offset.
+        offset: i64,
+        /// Exclusive upper row bound (`offset + size` in widened `u128`).
+        end: u128,
+        /// Available PLE table row count.
+        total_rows: usize,
+    },
+    /// A head's maximum reachable row (`offset + size - 1`) overflows `i64`.
+    RowIndexOverflow {
+        /// Zero-based head index (`0..16`).
+        head: usize,
+        /// Per-head modulus (table vocabulary size).
+        size: i64,
+        /// Per-head base row offset.
+        offset: i64,
+    },
+}
+
+/// Validate that all 16 PLE head reachable intervals `[offset, offset + size)` have positive
+/// sizes, non-negative offsets, widened `u128` sums `offset + size <= total_rows`, and
+/// representable `i64` row indices.
+pub fn validate_ple_row_intervals_checked(
+    sizes: &[i64],
+    offsets: &[i64],
+    total_rows: usize,
+) -> std::result::Result<(), PleRowIntervalError> {
+    if sizes.len() != PLE_NUM_HEADS || offsets.len() != PLE_NUM_HEADS {
+        return Err(PleRowIntervalError::HeadCountMismatch {
+            sizes_len: sizes.len(),
+            offsets_len: offsets.len(),
+        });
+    }
+    if total_rows == 0 {
+        return Err(PleRowIntervalError::EmptyTable);
+    }
+    let limit = total_rows as u128;
+    for head in 0..PLE_NUM_HEADS {
+        let size = sizes[head];
+        let offset = offsets[head];
+        if size <= 0 || offset < 0 {
+            return Err(PleRowIntervalError::InvalidInterval { head, size, offset });
+        }
+        let end = u128::from(offset.unsigned_abs())
+            .checked_add(u128::from(size.unsigned_abs()))
+            .ok_or(PleRowIntervalError::RowIndexOverflow { head, size, offset })?;
+        if end > limit {
+            return Err(PleRowIntervalError::OutOfBounds {
+                head,
+                offset,
+                end,
+                total_rows,
+            });
+        }
+        if offset.checked_add(size - 1).is_none() {
+            return Err(PleRowIntervalError::RowIndexOverflow { head, size, offset });
+        }
+    }
+    Ok(())
+}
+
+/// Validate all 16 PLE head reachable intervals against `total_rows`, returning [`FormatError`].
+pub fn validate_ple_row_intervals(sizes: &[i64], offsets: &[i64], total_rows: usize) -> Result<()> {
+    validate_ple_row_intervals_checked(sizes, offsets, total_rows).map_err(|err| {
+        FormatError::Contract(match err {
+            PleRowIntervalError::HeadCountMismatch {
+                sizes_len,
+                offsets_len,
+            } => format!(
+                "PLE expected {PLE_NUM_HEADS} head sizes/offsets (got {sizes_len}, {offsets_len})"
+            ),
+            PleRowIntervalError::EmptyTable => "PLE table has 0 rows".into(),
+            PleRowIntervalError::InvalidInterval { head, size, offset } => {
+                format!("PLE head {head} invalid interval (size={size}, offset={offset})")
+            }
+            PleRowIntervalError::OutOfBounds {
+                head,
+                offset,
+                end,
+                total_rows,
+            } => format!(
+                "PLE head {head} reachable rows [{offset}..{end}) exceed total_rows={total_rows}"
+            ),
+            PleRowIntervalError::RowIndexOverflow { head, size, offset } => format!(
+                "PLE head {head} reachable row index overflows i64 (size={size}, offset={offset})"
+            ),
+        })
+    })
+}
+
 /// Deterministic Qwen4/Qwen3.8 EOS-aware 16-head PLE n-gram token hasher
 /// (bit-identical to `q38c::ple::Ngram::try_rows`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,10 +294,22 @@ impl PleTokenHasher {
         if vocab_size == 0 {
             return Err(FormatError::Contract("PLE vocab_size must be > 0".into()));
         }
-        for (h, &sz) in sizes.iter().enumerate() {
-            if sz <= 0 {
+        for head in 0..PLE_NUM_HEADS {
+            let size = sizes[head];
+            let offset = offsets[head];
+            if size <= 0 {
                 return Err(FormatError::Contract(format!(
-                    "PLE head {h} has non-positive table size {sz}"
+                    "PLE head {head} has non-positive table size {size}"
+                )));
+            }
+            if offset < 0 {
+                return Err(FormatError::Contract(format!(
+                    "PLE head {head} has negative offset {offset}"
+                )));
+            }
+            if offset.checked_add(size - 1).is_none() {
+                return Err(FormatError::Contract(format!(
+                    "PLE head {head} row interval overflows i64 (offset={offset}, size={size})"
                 )));
             }
         }
@@ -185,6 +320,11 @@ impl PleTokenHasher {
             eos_id,
             vocab_size,
         })
+    }
+
+    /// Validate that every head's reachable row interval fits within `0..total_rows`.
+    pub fn validate_row_intervals(&self, total_rows: usize) -> Result<()> {
+        validate_ple_row_intervals(&self.sizes, &self.offsets, total_rows)
     }
 
     /// Compute the 16 hashed PLE table row IDs for token `t0` given preceding tokens `(p1, p2)`.
@@ -204,14 +344,26 @@ impl PleTokenHasher {
         let s2 = if s1 == e { e } else { p2.unwrap_or(e) };
         let sh = [i64::from(t0), i64::from(s1), i64::from(s2)];
         let mut r = [0i64; 16];
-        for ng in 2..=3usize {
-            let st = (ng - 2) * 8;
+        for ng in 2..=PLE_NGRAM_SIZE {
+            let st = (ng - 2) * PLE_HEADS_PER_NGRAM;
             let mut m = sh[0].wrapping_mul(self.mult[0]);
             for (&tok, &mul) in sh[1..ng].iter().zip(&self.mult[1..ng]) {
                 m ^= tok.wrapping_mul(mul);
             }
-            for j in 0..8 {
-                r[st + j] = m.rem_euclid(self.sizes[st + j]) + self.offsets[st + j];
+            for j in 0..PLE_HEADS_PER_NGRAM {
+                let idx = st + j;
+                let size = self.sizes[idx];
+                let offset = self.offsets[idx];
+                if size <= 0 || offset < 0 {
+                    return Err(FormatError::Contract(format!(
+                        "PLE head {idx} invalid interval (size={size}, offset={offset})"
+                    )));
+                }
+                r[idx] = m.rem_euclid(size).checked_add(offset).ok_or_else(|| {
+                    FormatError::Contract(format!(
+                        "PLE head {idx} row index overflow (offset={offset}, size={size})"
+                    ))
+                })?;
             }
         }
         Ok(r)
@@ -336,5 +488,224 @@ mod tests {
                 u32::MAX
             )
         );
+    }
+
+    #[test]
+    fn ple_row_intervals_and_standalone_hasher_checked_bounds() {
+        use crate::{DEFAULT_PLE_HEAD_OFFSETS, DEFAULT_PLE_HEAD_SIZES};
+
+        assert_eq!(
+            validate_ple_row_intervals_checked(&[1; 15], &[0; 16], 16),
+            Err(PleRowIntervalError::HeadCountMismatch {
+                sizes_len: 15,
+                offsets_len: 16
+            })
+        );
+        assert_eq!(
+            validate_ple_row_intervals_checked(&[1; 16], &[0; 16], 0),
+            Err(PleRowIntervalError::EmptyTable)
+        );
+
+        let sizes = [1i64; 16];
+        let mut offs: [i64; 16] = std::array::from_fn(|i| i as i64);
+        assert_eq!(
+            validate_ple_row_intervals_checked(&sizes, &offs, 16),
+            Ok(())
+        );
+        assert!(validate_ple_row_intervals(&[16; 16], &[0; 16], 16).is_ok());
+
+        // offset + size == total_rows + 1 fails.
+        assert!(matches!(
+            validate_ple_row_intervals_checked(&[17; 16], &[0; 16], 16),
+            Err(PleRowIntervalError::OutOfBounds {
+                head: 0,
+                offset: 0,
+                end: 17,
+                total_rows: 16
+            })
+        ));
+        // offset == total_rows with size 1 fails.
+        offs[15] = 16;
+        assert!(matches!(
+            validate_ple_row_intervals_checked(&sizes, &offs, 16),
+            Err(PleRowIntervalError::OutOfBounds {
+                head: 15,
+                offset: 16,
+                end: 17,
+                total_rows: 16
+            })
+        ));
+        // Negative offset and non-positive size fail.
+        offs[15] = -1;
+        assert!(matches!(
+            validate_ple_row_intervals_checked(&sizes, &offs, 16),
+            Err(PleRowIntervalError::InvalidInterval {
+                head: 15,
+                size: 1,
+                offset: -1
+            })
+        ));
+        offs[15] = i64::MIN;
+        assert!(matches!(
+            validate_ple_row_intervals_checked(&sizes, &offs, 16),
+            Err(PleRowIntervalError::InvalidInterval { head: 15, .. })
+        ));
+        assert!(matches!(
+            validate_ple_row_intervals_checked(&[0; 16], &[0; 16], 16),
+            Err(PleRowIntervalError::InvalidInterval {
+                head: 0,
+                size: 0,
+                ..
+            })
+        ));
+
+        // Widened overflow protection: small table -> OutOfBounds; huge table -> RowIndexOverflow.
+        offs = [0; 16];
+        offs[2] = i64::MAX;
+        assert!(matches!(
+            validate_ple_row_intervals_checked(&[2; 16], &offs, 16),
+            Err(PleRowIntervalError::OutOfBounds { head: 2, .. })
+        ));
+        assert!(matches!(
+            validate_ple_row_intervals_checked(&[i64::MAX; 16], &offs, usize::MAX),
+            Err(PleRowIntervalError::RowIndexOverflow { head: 2, .. })
+        ));
+        #[cfg(target_pointer_width = "64")]
+        {
+            let exact_i64_end = (i64::MAX as usize) + 1;
+            assert!(validate_ple_row_intervals_checked(&[1; 16], &offs, exact_i64_end).is_ok());
+            assert!(matches!(
+                validate_ple_row_intervals_checked(&[1; 16], &offs, i64::MAX as usize),
+                Err(PleRowIntervalError::OutOfBounds { head: 2, .. })
+            ));
+        }
+
+        // Default Qwen4 tables span exactly 160_003_086 rows.
+        assert!(validate_ple_row_intervals(
+            &DEFAULT_PLE_HEAD_SIZES,
+            &DEFAULT_PLE_HEAD_OFFSETS,
+            160_003_086
+        )
+        .is_ok());
+        assert!(validate_ple_row_intervals(
+            &DEFAULT_PLE_HEAD_SIZES,
+            &DEFAULT_PLE_HEAD_OFFSETS,
+            160_003_085
+        )
+        .is_err());
+        assert!(
+            validate_ple_row_intervals(&DEFAULT_PLE_HEAD_SIZES, &DEFAULT_PLE_HEAD_OFFSETS, 16)
+                .is_err()
+        );
+
+        // Standalone PleTokenHasher constructor and struct-literal hash_rows checked addition.
+        assert!(PleTokenHasher::new([31, 131, 1313], [4; 16], [-1; 16], 0, 16).is_err());
+        assert!(PleTokenHasher::new([31, 131, 1313], [2; 16], [i64::MAX; 16], 0, 16).is_err());
+        let ok_h = PleTokenHasher::new([31, 131, 1313], [4; 16], [12; 16], 0, 16).unwrap();
+        assert!(ok_h.validate_row_intervals(16).is_ok());
+        assert!(ok_h.validate_row_intervals(15).is_err());
+        let raw_overflow = PleTokenHasher {
+            mult: [31, 131, 1313],
+            sizes: [10; 16],
+            offsets: [i64::MAX; 16],
+            eos_id: 0,
+            vocab_size: 16,
+        };
+        assert!(raw_overflow.hash_rows(3, Some(5), Some(7)).is_err());
+        let raw_neg = PleTokenHasher {
+            offsets: [-5; 16],
+            ..raw_overflow
+        };
+        assert!(raw_neg.hash_rows(3, Some(5), Some(7)).is_err());
+    }
+
+    #[test]
+    #[allow(unsafe_code)] // test-owned scratch files stay unmodified while mapped
+    fn runtime_q4ples1_code_bytes_gate_3_to_4096() {
+        use std::path::{Path, PathBuf};
+
+        use super::super::{
+            Q4Ples1Header, Q4Ples1Table, Q4PLES1_FLAG_MEAN_FP8, Q4PLES1_FLAG_UNIFORM_F,
+            Q4PLES1_FLAG_VALIN_UNIT_NORM, Q4PLES1_RUNTIME_MAX_CODE_BYTES,
+            Q4PLES1_RUNTIME_MIN_CODE_BYTES, Q4PLES1_SCALE_BITS, Q4PLES1_VERSION, Q4PLES1_WINDOW_L,
+        };
+        use crate::trellis::{TRELLIS_W15, TRELLIS_W15_DIGEST_U32};
+        use crate::PleHostEngine;
+
+        assert_eq!(Q4PLES1_RUNTIME_MIN_CODE_BYTES, 3);
+        assert_eq!(Q4PLES1_RUNTIME_MAX_CODE_BYTES, 4096);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ref_audit")
+            .join(format!("ple_cb_gate_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let head_dim = 128usize;
+        let mu = vec![0u8; head_dim];
+        let (mult, mask) = TRELLIS_W15[0];
+        let flags = Q4PLES1_FLAG_MEAN_FP8 | Q4PLES1_FLAG_VALIN_UNIT_NORM | Q4PLES1_FLAG_UNIFORM_F;
+
+        for (cb, expect_ok) in [(2usize, false), (3, true), (4096, true), (4097, false)] {
+            assert_eq!(validate_runtime_q4ples1_code_bytes(cb).is_ok(), expect_ok);
+            let codes = vec![0x5Au8; cb];
+            assert_eq!(
+                decode_q4ples1_row_bf16_u16(
+                    &codes, 64, head_dim, mult, mask, -3.0, 0.02, &mu, 0.01, flags
+                )
+                .is_ok(),
+                expect_ok,
+                "decode_q4ples1_row_bf16_u16 cb={cb}"
+            );
+            let p = dir.join(format!("ple_cb_{cb}.bin"));
+            let codes_off = Q4Ples1Header::codes_base_offset(head_dim);
+            let hdr = Q4Ples1Header {
+                path: p.clone(),
+                version: Q4PLES1_VERSION,
+                num_heads: 16,
+                head_dim,
+                window_l: Q4PLES1_WINDOW_L,
+                code_bits: cb * 8,
+                code_bytes: cb,
+                scale_bits: Q4PLES1_SCALE_BITS,
+                flags,
+                total_rows: 1,
+                codes_offset: codes_off,
+                scales_offset: codes_off + cb,
+                trellis_digest: TRELLIS_W15_DIGEST_U32,
+                weight_scale: 1.0,
+                meta_crc32: 0,
+                head_mult_mask: [(mult, mask); 16],
+                head_mean_fp8: vec![0u8; 16 * head_dim],
+                head_mean_scale: [0.01; 16],
+                head_scale_lo_step: [(-3.0, 0.02); 16],
+            };
+            let blob = hdr.serialize_split_planes(&codes, &[64]).unwrap();
+            assert_eq!(
+                Q4Ples1Header::parse_bytes(PathBuf::from("mem.bin"), &blob, blob.len() as u64)
+                    .is_ok(),
+                expect_ok,
+                "Q4Ples1Header::parse_bytes cb={cb}"
+            );
+            std::fs::write(&p, &blob).unwrap();
+            // SAFETY: test-owned scratch file stays unmodified while mapped.
+            assert_eq!(
+                unsafe { PleHostEngine::open(&p) }.is_ok(),
+                expect_ok,
+                "PleHostEngine::open cb={cb}"
+            );
+        }
+
+        // Directly verify PleHostEngine::from_table enforces the shared gate on mutated headers.
+        let ok_path = dir.join("ple_cb_3.bin");
+        for bad_cb in [2usize, 4097] {
+            // SAFETY: test-owned scratch file stays unmodified while mapped.
+            let mut tbl = unsafe { Q4Ples1Table::open_lazy(&ok_path) }.unwrap();
+            tbl.header.code_bytes = bad_cb;
+            tbl.header.code_bits = bad_cb * 8;
+            assert!(
+                PleHostEngine::from_table(tbl).is_err(),
+                "from_table cb={bad_cb}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -288,34 +288,32 @@ pub(crate) fn validate_ple_row_coverage(
     table_rows: usize,
     label: &str,
 ) -> Result<()> {
-    if sizes.len() != 16 || offs.len() != 16 {
-        return Err(RuntimeError::Format(format!(
-            "PLE {label}: expected 16 head sizes/offsets (got {}, {})",
-            sizes.len(),
-            offs.len()
-        )));
-    }
-    if table_rows == 0 {
-        return Err(RuntimeError::Format(format!(
-            "PLE {label}: table has 0 rows"
-        )));
-    }
-    for j in 0..16 {
-        let sz = sizes[j];
-        let off = offs[j];
-        if sz <= 0 || off < 0 {
-            return Err(RuntimeError::Format(format!(
-                "PLE {label}: head {j} invalid interval (size={sz}, offset={off})"
-            )));
-        }
-        let end = (off as u128) + (sz as u128);
-        if end > table_rows as u128 {
-            return Err(RuntimeError::Format(format!(
-                "PLE {label}: head {j} reachable rows [{off}..{end}) exceed table_rows={table_rows}"
-            )));
-        }
-    }
-    Ok(())
+    use erallm_assets::ple::{validate_ple_row_intervals_checked, PleRowIntervalError};
+    validate_ple_row_intervals_checked(sizes, offs, table_rows).map_err(|err| {
+        RuntimeError::Format(match err {
+            PleRowIntervalError::HeadCountMismatch {
+                sizes_len,
+                offsets_len,
+            } => format!(
+                "PLE {label}: expected 16 head sizes/offsets (got {sizes_len}, {offsets_len})"
+            ),
+            PleRowIntervalError::EmptyTable => format!("PLE {label}: table has 0 rows"),
+            PleRowIntervalError::InvalidInterval { head, size, offset } => {
+                format!("PLE {label}: head {head} invalid interval (size={size}, offset={offset})")
+            }
+            PleRowIntervalError::OutOfBounds {
+                head,
+                offset,
+                end,
+                total_rows,
+            } => format!(
+                "PLE {label}: head {head} reachable rows [{offset}..{end}) exceed table_rows={total_rows}"
+            ),
+            PleRowIntervalError::RowIndexOverflow { head, size, offset } => format!(
+                "PLE {label}: head {head} reachable row index overflows i64 (size={size}, offset={offset})"
+            ),
+        })
+    })
 }
 
 /// Preflight-verified PLE metadata snapshot reconciled against live `model.ng` after load (R11-M1).
@@ -370,7 +368,7 @@ pub(crate) fn validate_loaded_ple_runtime(
     }
     let mut max_rows = [0i64; 16];
     for (j, slot) in max_rows.iter_mut().enumerate() {
-        *slot = expected.offs[j] + expected.sizes[j] - 1;
+        *slot = expected.offs[j] + (expected.sizes[j] - 1);
     }
     Ok(max_rows)
 }
@@ -429,11 +427,15 @@ where
         .ok_or_else(|| {
             RuntimeError::Format(format!("PLE {label}: missing valid ple_layer_ids[0] >= 1"))
         })?;
-    if cfg.get("ngram_size").and_then(|v| v.as_u64()) != Some(3)
-        || cfg.get("heads_per_ngram").and_then(|v| v.as_u64()) != Some(8)
+    if cfg.get("ngram_size").and_then(|v| v.as_u64())
+        != Some(erallm_assets::ple::PLE_NGRAM_SIZE as u64)
+        || cfg.get("heads_per_ngram").and_then(|v| v.as_u64())
+            != Some(erallm_assets::ple::PLE_HEADS_PER_NGRAM as u64)
     {
         return Err(RuntimeError::Format(format!(
-            "PLE {label}: expected ngram_size=3 and heads_per_ngram=8"
+            "PLE {label}: expected ngram_size={} and heads_per_ngram={}",
+            erallm_assets::ple::PLE_NGRAM_SIZE,
+            erallm_assets::ple::PLE_HEADS_PER_NGRAM
         )));
     }
     // Canonical value resolved by `erallm_runtime::checkpoint::resolve_ple_eos_token_id`.
