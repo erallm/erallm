@@ -30,6 +30,32 @@ from .config.guards import (
     _req,
 )
 
+# Canonical PLE table variant identifier for each supported uniform bit-width.
+PLE_ARM_BY_BITS: dict[int, str] = {
+    2: "u_2p10_f2",
+    3: "u_3p10_f3",
+    4: "u_4p10_f4",
+    5: "u_5p10_f5",
+    6: "u_6p10_f6",
+}
+
+_DEFAULT_UNIFIED_LAUNCH_ENV: dict[str, str] = {
+    "TRITON_CACHE_DIR": "${cache_root}/_triton",
+    "TORCHINDUCTOR_CACHE_DIR": "${cache_root}/_inductor",
+    "TORCH_EXTENSIONS_DIR": "${cache_root}/_torch_ext",
+    "FAST_VITERBI_CACHE": "${cache_root}/_fast_viterbi",
+    "CUDA_CACHE_PATH": "${cache_root}/_cuda_cache",
+    "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+    "PYTHONUNBUFFERED": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "W3_FAST_LDL_FP32": "1",
+    "W3_FAST_SY_FINAL_FP32": "1",
+    "W3_FAST_POLISH_REFINE": "1",
+    "W3_FAST_NO_FWHT_EXT": "0",
+    "W3_FAST_QP_NO_EXT": "0",
+    "W3_FAST_PROF": "0",
+}
+
 # Exact Qwen4-35B-A3B total parameter count from ADR-0004 (`bpw = 8 * (shard + ple) / TOTAL_PARAMS`).
 QWEN4_35B_TOTAL_PARAMS = 56_376_690_595
 _GIB = float(1024**3)
@@ -82,7 +108,14 @@ class PredictedBytes:
 
 @dataclass(frozen=True)
 class ResolvedRecipe:
-    """Immutable operating-point specification produced by `resolve_recipe`."""
+    """Immutable operating-point specification produced by `resolve_recipe`.
+
+    Allocation unit conventions:
+    - `units_run`: pass-1 per-layer candidate-envelope midpoint (`experts.units_per_layer` and
+      `allocation.envelope.units_run`).
+    - `u_ref`: pass-2 cross-layer Fisher allocation average budget per layer
+      (`allocation.cross_layer.u_ref`; e.g. 3,136 at 4.2 bpw while pass-1 `units_run` is 3,072).
+    """
 
     schema_version: int
     target_bpw: float
@@ -319,6 +352,8 @@ UNIFIED_POLICY_TABLE: tuple[ResolvedRecipe, ...] = (
             (GRID_9PAIR_GU3TO5_DN4TO6, 2560, 3584, 32),
             (GRID_5PAIR_GU4TO5_DN4TO6, 3072, 3584, 32),
         ),
+        # Pass-1 envelope midpoint is 3,072 units/layer; pass-2 cross-layer Fisher target is
+        # 3,136 units/layer (matching the evaluated 4.2 bpw checkpoint).
         u_ref=3136,
         units_run=3072,
         u_step=32,
@@ -446,7 +481,168 @@ def resolve_recipe(
     return scored[0][1]
 
 
+def build_unified_recipe_dict(
+    resolved: ResolvedRecipe,
+    *,
+    name: str | None = None,
+    expert_calib_bundle: str | None = None,
+    dense_calib_bundle: str | None = None,
+    reuse_ple_bin: str | None = None,
+    no_assemble: bool = False,
+) -> dict[str, Any]:
+    """Materialize a deterministic `schema_version=2` recipe config dict from `ResolvedRecipe`."""
+    _req(isinstance(resolved, ResolvedRecipe), "resolved must be a ResolvedRecipe")
+    _req(
+        resolved.ple_bits in PLE_ARM_BY_BITS,
+        f"no PLE variant registered for ple_bits={resolved.ple_bits}",
+    )
+    eff_name = f"{resolved.variant}_v2" if name is None else name
+    _req(isinstance(eff_name, str) and bool(eff_name), "name must be a non-empty string")
+    calib_obj: dict[str, Any] = {
+        "public_kld_npz": "${calib_root}/public_kld_blocks512.npz",
+        "expert_calib_seqs": -1,
+        "dense_calib_seqs": 588,
+        "window_len": 512,
+    }
+    if expert_calib_bundle is not None:
+        calib_obj["expert_calib_bundle"] = expert_calib_bundle
+    if dense_calib_bundle is not None:
+        calib_obj["dense_calib_bundle"] = dense_calib_bundle
+    return {
+        "schema_version": resolved.schema_version,
+        "name": eff_name,
+        "parity_scope": f"{resolved.variant}_{resolved.n_layers}layer",
+        "bf16_dir": "${research_root}/reference_model",
+        "infra_dir": "${calib_root}/infra",
+        "n_layers": resolved.n_layers,
+        "impl": "fast",
+        "device": "cuda",
+        "no_lock": True,
+        "out_dir": None,
+        "calib": calib_obj,
+        "experts": {
+            "pair_grid": resolved.pair_grid,
+            "units_per_layer": resolved.units_run,
+            "units_by_layer": None,
+            "units_by_layer_json": None,
+            "max_groups": PROD_MAX_GROUPS,
+            "lam_ood": 0.25,
+            "h_in_mode": "w64_pbunion_cold",
+            "loost_cold_thresh": 8192,
+            "fisher_dir": "${research_root}/fisher",
+            "yaqa_fisher": True,
+            "safe_yaqa": True,
+            "cs_svh": False,
+            "cs_eps": 0.015,
+            "cs_mode": "block128",
+            "cs_max_block_rms": 2.0,
+            "polish_scales": True,
+            "polish_lam_u": 0.1,
+            "polish_lam_v": 0.01,
+            "chain_quant_gu": True,
+            "sequential_quant_path": False,
+            "base_ckpt": None,
+            "override_stage_b_dir": None,
+            "comp_alpha_max": 0.0,
+        },
+        "allocation": {
+            "mode": "inline",
+            "pair_grid": resolved.allocation_pair_grid,
+            "cost": {
+                "cost_mode": "rob_only",
+                "gamma": 0.0,
+                "lam_rob": 1.0,
+                "pen2": 1.0,
+                "n_floor": 512.0,
+                "winsor_q": None,
+            },
+            "pool_mask": True,
+            "source": None,
+            "envelope": {
+                "pool_u_range": [list(item) for item in resolved.pool_u_range],
+                "units_run": resolved.units_run,
+                "lam_ood": 0.25,
+            },
+            "cross_layer": {
+                "kind": "qe02b_fisher",
+                "fisher_summary_json": "${research_root}/fisher/fisher_summary.json",
+                "u_ref": resolved.u_ref,
+                "u_step": resolved.u_step,
+                "headroom_frac": 0.5,
+                "curv_transform": "linear",
+            },
+        },
+        "dense": {
+            "stage_a_dir": f"${{research_root}}/stage_a_{resolved.variant}",
+            "expert_arm": eff_name,
+            "ple_arm": PLE_ARM_BY_BITS[resolved.ple_bits],
+            "embed_bits": resolved.embed_bits,
+            "mtp_expert_bpw": resolved.mtp_expert_bpw,
+            "expert_max_k": resolved.expert_max_k,
+            "dense_fisher_npz": "${research_root}/fisher/fisher_dense_diag.npz",
+            "cs_eps": 0.015,
+            "cs_mode": "block128",
+            "cs_max_block_rms": 2.0,
+            "sequential_quant_path": True,
+            "ple_bin_path": reuse_ple_bin,
+            "affine_gptq": True,
+            "polish_scales": True,
+            "no_assemble": bool(no_assemble),
+            "norm_convention": resolved.norm_convention,
+            "trunk_codec": resolved.trunk_codec,
+            "trunk_group_size": resolved.trunk_group_size,
+            "lm_head_codec": resolved.lm_head_codec,
+            "lm_head_group_size": resolved.lm_head_group_size,
+            "aux_codec": resolved.aux_codec,
+            "aux_group_size": resolved.aux_group_size,
+            "bf16_prefix_layers": resolved.bf16_prefix_layers,
+            "ple_bits": resolved.ple_bits,
+        },
+        "budget": {
+            "max_total_gib": resolved.max_total_gib,
+            "max_active_non_ple_gib": resolved.max_active_non_ple_gib,
+            "max_groups_per_layer": PROD_MAX_GROUPS,
+            "min_calib_seqs": 168,
+        },
+        "launch": {
+            "lock_path": "${lock_path}",
+            "candidate_root": "${candidate_root}",
+            "env": dict(_DEFAULT_UNIFIED_LAUNCH_ENV),
+        },
+    }
+
+
+def resolve_unified_config(
+    target_bpw: float,
+    *,
+    geometry: ModelGeometry = QWEN4_35B_GEOMETRY,
+    tolerance_bpw: float = POLICY_MATCH_TOLERANCE_BPW,
+    site: Any = None,
+    overrides: Any = None,
+    name: str | None = None,
+    expert_calib_bundle: str | None = None,
+    dense_calib_bundle: str | None = None,
+    reuse_ple_bin: str | None = None,
+    no_assemble: bool = False,
+) -> tuple[ResolvedRecipe, Any]:
+    """Resolve `target_bpw` via `resolve_recipe` and return `(ResolvedRecipe, RecipeConfig)`."""
+    from .config.schema import parse_config
+
+    resolved = resolve_recipe(target_bpw, geometry=geometry, tolerance_bpw=tolerance_bpw)
+    raw = build_unified_recipe_dict(
+        resolved,
+        name=name,
+        expert_calib_bundle=expert_calib_bundle,
+        dense_calib_bundle=dense_calib_bundle,
+        reuse_ple_bin=reuse_ple_bin,
+        no_assemble=no_assemble,
+    )
+    cfg = parse_config(raw, site=site, overrides=overrides)
+    return resolved, cfg
+
+
 __all__ = [
+    "PLE_ARM_BY_BITS",
     "POLICY_MATCH_TOLERANCE_BPW",
     "QWEN4_35B_GEOMETRY",
     "QWEN4_35B_TOTAL_PARAMS",
@@ -454,5 +650,7 @@ __all__ = [
     "ModelGeometry",
     "PredictedBytes",
     "ResolvedRecipe",
+    "build_unified_recipe_dict",
     "resolve_recipe",
+    "resolve_unified_config",
 ]

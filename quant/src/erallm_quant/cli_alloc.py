@@ -552,6 +552,11 @@ def build_export_stage_spec(
             forbidden_roots=forbidden,
             allowed_write_roots=allowed_w,
         )
+        # Preflight read-root validation so atomic `--stage all` fails before GPU work
+        # instead of failing at the subsequent export stage when `candidate_root` is missing
+        # from `allowed_read_roots`.
+        if cfg.site_allowed_read_roots:
+            check_read_path(w3_p, cfg.site_allowed_read_roots, "experts_dir")
     else:
         assert experts_dir is not None
         w3_p = check_read_path(

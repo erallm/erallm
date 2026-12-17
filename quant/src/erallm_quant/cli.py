@@ -21,6 +21,7 @@ from erallm_quant.cli_alloc import (
     run_inline_allocate,
     run_v2_atomic_all,
 )
+from erallm_quant.cli_parser import _build_cli_parser
 from erallm_quant.cli_presets import run_presets_cmd
 from erallm_quant.config import (
     CACHE_ENV_KEYS,
@@ -37,6 +38,7 @@ from erallm_quant.config import (
     resolve_bpw_preset,
     resolve_site_profile,
 )
+from erallm_quant.policy import ResolvedRecipe, resolve_unified_config
 
 PACKAGE_VERSION = __version__
 
@@ -272,128 +274,6 @@ def build_launch_spec(
     return spec
 
 
-def _add_site_args(
-    parser: argparse.ArgumentParser, *, site_dest: str = "site", set_dest: str = "set_vars"
-) -> None:
-    parser.add_argument(
-        "--site",
-        dest=site_dest,
-        default=None,
-        help=f"Path to site profile JSON (overrides {SITE_ENV})",
-    )
-    parser.add_argument(
-        "--set",
-        dest=set_dest,
-        action="append",
-        default=[],
-        metavar="KEY=VALUE",
-        help="Override a site template variable (repeatable; highest precedence)",
-    )
-
-
-def _build_cli_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
-        prog="erallm-quant", description="EraLLM in-process quantization CLI"
-    )
-    ap.add_argument("--version", action="store_true", help="print package and format info")
-    _add_site_args(ap, site_dest="top_site", set_dest="top_set_vars")
-    sub = ap.add_subparsers(dest="cmd", required=False)
-
-    p_pre = sub.add_parser("presets", help="List available public bpw presets (CPU-only)")
-    p_pre.add_argument(
-        "--presets",
-        default=None,
-        help="Path to public bpw preset registry JSON (defaults to built-in registry)",
-    )
-    p_pre.add_argument(
-        "--json",
-        action="store_true",
-        dest="as_json",
-        help="Emit preset listing as machine-readable JSON",
-    )
-    _add_site_args(p_pre)
-
-    p_val = sub.add_parser("validate", help="Validate recipe config JSON and budget invariants")
-    p_val.add_argument("--config", required=True)
-    _add_site_args(p_val)
-
-    p_pl = sub.add_parser("plan", help="Emit canonical execution plan (CPU-only)")
-    p_pl.add_argument("--config", required=True)
-    p_pl.add_argument("--out-dir", default=None)
-    p_pl.add_argument("--layers", default=None)
-    _add_site_args(p_pl)
-
-    p_run = sub.add_parser("run", help="Run quantization stages in process under flock")
-    src_grp = p_run.add_mutually_exclusive_group(required=True)
-    src_grp.add_argument("--config", default=None, help="Path to recipe config JSON")
-    src_grp.add_argument(
-        "--bpw",
-        type=float,
-        default=None,
-        help="Target average bits per weight (<X.Y>bpw); resolves to a measured checkpoint preset within registry tolerance",
-    )
-    p_run.add_argument(
-        "--presets",
-        default=None,
-        help="Path to public bpw preset registry JSON (used with --bpw; defaults to built-in registry)",
-    )
-    p_run.add_argument("--out-dir", default=None)
-    p_run.add_argument(
-        "--layers", default=None, help='Subset of layers for experts/allocate, e.g. "0,1"'
-    )
-    p_run.add_argument(
-        "--stage", default=None, choices=("experts", "allocate", "dense", "all", "export")
-    )
-    p_run.add_argument(
-        "--costs-dir",
-        default=None,
-        help="Directory of mckp_costs_L*.npz for inline --stage allocate",
-    )
-    p_run.add_argument(
-        "--fisher-summary-json",
-        default=None,
-        help="Override fisher_summary.json path for inline --stage allocate with allocation.cross_layer",
-    )
-    p_run.add_argument(
-        "--experts-dir", default=None, help="Expert codes directory for --stage export"
-    )
-    p_run.add_argument(
-        "--job-dir", default=None, help="Job staging directory for --stage dense, all, or export"
-    )
-    p_run.add_argument(
-        "--packed-experts-dir",
-        default=None,
-        help="Override the packed experts directory (perm_L*.json, experts_L*.safetensors) "
-        "for --stage dense or all",
-    )
-    p_run.add_argument(
-        "--expert-variant", default=None, help="Override expert variant for --stage export"
-    )
-    p_run.add_argument(
-        "--ple-variant", default=None, help="Override PLE variant for --stage export"
-    )
-    p_run.add_argument(
-        "--reuse-ple-bin", default=None, help="Reuse verified PLE binary for --stage export"
-    )
-    p_run.add_argument(
-        "--no-reuse-ple-bin",
-        action="store_true",
-        help="Recompress the PLE table on --stage export instead of reusing an existing file",
-    )
-    p_run.add_argument(
-        "--dry-run", action="store_true", help="Print resolved execution spec and exit"
-    )
-    p_run.add_argument("--force", action="store_true")
-    p_run.add_argument(
-        "--stop-after",
-        default=None,
-        choices=("pass1",),
-        help="Stop in-process experts run after pass 1",
-    )
-    _add_site_args(p_run)
-    return ap
-
-
 def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     return _build_cli_parser().parse_args(argv)
 
@@ -413,17 +293,43 @@ def main(argv: list[str] | None = None) -> int:
     eff_site = args.site if args.site is not None else args.top_site
     eff_sets = [*args.top_set_vars, *args.set_vars]
     if args.cmd == "presets":
+        if args.unified and args.presets is not None:
+            ap.error("--presets cannot be combined with --unified")
         return run_presets_cmd(
             args.presets,
             as_json=args.as_json,
+            unified=args.unified,
             site=eff_site,
             set_vars=eff_sets,
         )
     if args.cmd == "run" and args.presets is not None and args.bpw is None:
         ap.error("--presets requires --bpw")
+    if args.cmd == "run" and args.unified and args.bpw is None:
+        ap.error("--unified requires --bpw")
+    if args.cmd == "run" and args.unified and args.presets is not None:
+        ap.error("--presets cannot be combined with --unified")
+
+    uses_unified_bpw = (args.cmd in ("validate", "plan") and args.bpw is not None) or (
+        args.cmd == "run" and args.bpw is not None and args.unified
+    )
+    if not uses_unified_bpw and (
+        getattr(args, "expert_calib_bundle", None) is not None
+        or getattr(args, "dense_calib_bundle", None) is not None
+    ):
+        ap.error("--expert-calib-bundle/--dense-calib-bundle require unified --bpw resolution")
 
     resolved_preset: PublicPresetEntry | None = None
-    if args.cmd == "run" and args.bpw is not None:
+    resolved_unified: ResolvedRecipe | None = None
+    if uses_unified_bpw:
+        assert args.bpw is not None
+        resolved_unified, cfg = resolve_unified_config(
+            args.bpw,
+            site=eff_site,
+            overrides=(eff_sets or None),
+            expert_calib_bundle=getattr(args, "expert_calib_bundle", None),
+            dense_calib_bundle=getattr(args, "dense_calib_bundle", None),
+        )
+    elif args.cmd == "run" and args.bpw is not None:
         preset_roots: list[str | Path] = [PRESETS_DIR]
         if eff_site is not None or os.environ.get(SITE_ENV):
             sp = resolve_site_profile(site=eff_site, overrides=(eff_sets or None))
@@ -433,37 +339,32 @@ def main(argv: list[str] | None = None) -> int:
             registry=args.presets,
             allowed_read_roots=tuple(preset_roots),
         )
+        cfg = load_config(cfg_source, site=eff_site, overrides=(eff_sets or None))
     else:
-        cfg_source = args.config
-
-    cfg = load_config(cfg_source, site=eff_site, overrides=(eff_sets or None))
+        cfg = load_config(args.config, site=eff_site, overrides=(eff_sets or None))
 
     if args.cmd == "validate":
         cfg.validate_export_budget()
-        print(
-            json.dumps(
-                {
-                    "ok": True,
-                    "name": cfg.name,
-                    "parity_scope": cfg.parity_scope,
-                    "allocation_mode": cfg.allocation.mode,
-                    "fingerprint": cfg.fingerprint(),
-                    "policy": cfg.policy_summary(),
-                },
-                indent=2,
-                allow_nan=False,
-            )
-        )
+        val_payload: dict[str, Any] = {
+            "ok": True,
+            "name": cfg.name,
+            "parity_scope": cfg.parity_scope,
+            "allocation_mode": cfg.allocation.mode,
+            "fingerprint": cfg.fingerprint(),
+            "policy": cfg.policy_summary(),
+        }
+        if resolved_unified is not None:
+            val_payload["unified_policy"] = resolved_unified.to_dict()
+            val_payload["policy_fingerprint"] = resolved_unified.fingerprint()
+        print(json.dumps(val_payload, indent=2, allow_nan=False))
         return 0
 
     if args.cmd == "plan":
-        print(
-            json.dumps(
-                build_plan(cfg, out_dir=args.out_dir, layers=args.layers),
-                indent=2,
-                allow_nan=False,
-            )
-        )
+        plan_payload = build_plan(cfg, out_dir=args.out_dir, layers=args.layers)
+        if resolved_unified is not None:
+            plan_payload["unified_policy"] = resolved_unified.to_dict()
+            plan_payload["policy_fingerprint"] = resolved_unified.fingerprint()
+        print(json.dumps(plan_payload, indent=2, allow_nan=False))
         return 0
 
     eff_out_dir: str | Path = (
@@ -506,6 +407,12 @@ def main(argv: list[str] | None = None) -> int:
             if resolved_preset is not None
             else spec
         )
+        if resolved_unified is not None:
+            out_spec = {
+                **out_spec,
+                "unified_policy": resolved_unified.to_dict(),
+                "policy_fingerprint": resolved_unified.fingerprint(),
+            }
         print(json.dumps(out_spec, indent=2, allow_nan=False))
         return 0
 
