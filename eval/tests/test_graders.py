@@ -252,6 +252,9 @@ def test_mmlu_generative_extractor_and_grader(tmp_path: Path) -> None:
         "The answer is B-cell lymphoma.",
         "The answer is C++.",
         "The answer is C#.",
+        "The answer is A* search.",
+        "The answer is A*B.",
+        "The answer is B*C.",
         "Vitamin B is essential for metabolism.",
         "cannot decide",
     ):

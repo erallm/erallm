@@ -44,12 +44,12 @@ _MMLU_CHOICE_TOKEN = (
     r"|(?:\*\*|\*)([A-J])(?:\*\*|\*)(?![A-Za-z0-9])"
     r"|`([A-J])`"
     r"|([A-J])\)(?![A-Za-z0-9])"
-    r"|([B-HJ])(?=$|[\r\n.,;:!?)\]\s*"
+    r"|([B-HJ])(?=$|[\r\n.,;:!?)\]\s"
     "\u2014\u2013"
-    r"])"
-    r"|([AI])(?=$|[\r\n.,;:!?)\]*"
+    r"]|\*\*(?![A-Za-z0-9]))"
+    r"|([AI])(?=$|[\r\n.,;:!?)\]"
     "\u2014\u2013"
-    r"]|\s+(?i:because|since|as|which|that|is|was|matches|equals|corresponds)\b)"
+    r"]|\*\*(?![A-Za-z0-9])|\s+(?i:because|since|as|which|that|is|was|matches|equals|corresponds)\b)"
     r")"
 )
 _MMLU_EXPLICIT_PATTERNS: tuple[re.Pattern[str], ...] = (
