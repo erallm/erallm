@@ -215,6 +215,47 @@ impl<'a> Loader<'a> {
             })
             .unwrap_or(0)
     }
+    /// bytes of overlay (`Q38_DENSE4` or non-FRT `Q38_DENSE3`) tensors under prefix `p` (outside
+    /// `skip`) absent from the base store, covering overlay-supplied tensors such as PLE projections.
+    pub(crate) fn ov_orphan_bytes(&self, p: &str, skip: &str) -> usize {
+        if !ov_layer_ok(p) {
+            return 0;
+        }
+        let ov_sum: usize = self
+            .ov
+            .as_ref()
+            .map(|(o, _)| {
+                o.t.iter()
+                    .filter(|(k, _)| {
+                        k.starts_with(p) && !k.starts_with(skip) && !self.st.t.contains_key(*k)
+                    })
+                    .map(|(_, i)| i.end - i.start + 256)
+                    .sum()
+            })
+            .unwrap_or(0);
+        let ov3_sum: usize = self
+            .ov3
+            .as_ref()
+            .map(|(o, _)| {
+                o.t.iter()
+                    .filter(|(k, _)| {
+                        k.starts_with(p)
+                            && !k.starts_with(skip)
+                            && !self.st.t.contains_key(*k)
+                            && !self
+                                .ov
+                                .as_ref()
+                                .is_some_and(|(o4, _)| o4.t.contains_key(*k))
+                            && ![".p3", ".d3", ".sc", ".p4", ".s4", ".p5", ".s4p"]
+                                .iter()
+                                .any(|suf| k.ends_with(suf))
+                    })
+                    .map(|(_, i)| i.end - i.start + 256)
+                    .sum()
+            })
+            .unwrap_or(0);
+        ov_sum + ov3_sum
+    }
     /// R71 BF16 router source of tensor `name` ({p}mlp.gate.weight). Q38_RTR_BF16: 0 = the 8-bit router; unset = BF16 when the
     /// expert overlay (E8P5 layer files) or the checkpoint holds a BF16 [NE, 2560] gate (the checkpoint case: a router file
     /// whose names collide with the 8-bit gate); 1 = BF16 required on every main layer

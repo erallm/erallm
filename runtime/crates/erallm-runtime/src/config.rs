@@ -276,15 +276,27 @@ impl ModelConfig {
         Ok((model_type, base))
     }
 
-    fn parse_ple_layer_ids(tc: &Value, default: Vec<usize>) -> Result<Vec<usize>> {
+    fn parse_ple_layer_ids(
+        tc: &Value,
+        default: Vec<usize>,
+        num_layers: usize,
+    ) -> Result<Vec<usize>> {
         match tc.get("ple_layer_ids") {
             None | Some(Value::Null) => Ok(default),
             Some(Value::Array(arr)) => arr
                 .iter()
-                .map(|x| {
-                    x.as_u64()
+                .enumerate()
+                .map(|(idx, x)| {
+                    let pid = x
+                        .as_u64()
                         .and_then(|n| usize::try_from(n).ok())
-                        .ok_or_else(|| RuntimeError::Config("ple_layer_ids entry not u64".into()))
+                        .ok_or_else(|| {
+                            RuntimeError::Config("ple_layer_ids entry not u64".into())
+                        })?;
+                    if num_layers > 0 {
+                        check_ple_layer_id(idx, pid, num_layers)?;
+                    }
+                    Ok(pid)
                 })
                 .collect(),
             Some(_) => Err(RuntimeError::Config(
@@ -351,9 +363,12 @@ impl ModelConfig {
             )));
         }
 
+        let num_layers = u("num_hidden_layers", base.num_layers)?;
+        let ple_layer_ids = Self::parse_ple_layer_ids(tc, base.ple_layer_ids, num_layers)?;
+
         let out = Self {
             model_type,
-            num_layers: u("num_hidden_layers", base.num_layers)?,
+            num_layers,
             hidden_size,
             hc_count: u("hc_count", base.hc_count)?,
             hc_lowrank: u("hc_lowrank", base.hc_lowrank)?,
@@ -380,7 +395,7 @@ impl ModelConfig {
             ple_heads,
             ple_head_dim: ple_dim / ple_heads,
             ple_conv_kernel: u("ple_conv_kernel_size", base.ple_conv_kernel)?,
-            ple_layer_ids: Self::parse_ple_layer_ids(tc, base.ple_layer_ids)?,
+            ple_layer_ids,
             vocab: u("vocab_size", base.vocab)?,
             rms_norm_eps,
             max_position_embeddings,
@@ -502,4 +517,14 @@ impl ModelConfig {
     pub fn is_qwen4_35b(&self) -> bool {
         self.hidden_size == 2048 && self.num_experts == 256 && self.num_layers == 40
     }
+}
+
+/// Validate one explicitly supplied 1-based PLE layer id against `1..=num_layers`.
+pub(crate) fn check_ple_layer_id(idx: usize, pid: usize, num_layers: usize) -> Result<()> {
+    if pid == 0 || pid > num_layers {
+        return Err(RuntimeError::Config(format!(
+            "architecture.topology.ple_layer_ids[{idx}]={pid} out of 1-based range 1..={num_layers}"
+        )));
+    }
+    Ok(())
 }

@@ -333,6 +333,29 @@ pub fn extract_text_config(c: &serde_json::Value) -> serde_json::Value {
     c.get("text_config").unwrap_or(c).clone()
 }
 
+/// Resolve the per-layer GDN mask (`true` = `linear_attention`, `false` = `full_attention`) from
+/// a standalone config JSON value (wrapped `{text_config}` or flat `text_config`) without panicking.
+/// When `layer_types` is absent, derives the schedule from `full_attention_interval` / `ModelConfig`.
+pub fn resolve_layer_is_linear_from_cfg(
+    cfg: &serde_json::Value,
+) -> erallm_runtime::Result<Vec<bool>> {
+    let tc = cfg.get("text_config").unwrap_or(cfg);
+    let model_cfg = erallm_runtime::ModelConfig::from_topology_json(cfg)?;
+    erallm_runtime::checkpoint::parse_layer_is_linear(tc, &model_cfg)
+}
+
+/// Resolve the per-layer GDN mask for `st`: reuses the validated `CheckpointConfig` schedule when
+/// attached, falling back cleanly to [`resolve_layer_is_linear_from_cfg`] otherwise.
+pub fn resolve_layer_is_linear(
+    st: &Store,
+    cfg: &serde_json::Value,
+) -> erallm_runtime::Result<Vec<bool>> {
+    if let Some(ckpt) = st.ckpt.as_deref() {
+        return Ok(ckpt.layer_is_linear().to_vec());
+    }
+    resolve_layer_is_linear_from_cfg(cfg)
+}
+
 pub fn read_cfg(st: &Store) -> serde_json::Value {
     // The store carries the configuration validated when it was opened (no by-path reopen).
     let ckpt = st
