@@ -259,9 +259,15 @@ def test_paired_bootstrap_ratio_validates_inputs_and_denominators() -> None:
         with pytest.raises(ValueError, match="finite"):
             paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([1.0, bad_val]))
 
-    # Booleans rejected
+    # Booleans and numeric strings rejected (including mixed [True, 2] and ["1", "2"])
     with pytest.raises(ValueError, match="booleans"):
         paired_bootstrap_ratio(np.array([True, False]), np.array([1.0, 2.0]))
+    with pytest.raises(ValueError, match="no bools/strings"):
+        paired_bootstrap_ratio([True, 2], [1.0, 2.0])
+    with pytest.raises(ValueError, match="no bools/strings"):
+        paired_bootstrap_ratio(["1", "2"], [1.0, 2.0])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="numeric dtype"):
+        paired_bootstrap_ratio(np.array(["1", "2"]), np.array([1.0, 2.0]))
 
     # Zero overall reference mean
     with pytest.raises(ValueError, match="non-zero"):

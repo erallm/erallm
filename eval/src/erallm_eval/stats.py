@@ -111,15 +111,43 @@ def _to_1d_ratio_float(
     values: Sequence[float | int] | np.ndarray,
     label: str,
 ) -> np.ndarray:
-    raw = np.asarray(values)
-    if raw.dtype == np.bool_ or (
-        raw.dtype == object and any(isinstance(x, bool) for x in raw.flat)
-    ):
-        raise ValueError(f"{label} must contain numeric values, not booleans")
-    try:
-        arr = np.asarray(raw, dtype=np.float64)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{label} must be a 1D array of finite numbers") from exc
+    if isinstance(values, np.ndarray):
+        if values.ndim != 1 or values.size == 0:
+            raise ValueError(f"{label} must be a non-empty 1D array")
+        if values.dtype == np.bool_:
+            raise ValueError(f"{label} must contain numeric values, not booleans")
+        if values.dtype.kind in ("i", "u", "f"):
+            arr = values.astype(np.float64, copy=False)
+        elif values.dtype == object:
+            elems: list[float] = []
+            for item in values.tolist():
+                if isinstance(item, bool) or not isinstance(
+                    item, (int, float, np.integer, np.floating)
+                ):
+                    raise ValueError(
+                        f"{label} must contain finite numeric values (no bools/strings), got {item!r}"
+                    )
+                elems.append(float(item))
+            arr = np.asarray(elems, dtype=np.float64)
+        else:
+            raise ValueError(
+                f"{label} must have numeric dtype (int/uint/float), got {values.dtype}"
+            )
+    else:
+        if isinstance(values, (str, bytes, bytearray)) or not isinstance(values, Sequence):
+            raise ValueError(f"{label} must be a non-empty 1D sequence of finite numbers")
+        if len(values) == 0:
+            raise ValueError(f"{label} must be a non-empty 1D array")
+        elems = []
+        for item in values:
+            if isinstance(item, bool) or not isinstance(
+                item, (int, float, np.integer, np.floating)
+            ):
+                raise ValueError(
+                    f"{label} must contain finite numeric values (no bools/strings), got {item!r}"
+                )
+            elems.append(float(item))
+        arr = np.asarray(elems, dtype=np.float64)
     if arr.ndim != 1 or arr.size == 0:
         raise ValueError(f"{label} must be a non-empty 1D array")
     if not np.all(np.isfinite(arr)):

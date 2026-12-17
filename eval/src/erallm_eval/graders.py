@@ -44,7 +44,8 @@ _MMLU_CHOICE_TOKEN = (
     r"|(?:\*\*|\*)([A-J])(?:\*\*|\*)(?![A-Za-z0-9])"
     r"|`([A-J])`"
     r"|([A-J])\)(?![A-Za-z0-9])"
-    r"|([A-J])(?=$|[\r\n.,;:!?)\]])"
+    r"|([B-HJ])(?![A-Za-z0-9])"
+    r"|([AI])(?=$|[\r\n.,;:!?)\]]|\s+(?i:because|since|as|which|that|is|was|matches|equals|corresponds)\b)"
     r")"
 )
 _MMLU_EXPLICIT_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -200,11 +201,19 @@ def extract_gsm8k_answer(text: str) -> tuple[float | None, str]:
         val = _parse_strict_decimal(boxed_matches[-1], unwrap_latex=True)
         return (val, "boxed") if val is not None else (None, "parse_fail")
 
-    # 3. Flexible fallback: last standalone decimal literal in completion.
+    # 3. Flexible fallback: last standalone decimal literal in completion
+    # (skip numbers embedded inside unresolved binary arithmetic expressions like `1 + 2`, `1+2`, `1/2`).
     for match in reversed(list(_FALLBACK_NUM_RE.finditer(text))):
-        if text[: match.start()].rstrip().endswith("/") or text[match.end() :].lstrip().startswith(
-            "/"
-        ):
+        before = text[: match.start()].rstrip()
+        after = text[match.end() :].lstrip()
+        token_raw = match.group(1).lstrip()
+        if before.endswith("/") or after.startswith("/"):
+            continue
+        if re.search(r"(?:\d|\))\s*[+\-*/^]$", before):
+            continue
+        if token_raw[:1] in "+-" and re.search(r"(?:\d|\))$", before):
+            continue
+        if re.match(r"^[+\-*/^]\s*(?:[$€£]?\s*(?:\d|\.\d))", after):
             continue
         val = _parse_strict_decimal(match.group(1))
         if val is not None:

@@ -141,9 +141,15 @@ def test_gsm8k_extractor_and_grader(tmp_path: Path) -> None:
         "The ratio is 1/2.",
         "Mixed number 3 1/2.",
         "Expression 5x.",
+        "1 + 2",
+        "1+2",
+        "We compute 1 + 2",
+        "We compute 1-2",
         "No numbers here at all.",
     ):
         assert extract_gsm8k_answer(bad_gsm) == (None, "parse_fail"), bad_gsm
+    assert extract_gsm8k_answer("So 1 + 2 = 3.") == (3.0, "fallback_last_num")
+    assert extract_gsm8k_answer("So the result is -5.") == (-5.0, "fallback_last_num")
 
     pack = tmp_path / "gsm.jsonl"
     _write_jsonl(
@@ -207,6 +213,14 @@ def test_mmlu_generative_extractor_and_grader(tmp_path: Path) -> None:
     assert extract_mmlu_answer("Reasoning... #### C") == ("C", "explicit")
     assert extract_mmlu_answer(r"Therefore \boxed{D}.") == ("D", "explicit")
     assert extract_mmlu_answer("The answer is (B).") == ("B", "explicit")
+    assert extract_mmlu_answer("The answer is B because the other choices are incorrect.") == (
+        "B",
+        "explicit",
+    )
+    assert extract_mmlu_answer("The answer is A because the other choices are incorrect.") == (
+        "A",
+        "explicit",
+    )
     assert extract_mmlu_answer("Answer: C") == ("C", "explicit")
     assert extract_mmlu_answer("Final answer: E.", valid_choices=tuple("ABCDEFGHIJ")) == (
         "E",
