@@ -39,11 +39,10 @@ static LOCKED_PROCESS_PROFILE: Mutex<ProcessMetalLockState> =
     Mutex::new(ProcessMetalLockState::new());
 
 #[cfg(test)]
-pub(crate) fn locked_process_profile_snapshot() -> super::open_guards::ProcessProfileState {
+pub(crate) fn locked_process_profile_snapshot() -> ProcessMetalLockState {
     LOCKED_PROCESS_PROFILE
         .lock()
         .expect("Metal process profile lock not poisoned")
-        .profile
         .clone()
 }
 /// Deferred-drop reaper keeping timed-out CBs and GPU/mmap owners alive until completion (B1).

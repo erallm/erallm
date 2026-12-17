@@ -773,8 +773,8 @@ fn p1_1_worker_loader_child_proc() {
     // 3. Full load_metal_bundle_locked passes embedding/head preflight and fails at PLE config
     //    validation without mutating EMB_BITS or LOCKED_PROCESS_PROFILE; a retry sees clean state
     //    and returns the exact same diagnostic.
-    let profile_before = locked_process_profile_snapshot();
-    assert_eq!(profile_before, ProcessProfileState::Uninitialized);
+    let state_before = locked_process_profile_snapshot();
+    assert_eq!(state_before, ProcessMetalLockState::new());
     let mut errs = Vec::with_capacity(2);
     for _ in 0..2 {
         let err = load_metal_bundle_locked(&BackendLoadSpec::new(&base_dir))
@@ -787,7 +787,7 @@ fn p1_1_worker_loader_child_proc() {
             "unexpected preflight error (expected PLE diagnostic): {msg}"
         );
         assert_eq!(EMB_BITS.load(Ordering::Relaxed), sentinel);
-        assert_eq!(locked_process_profile_snapshot(), profile_before);
+        assert_eq!(locked_process_profile_snapshot(), state_before);
         errs.push(msg);
     }
     assert_eq!(errs[0], errs[1]);

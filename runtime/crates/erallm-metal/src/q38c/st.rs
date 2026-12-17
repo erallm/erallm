@@ -140,6 +140,37 @@ fn validate_tensor_payload_len(
     Ok(())
 }
 
+/// Open an optional native manifest for filtered store openers: only genuine absence of
+/// `manifest.json` falls back to `(None, None)`; a present but malformed, symlinked, or invalid
+/// manifest fails closed instead of silently degrading to unvalidated raw-shard mode.
+fn open_optional_manifest(
+    dir: &Path,
+) -> Result<
+    (
+        Option<Arc<CheckpointConfig>>,
+        Option<Arc<erallm_format::Manifest>>,
+    ),
+    String,
+> {
+    let manifest_path = dir.join(erallm_runtime::checkpoint::MANIFEST_FILE);
+    match std::fs::symlink_metadata(&manifest_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((None, None)),
+        Err(e) => Err(format!(
+            "checkpoint {}: cannot inspect `{}`: {e}",
+            dir.display(),
+            erallm_runtime::checkpoint::MANIFEST_FILE
+        )),
+        Ok(_) => {
+            let manifest = erallm_runtime::checkpoint::open_manifest(dir)
+                .map_err(|e| format!("checkpoint {}: {e}", dir.display()))?;
+            let ckpt = CheckpointConfig::from_manifest(dir, Arc::clone(&manifest))
+                .ok()
+                .map(Arc::new);
+            Ok((ckpt, Some(manifest)))
+        }
+    }
+}
+
 impl Store {
     /// Checked checkpoint store opener returning `Err(String)` on missing or corrupt shards
     /// instead of panicking.
@@ -246,11 +277,7 @@ impl Store {
         files: Vec<PathBuf>,
         keep: &dyn Fn(&Path, &str) -> bool,
     ) -> Result<Store, String> {
-        let ckpt = CheckpointConfig::open(dir).ok().map(Arc::new);
-        let manifest = ckpt
-            .as_ref()
-            .map(|c| Arc::clone(c.shared_manifest()))
-            .or_else(|| erallm_runtime::checkpoint::open_manifest(dir).ok());
+        let (ckpt, manifest) = open_optional_manifest(dir)?;
         let store = Store::open_files(dir, files, keep, ckpt, manifest.clone(), false)?;
         if let Some(b) = store.emb_bits {
             if let Some(m) = &manifest {
@@ -269,11 +296,7 @@ impl Store {
         files: Vec<PathBuf>,
         keep: &dyn Fn(&Path, &str) -> bool,
     ) -> Result<Store, String> {
-        let ckpt = CheckpointConfig::open(dir).ok().map(Arc::new);
-        let manifest = ckpt
-            .as_ref()
-            .map(|c| Arc::clone(c.shared_manifest()))
-            .or_else(|| erallm_runtime::checkpoint::open_manifest(dir).ok());
+        let (ckpt, manifest) = open_optional_manifest(dir)?;
         Store::open_files(dir, files, keep, ckpt, manifest, false)
     }
 

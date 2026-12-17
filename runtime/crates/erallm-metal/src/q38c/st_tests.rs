@@ -310,13 +310,31 @@ fn try_open_rejects_raw_embed_triplet_alias_without_mutating_emb_bits() {
     assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
     assert_eq!(emb_bits(), 4);
 
-    let err_filt = Store::try_open_filtered(&dir, vec![shard], &|_, _| true)
+    let err_filt = Store::try_open_filtered(&dir, vec![shard.clone()], &|_, _| true)
         .err()
         .expect("manifest-backed try_open_filtered must also reject missing EMB_BASE");
     assert!(
         err_filt.contains("missing affine manifest declaration") && err_filt.contains(EMB_BASE),
         "{err_filt}"
     );
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+
+    // Present but malformed `manifest.json` MUST fail closed on both filtered openers instead of
+    // silently degrading to non-manifest raw fallback and publishing EMB_BITS.
+    std::fs::write(
+        dir.join(erallm_runtime::checkpoint::MANIFEST_FILE),
+        b"{not valid json",
+    )
+    .unwrap();
+    let err_bad = Store::try_open_filtered(&dir, vec![shard.clone()], &|_, _| true)
+        .err()
+        .expect("malformed manifest must fail closed in try_open_filtered");
+    assert!(err_bad.contains("checkpoint "), "{err_bad}");
+    assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+    let err_bad_staged = Store::try_open_filtered_staged(&dir, vec![shard], &|_, _| true)
+        .err()
+        .expect("malformed manifest must fail closed in try_open_filtered_staged");
+    assert!(err_bad_staged.contains("checkpoint "), "{err_bad_staged}");
     assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
 
     // Raw shard directory WITHOUT a manifest continues to open via `try_open_filtered`.
