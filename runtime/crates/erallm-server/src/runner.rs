@@ -325,7 +325,9 @@ impl CompletionRunner {
             }
             t
         };
-        let _ = emitter.finish(out, &tail, hit_stop_str);
+        if !emitter.finish(out, &tail, hit_stop_str) {
+            return;
+        }
 
         let finish_reason = resolve_finish_reason(
             hit_stop_str,
@@ -553,7 +555,9 @@ fn write_sse_error_frame<W: Write>(out: &mut W, e: &RuntimeError) {
             "code": e.code()
         }
     });
-    let _ = write_sse_data(out, &err_frame);
+    if write_sse_data(out, &err_frame).is_err() {
+        return;
+    }
     let _ = write_sse_done(out);
 }
 

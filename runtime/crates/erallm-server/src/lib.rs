@@ -15,6 +15,8 @@ pub mod runner;
 mod security;
 #[cfg(test)]
 mod security_ops_tests;
+#[cfg(test)]
+mod sse_final_write_tests;
 pub mod stop;
 mod stream_emitter;
 #[cfg(test)]
