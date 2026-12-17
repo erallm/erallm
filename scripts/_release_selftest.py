@@ -51,6 +51,26 @@ def run_self_test(rel_mod: Any) -> int:
 
         res = rel_mod.check_repo(root)
         assert len(res) == 2 and res == (rel_mod.SemVer(0, 1, 0), []), res
+        assert rel_mod.extract_init_version('__version__: str = "0.1.0"\n', "ann") == "0.1.0"
+        assert (
+            rel_mod.extract_init_version('__version__ = "0.1.0"\n# __version__ = "0.1.1"\n', "c")
+            == "0.1.0"
+        )
+        for bad_src, err_needle in (
+            ('__version__ = "0.1.0"\n__version__ = "0.1.0"\n', "found 2"),
+            ('__version__ = "0.1.0"\nif True:\n    __version__ = "0.1.1"\n', "non-literal"),
+            ('__version__ = f"0.1.{0}"\n', "non-literal"),
+            ("from pkg import __version__\n", "non-literal"),
+            ("__version__ = (\n", "syntax error"),
+        ):
+            _expect_val_err(lambda s=bad_src: rel_mod.extract_init_version(s, "bad"), err_needle)
+
+        eval_init = root / "eval/src/erallm_eval/__init__.py"
+        eval_init_orig = eval_init.read_text(encoding="utf-8")
+        eval_init.write_text('__version__ = "0.0.9"\n# __version__ = "0.1.0"\n', encoding="utf-8")
+        assert rel_mod.check_repo(root)[1], "commented __version__ decoy must fail check_repo"
+        eval_init.write_text(eval_init_orig, encoding="utf-8")
+
         pat, rep = r'^(version\s*=\s*")[^"]+(")', r"\g<1>0.1.1\g<2>"
         dup_v = 'version = "0.1.0"\nversion = "0.1.0"\n'
         _expect_val_err(lambda: rel_mod._replace_once(dup_v, pat, rep, "p"), "found 2")
@@ -137,14 +157,68 @@ def run_self_test(rel_mod: Any) -> int:
                 ),
                 "planned [project].version",
             ),
+            (
+                "eval/src/erallm_eval/__init__.py",
+                lambda _: "__version__ = '0.1.0'\n# __version__ = \"0.1.0\"\n",
+                "found 0",
+            ),
+            (
+                "eval/src/erallm_eval/__init__.py",
+                lambda _: '"""\n__version__ = "0.1.0"\n"""\n__version__ = \'0.1.0\'\n',
+                "planned __version__",
+            ),
+            (
+                "eval/pyproject.toml",
+                lambda s: s.replace(
+                    '"erallm-format>=0.1.0,<0.2.0",',
+                    "'erallm-format>=0.1.0,<0.2.0',\n    # \"erallm-format>=0.1.0,<0.2.0\",",
+                    1,
+                ),
+                "planned dependencies must include",
+            ),
+            (
+                "python/erallm/pyproject.toml",
+                lambda s: s.replace(
+                    '"erallm-eval>=0.1.0,<0.2.0",',
+                    "'erallm-eval>=0.1.0,<0.2.0',\n    # \"erallm-eval>=0.1.0,<0.2.0\",",
+                    1,
+                ),
+                "planned optional-dependencies.eval must include",
+            ),
+            (
+                "python/erallm/pyproject.toml",
+                lambda s: s.replace(
+                    '"erallm-quant[torch]>=0.1.0,<0.2.0",',
+                    '"erallm-quant[torch]>=0.1.0,<0.2.0",\n    "erallm-eval>=0.1.0,<0.2.0",',
+                    1,
+                ).replace(
+                    'eval = [\n    "erallm-eval>=0.1.0,<0.2.0",',
+                    "eval = [\n    'erallm-eval>=0.1.0,<0.2.0',",
+                    1,
+                ),
+                "planned optional-dependencies.eval must include",
+            ),
+            (
+                "Cargo.toml",
+                lambda s: (
+                    s.replace(
+                        'erallm-format = { version = "0.1.0", path = "x" }',
+                        "erallm-format = { version = '0.1.0', path = \"x\" }",
+                        1,
+                    )
+                    + '\n[workspace.metadata]\nn = """\nerallm-format = { version = "0.1.0", path = "x" }\n"""\n'
+                ),
+                "planned [workspace.dependencies].erallm-format",
+            ),
         ):
             mut_path = root / mut_rel
             orig = mut_path.read_text(encoding="utf-8")
             mut_path.write_text(mutate(orig), encoding="utf-8")
             snap = {rel: (root / rel).read_bytes() for rel in tracked}
-            _expect_val_err(lambda: rel_mod.main(prep_argv), needle)
-            for rel, raw in snap.items():
-                assert (root / rel).read_bytes() == raw, f"partial mutation in {rel}"
+            for argv in ([*prep_argv, "--dry-run"], prep_argv):
+                _expect_val_err(lambda a=argv: rel_mod.main(a), needle)
+                for rel, raw in snap.items():
+                    assert (root / rel).read_bytes() == raw, f"partial mutation in {rel}"
             mut_path.write_text(orig, encoding="utf-8")
         # Valid TOML edge cases inside [project]: col-0 [example] in multiline string (with 4-quote
         # close), col-0 nested array, indented [tool.example], and bracketed quoted table header.
@@ -169,5 +243,11 @@ def run_self_test(rel_mod: Any) -> int:
         ver2, errs2 = rel_mod.check_repo(root, expect_tag="v0.1.1")
         assert ver2 == rel_mod.SemVer(0, 1, 1) and not errs2, errs2
         assert "## [0.1.1] - 2026-12-10" in (root / "CHANGELOG.md").read_text(encoding="utf-8")
+        # Decoy 1 at 0.1.1: live 0.1.0 + commented 0.1.1 must fail check_repo for 0.1.1.
+        eval_init.write_text('__version__ = "0.1.0"\n# __version__ = "0.1.1"\n', encoding="utf-8")
+        assert rel_mod.check_repo(root)[1], "commented 0.1.1 decoy must fail check_repo"
+        assert rel_mod.check_repo(root, expect_tag="v0.1.1")[1], "decoy must fail tag check"
+        prep_help = rel_mod.build_parser().format_help()
+        assert "Atomically" not in prep_help and "Preflight" in prep_help
     print("[release-self-test] ok: lockstep, optional-deps, PR gate, and prepare verified")
     return 0
