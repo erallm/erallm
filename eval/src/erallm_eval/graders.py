@@ -46,11 +46,14 @@ _MMLU_CHOICE_TOKEN = (
     r"|([A-J])\)(?![A-Za-z0-9])"
     r"|([B-HJ])(?=$|[\r\n.,;:!?)\]\s"
     "\u2014\u2013"
-    r"]|\*\*(?![A-Za-z0-9]))"
+    r"])"
     r"|([AI])(?=$|[\r\n.,;:!?)\]"
     "\u2014\u2013"
-    r"]|\*\*(?![A-Za-z0-9])|\s+(?i:because|since|as|which|that|is|was|matches|equals|corresponds)\b)"
+    r"]|\s+(?i:because|since|as|which|that|is|was|matches|equals|corresponds)\b)"
     r")"
+)
+_MMLU_PAIRED_EMPH_RE = re.compile(
+    r"(?<!\*)(\*\*|\*)(?![*\s])([^*\n\r]*?(?i:\b(?:answer|option|choice)\b)[^*\n\r]*?)(?<![*\s])\1(?!\*)(?![A-Za-z0-9])"
 )
 _MMLU_EXPLICIT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"####\s*" + _MMLU_CHOICE_TOKEN),
@@ -251,9 +254,14 @@ def extract_mmlu_answer(
         raise ValueError("valid_choices must be non-empty")
 
     # 1. Explicit answer / boxed / hash patterns (strictly uppercase; take last valid match).
+    # Unwrap paired Markdown emphasis (`*Final answer: B*`, `**Final answer: A**`) around explicit
+    # cues without accepting unpaired `*` / `**` operators (`A* search`, `A*B`, `B**2`).
+    explicit_text = _MMLU_PAIRED_EMPH_RE.sub(r"\2", text)
     for pattern in _MMLU_EXPLICIT_PATTERNS:
         matches = [
-            letter for m in pattern.finditer(text) if (letter := _matched_letter(m)) in valid
+            letter
+            for m in pattern.finditer(explicit_text)
+            if (letter := _matched_letter(m)) in valid
         ]
         if matches:
             return matches[-1], "explicit"
