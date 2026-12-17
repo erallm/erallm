@@ -185,3 +185,96 @@ fn model_cfg_parses_norm_convention() {
         "x * bff(w[i]);"
     );
 }
+
+#[test]
+fn model_cfg_rotary_precedence_matches_runtime_and_validates_kernel_geometry() {
+    let mk_doc = |outer: Option<f64>, nested: Option<f64>| {
+        let mut tc = serde_json::json!({
+            "model_type": "qwen4_moe_text",
+            "head_dim": 256,
+            "rope_parameters": {
+                "rope_type": "default",
+                "rope_theta": 10_000_000.0
+            }
+        });
+        if let Some(o) = outer {
+            tc["partial_rotary_factor"] = serde_json::json!(o);
+        }
+        if let Some(n) = nested {
+            tc["rope_parameters"]["partial_rotary_factor"] = serde_json::json!(n);
+        }
+        serde_json::json!({
+            "model_type": "qwen4_moe",
+            "text_config": tc
+        })
+    };
+
+    // Nested partial_rotary_factor=0.25 wins over outer=0.5 -> rot_dim == 64, valid for Metal kernels.
+    let nested_25 = mk_doc(Some(0.5), Some(0.25));
+    let rt_25 = erallm_runtime::ModelConfig::from_topology_json(&nested_25).expect("runtime parse");
+    let mc_25 = ModelCfg::from_topology_json(&nested_25).expect("metal parse");
+    assert_eq!(rt_25.qsa_rot_dim, 64);
+    assert_eq!(rt_25.rope.rot_dim(), 64);
+    assert_eq!(mc_25.qsa_rot, 64);
+    assert_eq!(mc_25.rope.rot_dim(), 64);
+    assert_eq!(mc_25, ModelCfg::qwen4_35b());
+    crate::attn::validate_attn_rope_geometry(mc_25.qsa_hd, mc_25.qsa_rot, &mc_25.rope)
+        .expect("rot_dim=64 supported by Metal kernels");
+
+    // Inverse pairing: nested partial_rotary_factor=0.5 wins over outer=0.25 -> rot_dim == 128,
+    // consistent across ModelCfg and erallm_runtime, and rejected cleanly by Metal kernel validation.
+    let nested_50 = mk_doc(Some(0.25), Some(0.5));
+    let rt_50 = erallm_runtime::ModelConfig::from_topology_json(&nested_50).expect("runtime parse");
+    let mc_50 = ModelCfg::from_topology_json(&nested_50).expect("metal parse");
+    assert_eq!(rt_50.qsa_rot_dim, 128);
+    assert_eq!(rt_50.rope.rot_dim(), 128);
+    assert_eq!(mc_50.qsa_rot, 128);
+    assert_eq!(mc_50.rope.rot_dim(), 128);
+    let err = crate::attn::validate_attn_rope_geometry(mc_50.qsa_hd, mc_50.qsa_rot, &mc_50.rope)
+        .expect_err("rot_dim=128 must be rejected cleanly before kernel codegen");
+    assert!(
+        err.contains("qsa_rot=128") && err.contains("rot_dim=64"),
+        "{err}"
+    );
+
+    // Mismatched synthetic ModelCfg (qsa_rot != rope.rot_dim()) fails both validate() and kernel check.
+    let mut mismatched = ModelCfg::qwen4_35b();
+    mismatched.rope = RopeConfig::Default {
+        theta: 1e7,
+        rot_dim: 128,
+    };
+    assert!(mismatched.validate().is_err());
+    assert!(crate::attn::validate_attn_rope_geometry(
+        mismatched.qsa_hd,
+        mismatched.qsa_rot,
+        &mismatched.rope
+    )
+    .is_err());
+
+    // Non-conflicting configs and both built-in presets remain unchanged and emit identical attention MSL.
+    for doc in [
+        mk_doc(Some(0.25), Some(0.25)),
+        mk_doc(Some(0.25), None),
+        mk_doc(None, Some(0.25)),
+        mk_doc(None, None),
+    ] {
+        let parsed = ModelCfg::from_topology_json(&doc).expect("non-conflicting parse");
+        assert_eq!(parsed, ModelCfg::qwen4_35b());
+    }
+    for preset in [ModelCfg::qwen38_125b(), ModelCfg::qwen4_35b()] {
+        preset.validate().expect("preset valid");
+        assert_eq!(preset.qsa_hd, 256);
+        assert_eq!(preset.qsa_rot, 64);
+        assert_eq!(preset.rope.rot_dim(), 64);
+        let msl = crate::attn::attn_msl_rope(
+            preset.qsa_qh,
+            preset.qsa_kvh,
+            preset.qsa_hd,
+            preset.qsa_rot,
+            &preset.rope,
+            preset.eps,
+            4096,
+        );
+        assert!(msl.contains("HD = 256, ROT = 64"));
+    }
+}

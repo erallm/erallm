@@ -261,11 +261,7 @@ pub fn library_src() -> String {
     if o2.rows != o1.rows {
         src += &bodies_source(&[Aff::A8], &[1024], &[1], &o2);
     }
-    let m2x = std::env::var("Q38_M2_XRES").ok();
-    let prev = std::env::var("PGEMV_XRES").ok();
-    if let Some(v) = &m2x {
-        std::env::set_var("PGEMV_XRES", v);
-    }
+    let m2_xres = XresPolicy::from_override_str(std::env::var("Q38_M2_XRES").ok().as_deref());
     let m2r: usize = std::env::var("Q38_M2_R")
         .map(|v| v.parse().unwrap())
         .unwrap_or(1);
@@ -274,17 +270,12 @@ pub fn library_src() -> String {
         rows: m2r.max(2),
         ..o2
     };
-    src += &bodies_source(&[Aff::A8], &[d, 1024, hc_lr, sh_i], &[2], &o1m);
+    src += &bodies_source_with(&[Aff::A8], &[d, 1024, hc_lr, sh_i], &[2], &o1m, m2_xres);
     if o2m.rows != o1m.rows {
-        src += &bodies_source(&[Aff::A8], &[1024], &[2], &o2m);
+        src += &bodies_source_with(&[Aff::A8], &[1024], &[2], &o2m, m2_xres);
     }
-    if m2x.is_some() {
-        match prev {
-            Some(v) => std::env::set_var("PGEMV_XRES", v),
-            None => std::env::remove_var("PGEMV_XRES"),
-        }
-    }
-    if std::env::var("Q38_A4_XRES").is_ok() {
+    let a4x = std::env::var("Q38_A4_XRES").ok();
+    if a4x.is_some() {
         src += &bodies_source(&[Aff::A4], &[sh_i], &[1], &o1);
     } else {
         src += &bodies_source(&[Aff::A4], &[d, sh_i], &[1], &o1);
@@ -301,34 +292,14 @@ pub fn library_src() -> String {
         tmax(),
     );
     src += &ple::ple_msl_cfg(d, cfg.hc, cfg.ple_head_dim, vocab, cfg.eps, nslot());
-    let a4x = std::env::var("Q38_A4_XRES").ok();
-    let prev = std::env::var("PGEMV_XRES").ok();
-    if let Some(v) = &a4x {
-        std::env::set_var("PGEMV_XRES", v);
-    }
-    src += &bodies_source(&[Aff::A4], &[1024, hc_lr], &[1, 2], &o1);
-    src += &bodies_source(&[Aff::A4], &[d, sh_i], &[2], &o1);
+    let a4_xres = XresPolicy::from_override_str(a4x.as_deref());
+    src += &bodies_source_with(&[Aff::A4], &[1024, hc_lr], &[1, 2], &o1, a4_xres);
+    src += &bodies_source_with(&[Aff::A4], &[d, sh_i], &[2], &o1, a4_xres);
     if o2.rows != o1.rows {
-        src += &bodies_source(&[Aff::A4], &[1024], &[1, 2], &o2);
+        src += &bodies_source_with(&[Aff::A4], &[1024], &[1, 2], &o2, a4_xres);
     }
-    let a4_d_m1 = if a4x.is_some() {
-        let o = AOpts {
-            rows: r,
-            gs: 64,
-            gather: None,
-        };
-        Some(bodies_source(&[Aff::A4], &[d], &[1], &o))
-    } else {
-        None
-    };
     if a4x.is_some() {
-        match prev {
-            Some(v) => std::env::set_var("PGEMV_XRES", v),
-            None => std::env::remove_var("PGEMV_XRES"),
-        }
-    }
-    if let Some(b4) = a4_d_m1 {
-        src += &b4;
+        src += &bodies_source_with(&[Aff::A4], &[d], &[1], &o1, a4_xres);
     }
     let m3up: Vec<usize> = (3..=MMAX).collect();
     if MMAX >= 3 {
@@ -577,4 +548,114 @@ pub fn library_src() -> String {
         &b(Aff::A4, sh_i, &o1),
     );
     src
+}
+
+#[cfg(test)]
+mod tests {
+    use super::library_src;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::process::Command;
+
+    #[test]
+    fn msl_has_no_process_env_mutations() {
+        let src = include_str!("msl.rs");
+        let prod = &src[..src.find("#[cfg(test)]").expect("test module marker")];
+        assert!(
+            !prod.contains("set_var(") && !prod.contains("remove_var("),
+            "msl.rs must not mutate process-wide environment variables"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn xres_unwind_isolation_child() {
+        let mode = std::env::var("ERALLM_TEST_XRES_MODE").expect("ERALLM_TEST_XRES_MODE");
+        match mode.as_str() {
+            "panic_preserve_val" => {
+                let res = std::panic::catch_unwind(library_src);
+                assert!(res.is_err(), "Q38_M2_R=notanint must panic");
+                assert_eq!(
+                    std::env::var_os("PGEMV_XRES"),
+                    Some(OsString::from("sentinel"))
+                );
+            }
+            "panic_preserve_unset" => {
+                let res = std::panic::catch_unwind(library_src);
+                assert!(res.is_err(), "Q38_M2_R=notanint must panic");
+                assert_eq!(std::env::var_os("PGEMV_XRES"), None);
+            }
+            "preserve_non_unicode" => {
+                let expected = OsString::from_vec(vec![0xff, b'x']);
+                assert_eq!(std::env::var_os("PGEMV_XRES").as_ref(), Some(&expected));
+                let src = library_src();
+                assert!(!src.is_empty());
+                assert_eq!(std::env::var_os("PGEMV_XRES").as_ref(), Some(&expected));
+            }
+            "override_over_ambient_zero" => {
+                let src = library_src();
+                assert_eq!(std::env::var_os("PGEMV_XRES"), Some(OsString::from("0")));
+                // M1 inherits PGEMV_XRES=0 (no _u0), while M2 overrides with Q38_M2_XRES=1 (has _u0).
+                let m1_start = src
+                    .find("inline void apgemv_a8_k1024_g64_m1_r1(")
+                    .expect("m1 body");
+                let m1_end = src[m1_start..].find("\n}\n").expect("m1 end") + m1_start;
+                assert!(!src[m1_start..m1_end].contains("_u0"));
+                let m2_start = src
+                    .find("inline void apgemv_a8_k1024_g64_m2_r1(")
+                    .expect("m2 body");
+                let m2_end = src[m2_start..].find("\n}\n").expect("m2 end") + m2_start;
+                assert!(src[m2_start..m2_end].contains("_u0"));
+            }
+            other => panic!("unknown child mode: {other}"),
+        }
+    }
+
+    #[test]
+    fn xres_override_unwind_leaves_pgemv_xres_untouched() {
+        let exe = std::env::current_exe().expect("current test binary");
+        let run_child = |mode: &str, mut cmd: Command| {
+            let out = cmd
+                .arg("--exact")
+                .arg("q38c::eng::msl::tests::xres_unwind_isolation_child")
+                .arg("--ignored")
+                .arg("--nocapture")
+                .env("Q38_R", "1")
+                .env("ERALLM_TEST_XRES_MODE", mode)
+                .output()
+                .expect("spawn child test");
+            assert!(
+                out.status.success(),
+                "child mode {mode} failed:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        let mut c1 = Command::new(&exe);
+        c1.env("PGEMV_XRES", "sentinel")
+            .env("Q38_M2_XRES", "0")
+            .env("Q38_M2_R", "notanint");
+        run_child("panic_preserve_val", c1);
+
+        let mut c2 = Command::new(&exe);
+        c2.env_remove("PGEMV_XRES")
+            .env("Q38_M2_XRES", "0")
+            .env("Q38_M2_R", "notanint");
+        run_child("panic_preserve_unset", c2);
+
+        let mut c3 = Command::new(&exe);
+        c3.env("PGEMV_XRES", OsString::from_vec(vec![0xff, b'x']))
+            .env("Q38_M2_XRES", "0")
+            .env("Q38_A4_XRES", "0")
+            .env_remove("Q38_M2_R");
+        run_child("preserve_non_unicode", c3);
+
+        let mut c4 = Command::new(&exe);
+        c4.env("PGEMV_XRES", "0")
+            .env("Q38_M2_XRES", "1")
+            .env("Q38_A4_XRES", "1")
+            .env_remove("Q38_M2_R");
+        run_child("override_over_ambient_zero", c4);
+    }
 }

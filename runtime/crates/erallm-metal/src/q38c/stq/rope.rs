@@ -100,6 +100,31 @@ impl RopeConfig {
         }
     }
 
+    pub fn from_runtime(rt: erallm_runtime::RopeConfig) -> Self {
+        match rt {
+            erallm_runtime::RopeConfig::Default { theta, rot_dim } => {
+                RopeConfig::Default { theta, rot_dim }
+            }
+            erallm_runtime::RopeConfig::Yarn {
+                theta,
+                rot_dim,
+                factor,
+                original_max_position_embeddings,
+                beta_fast,
+                beta_slow,
+                mscale,
+            } => RopeConfig::Yarn {
+                theta,
+                rot_dim,
+                factor,
+                original_max_position_embeddings,
+                beta_fast,
+                beta_slow,
+                mscale,
+            },
+        }
+    }
+
     fn to_runtime(&self) -> erallm_runtime::RopeConfig {
         match *self {
             RopeConfig::Default { theta, rot_dim } => {

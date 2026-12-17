@@ -245,11 +245,33 @@ fn validate_store_tensors(
     Ok((plan, has_raw_dense))
 }
 
+fn validate_checkpoint_model_cfg(
+    checkpoint_dir: &Path,
+    raw_json: &serde_json::Value,
+    config: &ModelConfig,
+) -> Result<crate::model_cfg::ModelCfg> {
+    let mcfg = crate::model_cfg::ModelCfg::from_topology_json(raw_json).map_err(|e| {
+        RuntimeError::Format(format!(
+            "invalid Metal ModelCfg in {}: {e}",
+            checkpoint_dir.display()
+        ))
+    })?;
+    crate::attn::validate_attn_rope_geometry(mcfg.qsa_hd, mcfg.qsa_rot, &mcfg.rope)
+        .map_err(|e| RuntimeError::Format(format!("{}: {e}", checkpoint_dir.display())))?;
+    if config.vocab != mcfg.vocab || config.hidden_size != mcfg.d {
+        return Err(RuntimeError::Format(format!(
+            "checkpoint geometry (vocab={}, d={}) != Metal ModelCfg (vocab={}, d={})",
+            config.vocab, config.hidden_size, mcfg.vocab, mcfg.d
+        )));
+    }
+    Ok(mcfg)
+}
+
 fn inspect_process_profile(
     spec: &BackendLoadSpec,
     checkpoint: &erallm_runtime::CheckpointConfig,
     store: &crate::st::Store,
-    config: &ModelConfig,
+    mcfg: crate::model_cfg::ModelCfg,
     overlay_plan: &OverlayPlan,
     probit: Option<&crate::probit::ProbitRequest>,
 ) -> Result<(
@@ -257,21 +279,6 @@ fn inspect_process_profile(
     crate::model_cfg::ModelCfg,
     VerifiedPleMetadata,
 )> {
-    // M-B2: Parse full kernel-relevant `ModelCfg` (including `rms_norm_eps`, RoPE, GDN/QSA/PLE)
-    // BEFORE mutating any process-wide `q38c` global.
-    let raw_json = checkpoint.document().clone();
-    let mcfg = crate::model_cfg::ModelCfg::from_topology_json(&raw_json).map_err(|e| {
-        RuntimeError::Format(format!(
-            "invalid Metal ModelCfg in {}: {e}",
-            spec.checkpoint_dir.display()
-        ))
-    })?;
-    if config.vocab != mcfg.vocab || config.hidden_size != mcfg.d {
-        return Err(RuntimeError::Format(format!(
-            "checkpoint geometry (vocab={}, d={}) != Metal ModelCfg (vocab={}, d={})",
-            config.vocab, config.hidden_size, mcfg.vocab, mcfg.d
-        )));
-    }
     let stq_on = crate::eng::is_stq_store(store);
     // Opt-in probit routing: STQ MoE only. Every layer (trunk + MTP) needs STQ experts and a BF16 router so the affine /
     // Q38_MEGA / Track-10 / MMA8 hard top-K writers (hcmoe, mega, t10, mma8) can never run with the 9-slot router.
@@ -330,7 +337,7 @@ fn inspect_process_profile(
             }
         };
     let verified_ple = validate_ple_config_and_coverage(
-        &raw_json,
+        checkpoint.document(),
         mcfg.vocab,
         mcfg.ple_head_dim,
         table_rows,
@@ -340,6 +347,7 @@ fn inspect_process_profile(
     Ok((
         ProcessGlobalMetalProfile {
             model: KernelModelProfile::from_model_cfg(&mcfg),
+            emb_bits: store.emb_bits.unwrap_or(4),
             stq_on,
             q4ples1_present,
             ple_bf16_present,
@@ -393,6 +401,7 @@ pub(crate) fn run_prefill_miss_or_partial_gpu(
 }
 
 fn restore_mutable_q38c_globals(p: &ProcessGlobalMetalProfile) {
+    crate::st::set_emb_bits(p.emb_bits);
     crate::eng::set_rope_cfg(p.model.rope.to_rope_config());
     crate::eng::set_stq_on(p.stq_on);
     crate::eng::set_q4ples1(p.q4ples1_present);
@@ -422,6 +431,7 @@ fn collect_actual_loaded_profile(
     // R12-m1: Always capture ALL live `q38c` process globals including `eng::ple_weight_scale()`.
     ProcessGlobalMetalProfile {
         model: km,
+        emb_bits: crate::st::emb_bits(),
         stq_on: crate::eng::stq_on(),
         q4ples1_present: crate::eng::q4ples1(),
         ple_bf16_present: crate::eng::ple_bf16(),
@@ -716,6 +726,8 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     let spec_cfg =
         super::speculative_resolve::resolve_metal_speculative(spec, &checkpoint, env_cfg)?;
 
+    // M-B2: Validate `ModelCfg`, rotary geometry, and dimensions BEFORE opening shards or touching globals.
+    let mcfg = validate_checkpoint_model_cfg(&spec.checkpoint_dir, checkpoint.document(), &config)?;
     let store = crate::st::Store::try_open_checkpoint(std::sync::Arc::clone(&checkpoint))
         .map_err(RuntimeError::Format)?;
     // B3/M-B3a/M-B3b/R6-B1: Validate effective overlay-resolved head shapes & BF16 dtypes BEFORE loading.
@@ -732,7 +744,7 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     super::spec_exec::w6_preflight_store(&store, w6d, w6b.hc_pf)?;
     let probit = probit_req.as_ref();
     let (incoming_profile, incoming_mcfg, verified_ple) =
-        inspect_process_profile(spec, &checkpoint, &store, &config, &overlay_plan, probit)?;
+        inspect_process_profile(spec, &checkpoint, &store, mcfg, &overlay_plan, probit)?;
     super::recipe_b_guards::validate_recipe_b_kernels(
         incoming_mcfg.norm_zero_centred,
         has_raw_dense,

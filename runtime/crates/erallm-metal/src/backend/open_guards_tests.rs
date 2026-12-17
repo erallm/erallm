@@ -56,6 +56,7 @@ fn sample_kernel_profile() -> KernelModelProfile {
 fn sample_process_profile() -> ProcessGlobalMetalProfile {
     ProcessGlobalMetalProfile {
         model: sample_kernel_profile(),
+        emb_bits: 4,
         stq_on: true,
         q4ples1_present: true,
         ple_bf16_present: false,
@@ -72,6 +73,8 @@ fn b2_failed_first_open_tracks_mutated_incomplete_and_rejects_incompatible_retry
     p_non_trellis.q4ples1_present = false;
     let mut p_diff_eps = p1.clone();
     p_diff_eps.model.rms_norm_eps_bits = 1e-5f32.to_bits();
+    let mut p_diff_emb = p1.clone();
+    p_diff_emb.emb_bits = 8;
 
     let mut state = ProcessProfileState::Uninitialized;
     assert!(state.verify_compat(&p1).is_ok());
@@ -83,12 +86,14 @@ fn b2_failed_first_open_tracks_mutated_incomplete_and_rejects_incompatible_retry
 
     assert!(state.verify_compat(&p_non_trellis).is_err());
     assert!(state.verify_compat(&p_diff_eps).is_err());
+    assert!(state.verify_compat(&p_diff_emb).is_err());
 
     assert!(state.verify_compat(&p1).is_ok());
     assert!(validate_stage_capacity(4160 * 64, 4160, 64).is_ok());
     state.promote_ready(p1.clone());
     assert_eq!(state, ProcessProfileState::Ready(p1.clone()));
     assert!(state.verify_compat(&p_diff_eps).is_err());
+    assert!(state.verify_compat(&p_diff_emb).is_err());
     assert!(state.verify_compat(&p1).is_ok());
     assert!(validate_stage_capacity(usize::MAX, usize::MAX, 64).is_err());
 }

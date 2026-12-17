@@ -190,6 +190,7 @@ impl KernelModelProfile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProcessGlobalMetalProfile {
     pub model: KernelModelProfile,
+    pub emb_bits: usize,
     pub stq_on: bool,
     pub q4ples1_present: bool,
     pub ple_bf16_present: bool,
