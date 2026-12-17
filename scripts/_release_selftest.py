@@ -309,6 +309,27 @@ def run_self_test(rel_mod: Any) -> int:
             assert rel_mod.check_repo(root)[1], "flow CITATION.cff must fail check_repo"
             assert rel_mod.main([*prep_argv, "--dry-run"]) == 1
             cff_path.write_text(orig_cff, encoding="utf-8")
+        # Indented quoted mapping keys and explicit `?` / `:` indicators must fail closed too.
+        for bad_indented, needle in (
+            (
+                'preferred-citation:\n  "x": {\nversion: "0.1.0"\n  }\ndate-released: "2026-12-10"\n',
+                "quoted YAML mapping keys",
+            ),
+            (
+                'preferred-citation:\n  ? title\n  : \'line\nversion: "0.1.0"\n\'\nversion: "0.1.3"\n',
+                "explicit YAML key/value",
+            ),
+        ):
+            _expect_val_err(
+                lambda s=bad_indented: rel_mod.parse_citation_version(s, "CITATION.cff"),
+                needle,
+            )
+            _expect_val_err(
+                lambda s=bad_indented: rel_mod.plan_citation_edit(
+                    s, "0.1.1", "2026-12-10", "CITATION.cff"
+                ),
+                needle,
+            )
         # Indented multiline quoted scalar containing col-0 `version:` must not spoof root key.
         assert (
             rel_mod.parse_citation_version(

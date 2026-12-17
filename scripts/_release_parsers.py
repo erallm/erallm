@@ -109,10 +109,17 @@ def _scan_yaml_quote(line: str, quote: str | None) -> str | None:
 _YAML_UNSUPPORTED_START = ("{", "[", "&", "*", "!")
 
 
-def _yaml_value_after_prefix(ind_s: str) -> str:
+_QUOTED_YAML_KEY_RE = re.compile(r'^(?:"(?:\\.|[^"\\\r\n])*"|\'(?:\'\'|[^\'\r\n])*\')[ \t]*:')
+
+
+def _yaml_value_after_prefix(ind_s: str, label: str) -> str:
     s = ind_s
-    while s.startswith("- ") or s.startswith("-\t") or s == "-":
+    while s.startswith(("- ", "-\t")) or s == "-":
         s = s[1:].lstrip(" \t")
+    if s.startswith(("?", ":")):
+        raise ValueError(f"{label}: explicit YAML key/value syntax is not supported")
+    if _QUOTED_YAML_KEY_RE.match(s):
+        raise ValueError(f"{label}: quoted YAML mapping keys are not supported")
     m = re.match(r"^[A-Za-z0-9_-]+[ \t]*:(.*)$", s)
     return m.group(1).lstrip(" \t") if m else s
 
@@ -140,7 +147,7 @@ def _parse_citation_top_level(text: str, label: str) -> dict[str, tuple[int, int
         if body[0] in " \t":
             indent = len(body) - len(body.lstrip(" \t"))
             ind_s = body[indent:]
-            val_s = _yaml_value_after_prefix(ind_s)
+            val_s = _yaml_value_after_prefix(ind_s, label)
             if ind_s.startswith(_YAML_UNSUPPORTED_START) or val_s.startswith(
                 _YAML_UNSUPPORTED_START
             ):
