@@ -1,3 +1,4 @@
+#![warn(dead_code)]
 use super::*;
 
 const KARGS: &str = "uint tg [[threadgroup_position_in_grid]], uint ntg [[threadgroups_per_grid]], uint sg [[simdgroup_index_in_threadgroup]], uint nsgt [[simdgroups_per_threadgroup]], uint lane [[thread_index_in_simdgroup]]";
@@ -19,21 +20,6 @@ pub fn w_kslice(
     m: usize,
 ) -> String {
     format!("kernel void {k}({WARGS}, {KARGS}) {{ const uint g = tg * nsgt + sg, per = (ntg * nsgt) / {ns}u, s = g / per;\n  if (s < {ns}u) {body}(qs + s * {}u, sb + s * {}u, x + s * {}u, y + s * {}u, {rows}u, g - s * per, per, lane); }}\n", rows * w * bits / 8, rows * w / gs, m * w, m * rows)
-}
-/// wrapper: per-expert slices; slice s uses expert eid[s % TOPK] of matrix (s / TOPK) (qs/sb or qs1/sb1), x + (s % xmod) * xs, y + s * rows
-pub fn w_expert(
-    k: &str,
-    body: &str,
-    nsl: usize,
-    two: bool,
-    rows: usize,
-    eqb: usize,
-    esb: usize,
-    xmod: usize,
-    xs: usize,
-) -> String {
-    let (q1, s1) = if two { ("qs1", "sb1") } else { ("qs", "sb") };
-    format!("kernel void {k}({WARGS}, device const uint* eid [[buffer(4)]], device const uchar* qs1 [[buffer(5)]], device const uint* sb1 [[buffer(6)]], {KARGS}) {{\n  const uint g = tg * nsgt + sg, per = (ntg * nsgt) / {nsl}u, s = g / per;\n  if (s < {nsl}u) {{ const uint e = eid[s % 10u]; const bool m1 = s >= 10u;\n    {body}((m1 ? {q1} : qs) + e * {eqb}u, (m1 ? {s1} : sb) + e * {esb}u, x + (s % {xmod}u) * {xs}u, y + s * {rows}u, {rows}u, g - s * per, per, lane); }} }}\n")
 }
 
 /// gathered expert bodies: gate|up rows per expert block (R=1), down slices (Q38_EDN_R, default 4)

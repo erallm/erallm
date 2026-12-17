@@ -718,37 +718,7 @@ fn wave6c_epilogue_tiles_are_bank_conflict_free() {
     }
 }
 
-/// Offline `xcrun metal` with the `check_hygiene.sh` flags; `None` when the toolchain is absent.
-pub(super) fn offline_compile(path: &std::path::Path) -> Option<(bool, String)> {
-    let probe = std::process::Command::new("xcrun")
-        .args(["-sdk", "macosx", "--find", "metal"])
-        .output()
-        .ok()?;
-    if !probe.status.success() {
-        return None;
-    }
-    let out = std::process::Command::new("xcrun")
-        .args([
-            "-sdk",
-            "macosx",
-            "metal",
-            "-std=metal3.2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-fno-fast-math",
-        ])
-        .arg("-c")
-        .arg(path)
-        .arg("-o")
-        .arg(path.with_extension("air"))
-        .output()
-        .ok()?;
-    Some((
-        out.status.success(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    ))
-}
+pub(super) use crate::tests_offline_metal::compile as offline_compile;
 
 #[test]
 fn wave6c_library_compiles_offline_for_both_presets() {

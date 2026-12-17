@@ -443,34 +443,6 @@ fn wave6b_msl_structure_and_baseline_isolation() {
     }
 }
 
-/// Offline `xcrun metal` with `std`/flags; `None` when the toolchain is absent.
-fn offline_compile(
-    path: &std::path::Path,
-    std_flag: &str,
-    extra: &[&str],
-) -> Option<(bool, String)> {
-    let probe = std::process::Command::new("xcrun")
-        .args(["-sdk", "macosx", "--find", "metal"])
-        .output()
-        .ok()?;
-    if !probe.status.success() {
-        return None;
-    }
-    let out = std::process::Command::new("xcrun")
-        .args(["-sdk", "macosx", "metal", std_flag, "-Wall", "-Werror"])
-        .args(extra)
-        .arg("-c")
-        .arg(path)
-        .arg("-o")
-        .arg(path.with_extension(format!("{}.air", &std_flag[5..])))
-        .output()
-        .ok()?;
-    Some((
-        out.status.success(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    ))
-}
-
 #[test]
 fn wave6b_library_compiles_offline_for_both_presets() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -491,21 +463,42 @@ fn wave6b_library_compiles_offline_for_both_presets() {
         }
         let frt_path = dir.join(format!("frt1_{name}"));
         std::fs::write(&frt_path, frt_src).unwrap();
+        const MSL32_FLAGS: &[&str] = &[
+            "-std=metal3.2",
+            "-Wall",
+            "-Werror",
+            "-Wextra",
+            "-fno-fast-math",
+        ];
+        const MSL31_FLAGS: &[&str] = &["-std=metal3.1", "-Wall", "-Werror", "-ferror-limit=0"];
         // check_hygiene.sh flags: zero warnings / errors.
-        match offline_compile(&path, "-std=metal3.2", &["-Wextra", "-fno-fast-math"]) {
+        match crate::tests_offline_metal::compile_with(
+            &path,
+            MSL32_FLAGS,
+            &path.with_extension("metal3.2.air"),
+        ) {
             None => {
                 eprintln!("note: xcrun metal unavailable; skipped offline compile of {name}");
                 continue;
             }
             Some((ok, stderr)) => assert!(ok && stderr.is_empty(), "{name} metal3.2: {stderr}"),
         }
-        let (fok, ferr) =
-            offline_compile(&frt_path, "-std=metal3.2", &["-Wextra", "-fno-fast-math"]).unwrap();
+        let (fok, ferr) = crate::tests_offline_metal::compile_with(
+            &frt_path,
+            MSL32_FLAGS,
+            &frt_path.with_extension("metal3.2.air"),
+        )
+        .unwrap();
         assert!(fok && ferr.is_empty(), "frt1_{name} metal3.2: {ferr}");
         // metal3.1 -Wall -Werror: the baseline stq.metal prefix needs MSL 3.2 (seq_cst `atomic_thread_fence`), so
         // only require that no diagnostic points into the appended Wave 6B text.
         let base_lines = crate::stq_kern::stq_msl_for(&cfg).lines().count();
-        let (_, stderr) = offline_compile(&path, "-std=metal3.1", &["-ferror-limit=0"]).unwrap();
+        let (_, stderr) = crate::tests_offline_metal::compile_with(
+            &path,
+            MSL31_FLAGS,
+            &path.with_extension("metal3.1.air"),
+        )
+        .unwrap();
         for l in stderr
             .lines()
             .filter(|l| l.contains(name) && (l.contains(": error:") || l.contains(": warning:")))

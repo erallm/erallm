@@ -81,15 +81,9 @@ impl<'a> Enc<'a> {
         );
         self.ian.set(n + 1); // 0 = off
     }
-    pub fn mact_off(&self) {
-        self.ian.set(0)
-    }
     /// the k_mact state of another encoder of the same step (classes registered after its k_mact stay direct)
     pub fn mact_state(&self) -> usize {
         self.ian.get()
-    }
-    pub fn mact_set(&self, v: usize) {
-        self.ian.set(v)
     }
     /// R51 S2: the indirect-args offset of token t's (x, y) dispatch when it is masked by this step's k_mact
     pub fn ia_gate(&self, t: usize, x: usize, y: usize) -> Option<u64> {

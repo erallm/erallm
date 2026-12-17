@@ -92,38 +92,6 @@ fn wave4_k6_kernels_stay_out_of_the_baseline_stq_library() {
     }
 }
 
-/// Offline `xcrun metal` with the `check_hygiene.sh` flags; returns `None` when the toolchain is absent.
-fn offline_compile(path: &std::path::Path) -> Option<(bool, String)> {
-    let probe = std::process::Command::new("xcrun")
-        .args(["-sdk", "macosx", "--find", "metal"])
-        .output()
-        .ok()?;
-    if !probe.status.success() {
-        return None;
-    }
-    let out = std::process::Command::new("xcrun")
-        .args([
-            "-sdk",
-            "macosx",
-            "metal",
-            "-std=metal3.2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-        ])
-        .arg("-fno-fast-math")
-        .arg("-c")
-        .arg(path)
-        .arg("-o")
-        .arg(path.with_extension("air"))
-        .output()
-        .ok()?;
-    Some((
-        out.status.success(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    ))
-}
-
 #[test]
 fn wave4_libraries_compile_offline_with_zero_warnings() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -143,7 +111,7 @@ fn wave4_libraries_compile_offline_with_zero_warnings() {
     for (name, src) in libs {
         let path = dir.join(name);
         std::fs::write(&path, src).unwrap();
-        match offline_compile(&path) {
+        match crate::tests_offline_metal::compile(&path) {
             None => eprintln!("note: xcrun metal unavailable; skipped offline compile of {name}"),
             Some((ok, stderr)) => assert!(ok && stderr.is_empty(), "{name}: {stderr}"),
         }

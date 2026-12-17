@@ -367,9 +367,10 @@ pub(super) fn glue_ab_of(k: &str) -> u8 {
     }
 }
 
-// ---------------------------------------------------------------- R81 EOS stop (gen / mtpgen)
-/// the process EOS ids (empty = no EOS stop). Set once by the gen / mtpgen CLI (default on, `--ignore-eos` /
-/// Q38_IGNORE_EOS=1 off); every other caller of gen_x / gen_mtp_x keeps fixed-length decode.
+// ---------------------------------------------------------------- R81 EOS stop
+/// Process-wide EOS stop token ids (empty = no EOS stop). `run/decode.rs` (still called by
+/// `run/kprof.rs`) reads `eos_ids()`, so this state stays live; `set_eos` currently has no caller
+/// in this repository (originally set by the retired `gen` / `mtpgen` CLI).
 static EOS_STOP_IDS: std::sync::RwLock<Vec<u32>> = std::sync::RwLock::new(Vec::new());
 pub fn set_eos(ids: Vec<u32>) {
     *EOS_STOP_IDS.write().unwrap_or_else(|e| e.into_inner()) = ids;
