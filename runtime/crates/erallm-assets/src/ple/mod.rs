@@ -36,7 +36,7 @@ pub const Q4PLES1_PAGE_ALIGN: usize = 16_384;
 mod hasher;
 pub use hasher::{
     decode_q4ples1_row_bf16_u16, f32_to_bf16_u16, f32_to_fp8_e4m3fn, fp8_e4m3fn_to_f32, ieee_crc32,
-    PleTokenHasher,
+    plan_code_shards_checked, CodeShardPlanError, PleTokenHasher,
 };
 
 /// Parsed binary header + shared per-head metadata for canonical `Q4PLES1\0` split-plane tables.
@@ -252,12 +252,6 @@ fn parse_fixed_ple_header(path: &Path, bytes: &[u8], file_len: u64) -> Result<Fi
     if trellis_digest != TRELLIS_W15_DIGEST_U32 {
         return Err(FormatError::Contract(format!(
             "{}: Q4PLES1 trellis_digest 0x{trellis_digest:08x} != expected 0x{TRELLIS_W15_DIGEST_U32:08x}",
-            path.display()
-        )));
-    }
-    if !weight_scale.is_finite() || weight_scale <= 0.0 {
-        return Err(FormatError::Contract(format!(
-            "{}: Q4PLES1 invalid weight_scale={weight_scale}",
             path.display()
         )));
     }
@@ -555,39 +549,29 @@ impl PleMmapView {
 
 /// Compute `(shard_rows, num_shards)` for sharding a `codes` plane across `1..=8` `< 3.6 GB` shards.
 pub fn plan_code_shards(total_rows: usize, code_bytes: usize) -> Result<(usize, usize)> {
-    if total_rows > u32::MAX as usize {
-        return Err(FormatError::Contract(format!(
-            "Q4PLES1 total_rows={total_rows} exceeds 32-bit row index limit {}",
-            u32::MAX
-        )));
-    }
-    let total_codes = total_rows.checked_mul(code_bytes).ok_or_else(|| {
-        FormatError::Contract("plan_code_shards: total codes bytes overflow".into())
-    })?;
-    let shard_rows = if total_codes <= Q4PLES1_MAX_SHARD_BYTES {
-        total_rows.max(1)
-    } else {
-        let raw = Q4PLES1_MAX_SHARD_BYTES / code_bytes;
-        let aligned = (raw / Q4PLES1_PAGE_ALIGN) * Q4PLES1_PAGE_ALIGN;
-        if aligned == 0 {
-            return Err(FormatError::Contract(format!(
-                "code_bytes={code_bytes} too large for page-aligned shard"
-            )));
-        }
-        aligned
-    };
-    if (shard_rows as u64).saturating_mul(code_bytes as u64) > u32::MAX as u64 {
-        return Err(FormatError::Contract(format!(
-            "Q4PLES1 shard byte extent ({shard_rows} * {code_bytes}) exceeds 32-bit offset"
-        )));
-    }
-    let num_shards = total_rows.max(1).div_ceil(shard_rows);
-    if num_shards > Q4PLES1_MAX_SHARDS {
-        return Err(FormatError::Contract(format!(
-            "Q4PLES1 requires {num_shards} shards (> max {Q4PLES1_MAX_SHARDS})"
-        )));
-    }
-    Ok((shard_rows, num_shards))
+    plan_code_shards_checked(total_rows, code_bytes).map_err(|err| {
+        FormatError::Contract(match err {
+            CodeShardPlanError::RowIndexOverflow { total_rows } => format!(
+                "Q4PLES1 total_rows={total_rows} exceeds 32-bit row index limit {}",
+                u32::MAX
+            ),
+            CodeShardPlanError::TotalBytesOverflow => {
+                "plan_code_shards: total codes bytes overflow".into()
+            }
+            CodeShardPlanError::CodeBytesTooLarge { code_bytes } => {
+                format!("code_bytes={code_bytes} too large for page-aligned shard")
+            }
+            CodeShardPlanError::ShardExtentOverflow {
+                shard_rows,
+                code_bytes,
+            } => format!(
+                "Q4PLES1 shard byte extent ({shard_rows} * {code_bytes}) exceeds 32-bit offset"
+            ),
+            CodeShardPlanError::TooManyShards { num_shards, .. } => {
+                format!("Q4PLES1 requires {num_shards} shards (> max {Q4PLES1_MAX_SHARDS})")
+            }
+        })
+    })
 }
 
 /// RAM-resident O(1) memory-mapped `Q4PLES1\0` PLE table.

@@ -431,3 +431,157 @@ fn stq_affine_gs_inference() {
         Some((128, 8))
     );
 }
+
+#[test]
+fn stq_host_primitives_pin_perm_half_edges_and_hash_decode() {
+    // 1. TENSOR_CORE_PERM is a bijection matching the 16x16 tensor-core coordinate formula.
+    let mut seen = [false; 256];
+    for th in 0..32usize {
+        let (r0, c0) = ((th % 4) * 2, th / 4);
+        let coords = [
+            (r0, c0),
+            (r0 + 1, c0),
+            (r0 + 8, c0),
+            (r0 + 9, c0),
+            (r0, c0 + 8),
+            (r0 + 1, c0 + 8),
+            (r0 + 8, c0 + 8),
+            (r0 + 9, c0 + 8),
+        ];
+        for (j, (r, c)) in coords.into_iter().enumerate() {
+            let v = TENSOR_CORE_PERM[th * 8 + j] as usize;
+            assert_eq!(v, r * 16 + c);
+            seen[v] = true;
+        }
+    }
+    assert!(seen.into_iter().all(|x| x));
+
+    // 2. Signed zero, NaN payloads, round-to-nearest-even ties (normal + subnormal), overflow, underflow.
+    assert_eq!(f16_to_f32(0x0000).to_bits(), 0x0000_0000);
+    assert_eq!(f16_to_f32(0x8000).to_bits(), 0x8000_0000);
+    assert_eq!(f32_to_f16(0.0f32), 0x0000);
+    assert_eq!(f32_to_f16(-0.0f32), 0x8000);
+    for nan_h in [0x7C01u16, 0x7E00, 0x7FFF, 0xFC01, 0xFE55, 0xFFFF] {
+        let sign = ((nan_h as u32) & 0x8000) << 16;
+        let frac = (nan_h & 0x03FF) as u32;
+        assert_eq!(
+            f16_to_f32(nan_h).to_bits(),
+            sign | 0x7FC0_0000 | (frac << 13)
+        );
+        assert_eq!(f32_to_f16(f16_to_f32(nan_h)), nan_h | 0x0200);
+    }
+    // Normal RNE ties: 1.0 + 0.5 ULP -> even (0x3C00), 1.0 + 1.5 ULP -> even (0x3C02).
+    assert_eq!(f32_to_f16(1.0 + 2.0f32.powi(-11)), 0x3C00);
+    assert_eq!(f32_to_f16(1.0 + 3.0 * 2.0f32.powi(-11)), 0x3C02);
+    // Subnormal RNE ties: 0.5 * 2^-24 -> +0.0 (even 0), 1.5 * 2^-24 -> 2 * 2^-24 (even 2).
+    assert_eq!(f32_to_f16(2.0f32.powi(-25)), 0x0000);
+    assert_eq!(f32_to_f16(3.0 * 2.0f32.powi(-25)), 0x0002);
+    assert_eq!(f32_to_f16(-2.0f32.powi(-30)), 0x8000);
+    assert_eq!(f32_to_f16(65536.0f32), 0x7C00);
+    assert_eq!(f32_to_f16(-65536.0f32), 0xFC00);
+    assert_eq!(bf16_to_f32(0x3F80), 1.0f32);
+    assert_eq!(bf16_to_f32(0xBF80), -1.0f32);
+
+    // 3. Pair lookup boundaries, length diagnostic, and 15-bit codeword masking.
+    assert_eq!(trellis_w15_pair(14), None);
+    assert_eq!(trellis_w15_pair(17), None);
+    assert_eq!(trellis_w15_pair(130), None);
+    let (mult, mask) = trellis_w15_pair(64).expect("n=64 pair");
+    assert_eq!(
+        decode_hash_mask_w15(0x1234, mult, mask),
+        decode_hash_mask_w15(0x9234, mult, mask)
+    );
+    assert_eq!(
+        verify_trellis_w15_table(&TRELLIS_W15[..56], TRELLIS_W15_DIGEST).unwrap_err(),
+        "trellis-w15 table length 56 != 57"
+    );
+}
+
+#[test]
+fn stq_rope_bit_exact_with_runtime_and_preserves_precedence() {
+    let cases = [
+        RopeConfig::Default {
+            theta: 1e7,
+            rot_dim: 64,
+        },
+        RopeConfig::Yarn {
+            theta: 1e7,
+            rot_dim: 64,
+            factor: 4.0,
+            original_max_position_embeddings: 262_144,
+            beta_fast: 32.0,
+            beta_slow: 1.0,
+            mscale: 1.138_629_436_111_989,
+        },
+        RopeConfig::Yarn {
+            theta: 1e7,
+            rot_dim: 64,
+            factor: 1.0,
+            original_max_position_embeddings: 262_144,
+            beta_fast: 32.0,
+            beta_slow: 1.0,
+            mscale: 1.0,
+        },
+    ];
+    for cfg in &cases {
+        let rt = match *cfg {
+            RopeConfig::Default { theta, rot_dim } => {
+                erallm_runtime::RopeConfig::Default { theta, rot_dim }
+            }
+            RopeConfig::Yarn {
+                theta,
+                rot_dim,
+                factor,
+                original_max_position_embeddings,
+                beta_fast,
+                beta_slow,
+                mscale,
+            } => erallm_runtime::RopeConfig::Yarn {
+                theta,
+                rot_dim,
+                factor,
+                original_max_position_embeddings,
+                beta_fast,
+                beta_slow,
+                mscale,
+            },
+        };
+        assert_eq!(cfg.rot_dim(), rt.rot_dim());
+        assert_eq!(cfg.theta().to_bits(), rt.theta().to_bits());
+        assert_eq!(cfg.mscale().to_bits(), rt.mscale().to_bits());
+        assert_eq!(cfg.is_yarn(), rt.is_yarn());
+        assert_eq!(cfg.ramp_bounds(), rt.ramp_bounds());
+        let lhs: Vec<u64> = cfg.inv_freq().into_iter().map(f64::to_bits).collect();
+        let rhs: Vec<u64> = rt.inv_freq().into_iter().map(f64::to_bits).collect();
+        assert_eq!(lhs, rhs);
+    }
+
+    // Preserve nested `rope_parameters.partial_rotary_factor` precedence over outer field.
+    let nested_wins = serde_json::json!({
+        "text_config": {
+            "head_dim": 256,
+            "partial_rotary_factor": 0.5,
+            "rope_parameters": {
+                "rope_type": "default",
+                "partial_rotary_factor": 0.25
+            }
+        }
+    });
+    assert_eq!(RopeConfig::from_topology_json(&nested_wins).rot_dim(), 64);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic]
+fn stq_rope_zero_half_dim_yarn_preserves_legacy_underflow() {
+    let cfg = RopeConfig::Yarn {
+        theta: 1e7,
+        rot_dim: 0,
+        factor: 4.0,
+        original_max_position_embeddings: 262_144,
+        beta_fast: 32.0,
+        beta_slow: 1.0,
+        mscale: 1.138_629_436_111_989,
+    };
+    let _ = cfg.ramp_bounds();
+}

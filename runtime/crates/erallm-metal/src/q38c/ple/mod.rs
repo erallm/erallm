@@ -58,26 +58,7 @@ pub const Q4PLES1_MAX_SHARDS: usize = 8;
 /// Apple Silicon VM page alignment for zero-copy `new_buffer_with_bytes_no_copy`.
 pub const Q4PLES1_PAGE_ALIGN: usize = 16384;
 
-/// Standard IEEE 802.3 CRC32 (matches Python `zlib.crc32(data) & 0xFFFFFFFF`).
-pub fn ieee_crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
-        }
-    }
-    !crc
-}
-
-/// Round `f32` to nearest-even BF16 `u16` (matches `q4_35b_ple_compress.py::f32_to_bf16_u16` & MSL `rbf`).
-#[inline]
-pub fn f32_to_bf16_u16(x: f32) -> u16 {
-    let u = x.to_bits();
-    let rb = 0x7FFFu32 + ((u >> 16) & 1u32);
-    (u.wrapping_add(rb) >> 16) as u16
-}
+pub use erallm_assets::ple::{f32_to_bf16_u16, f32_to_fp8_e4m3fn, fp8_e4m3fn_to_f32, ieee_crc32};
 
 /// Round `f32` to nearest-even BF16 and return as exact `f32` (matches MSL `stq_rbf`).
 #[inline]
@@ -105,53 +86,6 @@ pub fn validate_ple_head_dim(
 pub fn manifest_ple_path(checkpoint_dir: &Path) -> Result<Option<PathBuf>, String> {
     erallm_runtime::checkpoint::manifest_ple_path(checkpoint_dir)
         .map_err(|e| format!("PLE manifest {}: {e}", checkpoint_dir.display()))
-}
-
-/// Exact OCP FP8 E4M3FN (`1-4-3`, bias `7`, max `448.0`, no Inf, `0x7F`/`0xFF` NaN -> `0.0`) decode to `f32`.
-/// Bit-identical to `stq_fp8_e4m3fn_to_f32` in `stq_kern.rs`.
-#[inline]
-pub fn fp8_e4m3fn_to_f32(b: u8) -> f32 {
-    let u = b as u32;
-    let sgn = (u & 0x80) << 24;
-    let exp = (u >> 3) & 0xF;
-    let man = u & 7;
-    if exp == 0 {
-        let v = (man as f32) * (1.0f32 / 512.0f32);
-        return if (u & 0x80) != 0 { -v } else { v };
-    }
-    if exp == 15 && man == 7 {
-        return 0.0;
-    }
-    f32::from_bits(sgn | ((exp + 120) << 23) | (man << 20))
-}
-
-/// Nearest-value OCP FP8 E4M3FN encoder (matches `encode_fp8_mean_vec` in `q4_35b_ple_compress.py`).
-#[allow(dead_code)]
-pub fn f32_to_fp8_e4m3fn(x: f32) -> u8 {
-    if !x.is_finite() || x == 0.0 {
-        return if x.is_sign_negative() && x == 0.0 {
-            0x80
-        } else {
-            0x00
-        };
-    }
-    let neg = x < 0.0;
-    let ax = x.abs().min(448.0);
-    let mut best_u = 0u8;
-    let mut best_err = f32::INFINITY;
-    for u in 0u8..=126u8 {
-        let val = fp8_e4m3fn_to_f32(u);
-        let err = (ax - val).abs();
-        if err < best_err {
-            best_err = err;
-            best_u = u;
-        }
-    }
-    if neg {
-        best_u | 0x80
-    } else {
-        best_u
-    }
 }
 
 /// Binary header + shared per-head metadata for canonical split-plane trellis-w15 PLE (`Q4PLES1\0`).
@@ -297,12 +231,6 @@ impl Q4Ples1Header {
         if trellis_digest != Q4PLES1_DIGEST_U32 {
             return Err(format!(
                 "{}: Q4PLES1 trellis_digest 0x{trellis_digest:08x} != expected 0x{Q4PLES1_DIGEST_U32:08x}",
-                path.display()
-            ));
-        }
-        if !weight_scale.is_finite() || weight_scale <= 0.0 {
-            return Err(format!(
-                "{}: Q4PLES1 invalid weight_scale={weight_scale}",
                 path.display()
             ));
         }
