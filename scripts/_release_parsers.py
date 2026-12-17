@@ -128,14 +128,15 @@ def _parse_citation_top_level(text: str, label: str) -> dict[str, tuple[int, int
             if ind_s.startswith(("'", '"')):
                 quote = _scan_yaml_quote(ind_s, None)
             continue
-        m = re.match(r'^(?:([A-Za-z0-9_-]+)|"([^"\\\r\n]+)"|\'([^\'\r\n]+)\')[ \t]*:(.*)$', body)
-        if not m:
-            if body.startswith(("'", '"')):
-                quote = _scan_yaml_quote(body, None)
+        if body.startswith(('"', "'")):
+            if re.match(r'^(?:"(?:\\.|[^"\\\r\n])*"|\'(?:\'\'|[^\'\r\n])*\')[ \t]*:', body):
+                raise ValueError(f"{label}: quoted top-level key is not supported")
+            quote = _scan_yaml_quote(body, None)
             continue
-        key = m.group(1) or m.group(2) or m.group(3)
-        assert key is not None
-        rest = m.group(4)
+        m = re.match(r"^([A-Za-z0-9_-]+)[ \t]*:(.*)$", body)
+        if not m:
+            continue
+        key, rest = m.group(1), m.group(2)
         if key in fields:
             raise ValueError(f"{label}: duplicate top-level key `{key}`")
         fields[key] = (line_start, pos, rest)

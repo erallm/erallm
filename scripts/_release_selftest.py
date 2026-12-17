@@ -255,20 +255,24 @@ def run_self_test(rel_mod: Any) -> int:
             lambda: rel_mod.extract_init_version('__version__ = "0.1.0"\nfrom x import *\n', "m"),
             "non-literal or dynamic",
         )
-        # Duplicate top-level CITATION.cff version key (bare or quoted) must fail; apostrophes
-        # inside plain YAML scalars must pass.
+        # Duplicate or quoted top-level CITATION.cff keys must fail; apostrophes inside plain
+        # YAML scalars must pass.
         _expect_val_err(
             lambda: rel_mod.parse_citation_version(
                 'version: "0.1.0"\nversion: "0.1.0"\n', "CITATION.cff"
             ),
             "duplicate top-level key",
         )
-        _expect_val_err(
-            lambda: rel_mod.parse_citation_version(
-                '"version": "0.1.3"\nversion: "0.1.0"\n', "CITATION.cff"
-            ),
-            "duplicate top-level key",
-        )
+        for bad_cff in (
+            '"version": "0.1.3"\nversion: "0.1.0"\n',
+            '\'version\': "0.1.3"\nversion: "0.1.0"\n',
+            '"vers\\u0069on": "0.1.3"\nversion: "0.1.0"\n',
+            '"version": "0.1.0"\n',
+        ):
+            _expect_val_err(
+                lambda s=bad_cff: rel_mod.parse_citation_version(s, "CITATION.cff"),
+                "quoted top-level key",
+            )
         assert (
             rel_mod.parse_citation_version(
                 'message: Please cite the project\'s authors.\nversion: "0.1.0"\n', "CITATION.cff"
