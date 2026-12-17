@@ -108,6 +108,16 @@ def build_launch_spec(
         )
     if packed_experts_dir is not None and stage not in ("dense", "all"):
         raise ValueError("--packed-experts-dir is only supported with --stage dense or --stage all")
+    v2_atomic_all = (
+        stage == "all"
+        and cfg.schema_version == UNIFIED_SCHEMA_VERSION
+        and not cfg.dense.no_assemble
+    )
+    if packed_experts_dir is not None and v2_atomic_all:
+        raise ValueError(
+            "--packed-experts-dir is unsupported with unified atomic --stage all "
+            "(use --stage dense or --stage export --experts-dir)"
+        )
 
     forbidden = cfg.forbidden_write_roots()
     allowed_w = cfg.site_allowed_write_roots
@@ -167,11 +177,6 @@ def build_launch_spec(
         }
         inproc_stages.append("allocate")
 
-    v2_atomic_all = (
-        stage == "all"
-        and cfg.schema_version == UNIFIED_SCHEMA_VERSION
-        and not cfg.dense.no_assemble
-    )
     if stage in ("dense", "all") and not v2_atomic_all:
         sb_job = check_write_dest(
             job_dir if job_dir is not None else (out_p / "stage_b_job"),
@@ -403,18 +408,27 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.dry_run:
         out_spec = (
-            _public_bpw_dry_run_spec(spec, resolved_preset, cfg, _cli_arm_overrides(args))
-            if resolved_preset is not None
+            _public_bpw_dry_run_spec(
+                spec,
+                resolved_preset,
+                cfg,
+                _cli_arm_overrides(args),
+                resolved_unified=resolved_unified,
+            )
+            if (resolved_preset is not None or resolved_unified is not None)
             else spec
         )
-        if resolved_unified is not None:
-            out_spec = {
-                **out_spec,
-                "unified_policy": resolved_unified.to_dict(),
-                "policy_fingerprint": resolved_unified.fingerprint(),
-            }
         print(json.dumps(out_spec, indent=2, allow_nan=False))
         return 0
+
+    def _pub(payload: dict[str, Any]) -> dict[str, Any]:
+        return _with_public_preset(
+            payload,
+            resolved_preset,
+            cfg,
+            _cli_arm_overrides(args),
+            resolved_unified=resolved_unified,
+        )
 
     if stage == "allocate" and cfg.allocation.mode == "inline":
         eff_costs = args.costs_dir if args.costs_dir is not None else cfg.allocation.costs_dir
@@ -426,13 +440,7 @@ def main(argv: list[str] | None = None) -> int:
                 layers=args.layers,
                 fisher_summary_json=args.fisher_summary_json,
             )
-            print(
-                json.dumps(
-                    _with_public_preset(res, resolved_preset, cfg, _cli_arm_overrides(args)),
-                    indent=2,
-                    allow_nan=False,
-                )
-            )
+            print(json.dumps(_pub(res), indent=2, allow_nan=False))
             return 0
         raise ValueError("inline --stage allocate requires --costs-dir or allocation.costs_dir")
 
@@ -451,7 +459,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(
                 json.dumps(
-                    _with_public_preset(
+                    _pub(
                         {
                             "ok": True,
                             "fingerprint": cfg.fingerprint(),
@@ -465,10 +473,7 @@ def main(argv: list[str] | None = None) -> int:
                                 if args.stop_after is not None
                                 else {}
                             ),
-                        },
-                        resolved_preset,
-                        cfg,
-                        _cli_arm_overrides(args),
+                        }
                     ),
                     indent=2,
                     allow_nan=False,
@@ -485,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(
                 json.dumps(
-                    _with_public_preset(
+                    _pub(
                         {
                             "ok": True,
                             "fingerprint": cfg.fingerprint(),
@@ -494,10 +499,7 @@ def main(argv: list[str] | None = None) -> int:
                             "out_dir": spec["out_dir"],
                             "total_units": res["total_units"],
                             "backends": res["backends"],
-                        },
-                        resolved_preset,
-                        cfg,
-                        _cli_arm_overrides(args),
+                        }
                     ),
                     indent=2,
                     allow_nan=False,
@@ -523,7 +525,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(
                 json.dumps(
-                    _with_public_preset(
+                    _pub(
                         {
                             "ok": True,
                             "fingerprint": cfg.fingerprint(),
@@ -532,10 +534,7 @@ def main(argv: list[str] | None = None) -> int:
                             "out_dir": spec["out_dir"],
                             "dense_job_dir": sb_info["job_dir"],
                             "backends": res["backends"],
-                        },
-                        resolved_preset,
-                        cfg,
-                        _cli_arm_overrides(args),
+                        }
                     ),
                     indent=2,
                     allow_nan=False,
@@ -553,15 +552,7 @@ def main(argv: list[str] | None = None) -> int:
                     force=args.force,
                     driver_mod=driver,
                 )
-                print(
-                    json.dumps(
-                        _with_public_preset(
-                            payload, resolved_preset, cfg, _cli_arm_overrides(args)
-                        ),
-                        indent=2,
-                        allow_nan=False,
-                    )
-                )
+                print(json.dumps(_pub(payload), indent=2, allow_nan=False))
                 return 0
             sb_info = spec["inprocess_dense"]
             raw_out_p = Path(eff_out_dir).expanduser()
@@ -604,7 +595,7 @@ def main(argv: list[str] | None = None) -> int:
                 backends_all = _merge_backends(backends_all, res_sb["backends"])
             print(
                 json.dumps(
-                    _with_public_preset(
+                    _pub(
                         {
                             "ok": True,
                             "fingerprint": cfg.fingerprint(),
@@ -613,10 +604,7 @@ def main(argv: list[str] | None = None) -> int:
                             "out_dir": spec["out_dir"],
                             "dense_job_dir": sb_info["job_dir"],
                             "backends": backends_all,
-                        },
-                        resolved_preset,
-                        cfg,
-                        _cli_arm_overrides(args),
+                        }
                     ),
                     indent=2,
                     allow_nan=False,
@@ -644,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(
                 json.dumps(
-                    _with_public_preset(
+                    _pub(
                         {
                             "ok": True,
                             "fingerprint": cfg.fingerprint(),
@@ -653,10 +641,7 @@ def main(argv: list[str] | None = None) -> int:
                             "out_dir": ex_info["out_dir"],
                             "verdict": res["stage_d"]["verdict"],
                             "backends": res["backends"],
-                        },
-                        resolved_preset,
-                        cfg,
-                        _cli_arm_overrides(args),
+                        }
                     ),
                     indent=2,
                     allow_nan=False,

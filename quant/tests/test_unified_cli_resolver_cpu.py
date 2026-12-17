@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -16,7 +19,6 @@ from erallm_quant.config import (
     UNIFIED_SCHEMA_VERSION,
 )
 from erallm_quant.policy import (
-    PLE_ARM_BY_BITS,
     UNIFIED_POLICY_TABLE,
     build_unified_recipe_dict,
     resolve_recipe,
@@ -94,6 +96,7 @@ def test_presets_unified_cli_lists_all_four_operating_points_cleanly(
         "exp_u_ref",
         "exp_units_run",
         "exp_ple_bits",
+        "exp_ple_arm",
         "exp_trunk_codec",
         "exp_aux_codec",
         "exp_bf16_prefix",
@@ -108,6 +111,7 @@ def test_presets_unified_cli_lists_all_four_operating_points_cleanly(
             2384,
             2384,
             3,
+            "u_3p10_f3",
             "trellis-w15",
             "affine",
             0,
@@ -121,6 +125,7 @@ def test_presets_unified_cli_lists_all_four_operating_points_cleanly(
             3136,
             3072,
             4,
+            "u_4p10_f4",
             "trellis-w15",
             "affine",
             0,
@@ -134,6 +139,7 @@ def test_presets_unified_cli_lists_all_four_operating_points_cleanly(
             3584,
             3584,
             5,
+            "u_5p10_f5",
             "affine",
             "raw",
             6,
@@ -147,6 +153,7 @@ def test_presets_unified_cli_lists_all_four_operating_points_cleanly(
             4480,
             4480,
             6,
+            "u_6p10_f6",
             "affine",
             "raw",
             6,
@@ -164,6 +171,7 @@ def test_unified_cli_validate_plan_and_dry_run_bind_all_four_operating_points(
     exp_u_ref: int,
     exp_units_run: int,
     exp_ple_bits: int,
+    exp_ple_arm: str,
     exp_trunk_codec: str,
     exp_aux_codec: str,
     exp_bf16_prefix: int,
@@ -179,7 +187,7 @@ def test_unified_cli_validate_plan_and_dry_run_bind_all_four_operating_points(
     assert cfg.allocation.cross_layer is not None
     assert cfg.allocation.cross_layer.u_ref == exp_u_ref
     assert cfg.dense.ple_bits == exp_ple_bits
-    assert cfg.dense.ple_arm == PLE_ARM_BY_BITS[exp_ple_bits]
+    assert cfg.dense.ple_arm == exp_ple_arm
     assert cfg.dense.trunk_codec == exp_trunk_codec
     assert cfg.dense.aux_codec == exp_aux_codec
     assert cfg.dense.bf16_prefix_layers == exp_bf16_prefix
@@ -204,8 +212,12 @@ def test_unified_cli_validate_plan_and_dry_run_bind_all_four_operating_points(
     plan_out = json.loads(capsys.readouterr().out)
     assert plan_out["fingerprint"] == cfg.fingerprint()
     assert plan_out["policy_fingerprint"] == resolved.fingerprint()
+    assert plan_out["stages"] == ["experts", "export"]
+    assert plan_out["units_total"] == exp_units_run * 40
+    assert plan_out["cross_layer_u_ref"] == exp_u_ref
+    assert plan_out["cross_layer_units_total"] == exp_u_ref * 40
 
-    # 3. `run --bpw <X.Y> --unified --stage all --dry-run`
+    # 3. `run --bpw <X.Y> --unified --stage all --dry-run` (redacted public payload)
     out_ckpt = Path(sv["candidate_root"]) / f"ckpt_{exp_variant}"
     assert (
         cli.main(
@@ -226,14 +238,20 @@ def test_unified_cli_validate_plan_and_dry_run_bind_all_four_operating_points(
         == 0
     )
     dry_raw = capsys.readouterr().out
+    assert config.find_forbidden_public_terms(dry_raw) == []
+    assert exp_ple_arm not in dry_raw
     dry = json.loads(dry_raw)
+    assert dry["variant"] == exp_variant
+    assert dry["preset_id"] == exp_variant
     assert dry["inprocess_stages"] == ["experts", "export"]
     assert dry["fingerprint"] == cfg.fingerprint()
     assert dry["policy_fingerprint"] == resolved.fingerprint()
+    assert "expert_variant" not in dry["inprocess_export"]
+    assert "ple_variant" not in dry["inprocess_export"]
     assert dry["inprocess_export"]["policy"]["ple_bits"] == exp_ple_bits
     assert dry["inprocess_export"]["policy"]["trunk_codec"] == exp_trunk_codec
     assert dry["inprocess_export"]["policy"]["bf16_prefix_layers"] == exp_bf16_prefix
-    assert dry["inprocess_export"]["reuse_ple_bin"] is None
+    assert dry["inprocess_export"]["reuse_ple_configured"] is False
 
 
 def test_unified_cli_calib_bundles_and_determinism(
@@ -375,3 +393,105 @@ def test_unified_cli_rejects_invalid_flag_combinations_and_unsupported_bpw(tmp_p
                 str(site_p),
             ]
         )
+
+
+def test_v2_atomic_all_rejects_out_dir_inside_job_dir_and_packed_experts_dir(
+    tmp_path: Path,
+) -> None:
+    site_p, sv = _make_site(tmp_path)
+    job_dir = Path(sv["candidate_root"]) / "shared_job"
+    out_inside = job_dir / "experts"
+    with pytest.raises(ValueError, match="must not be inside job_dir"):
+        cli.main(
+            [
+                "run",
+                "--bpw",
+                "4.2",
+                "--unified",
+                "--site",
+                str(site_p),
+                "--job-dir",
+                str(job_dir),
+                "--out-dir",
+                str(out_inside),
+                "--stage",
+                "all",
+                "--dry-run",
+            ]
+        )
+
+    out_ok = Path(sv["candidate_root"]) / "ckpt_42"
+    with pytest.raises(ValueError, match="--packed-experts-dir is unsupported with unified atomic"):
+        cli.main(
+            [
+                "run",
+                "--bpw",
+                "4.2",
+                "--unified",
+                "--site",
+                str(site_p),
+                "--out-dir",
+                str(out_ok),
+                "--packed-experts-dir",
+                f"{sv['research_root']}/stage_a_4.2bpw",
+                "--stage",
+                "all",
+                "--dry-run",
+            ]
+        )
+
+
+def test_unified_cli_run_dispatches_atomic_all_and_redacts_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    site_p, sv = _make_site(tmp_path)
+    resolved = resolve_recipe(4.2)
+    out_ckpt = Path(sv["candidate_root"]) / "u_4p10_f4_ckpt"
+    lock_calls = 0
+
+    def _fake_lock(_cfg: Any) -> Any:
+        nonlocal lock_calls
+        lock_calls += 1
+        return nullcontext()
+
+    with (
+        mock.patch.object(cli.driver, "acquire_site_lock", side_effect=_fake_lock),
+        mock.patch.object(
+            cli.driver, "run_experts", return_value={"backends": {"triton": 2}}
+        ) as m_exp,
+        mock.patch.object(
+            cli.driver,
+            "run_export",
+            return_value={"stage_d": {"verdict": "PASS"}, "backends": {"cuda": 1}},
+        ) as m_ex,
+    ):
+        rc = cli.main(
+            [
+                "run",
+                "--bpw",
+                "4.2",
+                "--unified",
+                "--site",
+                str(site_p),
+                "--out-dir",
+                str(out_ckpt),
+                "--stage",
+                "all",
+            ]
+        )
+    assert rc == 0
+    assert lock_calls == 1
+    assert m_exp.call_count == 1 and m_ex.call_count == 1
+    assert m_exp.call_args.kwargs["acquire_lock"] is False
+    assert m_ex.call_args.kwargs["acquire_lock"] is False
+    raw = capsys.readouterr().out
+    assert config.find_forbidden_public_terms(raw) == []
+    assert "u_4p10_f4" not in raw
+    res = json.loads(raw)
+    assert res["ok"] is True
+    assert res["variant"] == "4.2bpw"
+    assert res["preset_id"] == "4.2bpw"
+    assert res["policy_fingerprint"] == resolved.fingerprint()
+    assert res["stages"] == ["experts", "export"]
+    assert res["verdict"] == "PASS"
+    assert res["out_dir"] == "<redacted>"

@@ -8,12 +8,14 @@ import json
 import os
 import tempfile
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from erallm_quant import mckp
 from erallm_quant.config import (
     SCHEMA_VERSION,
+    UNIFIED_SCHEMA_VERSION,
     AllocationEnvelopeConfig,
     PublicPresetEntry,
     RecipeConfig,
@@ -25,6 +27,36 @@ from erallm_quant.config import (
     find_forbidden_public_terms,
     validate_safe_component,
 )
+from erallm_quant.policy import ResolvedRecipe
+
+
+@dataclass(frozen=True)
+class _PublicTarget:
+    preset_id: str
+    variant: str | None
+    bpw: float | None
+    measurement_sha256: str | None
+
+
+def _public_target_for(
+    preset: PublicPresetEntry | None,
+    resolved_unified: ResolvedRecipe | None = None,
+) -> _PublicTarget | None:
+    if preset is not None:
+        return _PublicTarget(
+            preset_id=preset.preset_id,
+            variant=preset.variant,
+            bpw=preset.bpw,
+            measurement_sha256=preset.measurement_sha256,
+        )
+    if resolved_unified is not None:
+        return _PublicTarget(
+            preset_id=resolved_unified.variant,
+            variant=resolved_unified.variant,
+            bpw=None,
+            measurement_sha256=None,
+        )
+    return None
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -228,11 +260,13 @@ def run_inline_allocate(
 
 
 def _reject_export_job_inside_out(exp_job: Path, out_p: Path) -> None:
-    """Export guard: the export job dir must not be the out dir or nested inside it."""
+    """Export guard: the export job dir and out dir must not be equal or nested in either direction."""
     if exp_job == out_p or exp_job.is_relative_to(out_p):
         raise ValueError(
             f"job_dir {str(exp_job)!r} must not be equal to or inside out_dir {str(out_p)!r}"
         )
+    if out_p.is_relative_to(exp_job):
+        raise ValueError(f"out_dir {str(out_p)!r} must not be inside job_dir {str(exp_job)!r}")
 
 
 def _merge_backends(acc: dict[str, int], delta: dict[str, int]) -> dict[str, int]:
@@ -259,8 +293,12 @@ _BASE_INTERNAL_PUBLIC_TOKENS: tuple[str, ...] = (
     _EVO_PFX + "quant",
     "exp_4p00_mckp",
     "exp_3p10_loost",
-    "u_4p10_f4",
+    "u_2p10_f2",
     "u_3p10_f3",
+    "u_4p10_f4",
+    "u_4p60_f45",
+    "u_5p10_f5",
+    "u_6p10_f6",
 )
 _INTERNAL_COMPONENT_PREFIXES: tuple[str, ...] = ("q" + "s-",)
 
@@ -275,7 +313,7 @@ def _spec_arm_overrides(spec: dict[str, Any]) -> tuple[str, ...]:
 
 
 def _public_bpw_internal_tokens(
-    preset: PublicPresetEntry,
+    preset: PublicPresetEntry | _PublicTarget,
     cfg: RecipeConfig | None,
     extra_arms: Iterable[str] = (),
 ) -> tuple[str, ...]:
@@ -318,13 +356,18 @@ def _redact_public_bpw_path(val: Any, internal_tokens: tuple[str, ...]) -> Any:
 
 def _public_bpw_dry_run_spec(
     spec: dict[str, Any],
-    preset: PublicPresetEntry,
+    preset: PublicPresetEntry | None,
     cfg: RecipeConfig | None = None,
     extra_arms: Iterable[str] = (),
+    *,
+    resolved_unified: ResolvedRecipe | None = None,
 ) -> dict[str, Any]:
     """Build ADR-0004 public `--bpw` dry-run payload using `variant`/`preset_id` with zero internal names."""
+    target = _public_target_for(preset, resolved_unified)
+    if target is None:
+        return spec
     toks = _public_bpw_internal_tokens(
-        preset, cfg, (*tuple(extra_arms), *_spec_arm_overrides(spec))
+        target, cfg, (*tuple(extra_arms), *_spec_arm_overrides(spec))
     )
 
     def _red(v: Any) -> Any:
@@ -332,10 +375,10 @@ def _public_bpw_dry_run_spec(
 
     out: dict[str, Any] = {
         "dry_run": True,
-        "variant": preset.variant,
-        "preset_id": preset.preset_id,
-        "measured_bpw": preset.bpw,
-        "measurement_sha256": preset.measurement_sha256,
+        "variant": target.variant,
+        "preset_id": target.preset_id,
+        "measured_bpw": target.bpw,
+        "measurement_sha256": target.measurement_sha256,
         "fingerprint": spec["fingerprint"],
         "allocation_mode": spec["allocation_mode"],
         "stage": spec["stage"],
@@ -346,6 +389,9 @@ def _public_bpw_dry_run_spec(
     }
     if cfg is not None:
         out["policy"] = cfg.policy_summary()
+    if resolved_unified is not None:
+        out["unified_policy"] = resolved_unified.to_dict()
+        out["policy_fingerprint"] = resolved_unified.fingerprint()
     if "inprocess_experts" in spec:
         raw_e = spec["inprocess_experts"]
         alloc = raw_e["allocation"]
@@ -360,8 +406,8 @@ def _public_bpw_dry_run_spec(
                 pub_cl["fisher_summary_json"] = _red(pub_cl["fisher_summary_json"])
             pub_alloc["cross_layer"] = pub_cl
         out["inprocess_experts"] = {
-            "variant": preset.variant,
-            "preset_id": preset.preset_id,
+            "variant": target.variant,
+            "preset_id": target.preset_id,
             "layers": raw_e["layers"],
             "force": raw_e["force"],
             "allocation": pub_alloc,
@@ -370,8 +416,8 @@ def _public_bpw_dry_run_spec(
     if "inprocess_repack" in spec:
         raw_r = spec["inprocess_repack"]
         out["inprocess_repack"] = {
-            "variant": preset.variant,
-            "preset_id": preset.preset_id,
+            "variant": target.variant,
+            "preset_id": target.preset_id,
             "source": _red(raw_r["source"]),
             "pool_dir": _red(raw_r["pool_dir"]),
             "costs_dir": _red(raw_r["costs_dir"]),
@@ -383,8 +429,8 @@ def _public_bpw_dry_run_spec(
     if "inprocess_dense" in spec:
         raw_sb = spec["inprocess_dense"]
         out["inprocess_dense"] = {
-            "variant": preset.variant,
-            "preset_id": preset.preset_id,
+            "variant": target.variant,
+            "preset_id": target.preset_id,
             "job_dir": _red(raw_sb["job_dir"]),
             "out_dir": _red(raw_sb["out_dir"]),
             "packed_experts_configured": bool(raw_sb.get("packed_experts_dir")),
@@ -406,8 +452,8 @@ def _public_bpw_dry_run_spec(
     if "inprocess_export" in spec:
         raw_ex = spec["inprocess_export"]
         out["inprocess_export"] = {
-            "variant": preset.variant,
-            "preset_id": preset.preset_id,
+            "variant": target.variant,
+            "preset_id": target.preset_id,
             "experts_dir": _red(raw_ex["experts_dir"]),
             "job_dir": _red(raw_ex["job_dir"]),
             "out_dir": _red(raw_ex["out_dir"]),
@@ -424,8 +470,8 @@ def _public_bpw_dry_run_spec(
     if "inprocess_allocate" in spec:
         raw_al = spec["inprocess_allocate"]
         pub_al: dict[str, Any] = {
-            "variant": preset.variant,
-            "preset_id": preset.preset_id,
+            "variant": target.variant,
+            "preset_id": target.preset_id,
             "costs_dir": _red(raw_al["costs_dir"]),
             "layers": raw_al["layers"],
             "alloc_plan_path": _red(raw_al["alloc_plan_path"]),
@@ -448,11 +494,16 @@ def _with_public_preset(
     preset: PublicPresetEntry | None,
     cfg: RecipeConfig | None = None,
     extra_arms: Iterable[str] = (),
+    *,
+    resolved_unified: ResolvedRecipe | None = None,
 ) -> dict[str, Any]:
-    if preset is None:
+    target = _public_target_for(preset, resolved_unified)
+    if target is None:
         return payload
-    toks = _public_bpw_internal_tokens(preset, cfg, extra_arms)
-    out = {"variant": preset.variant, "preset_id": preset.preset_id, **payload}
+    toks = _public_bpw_internal_tokens(target, cfg, extra_arms)
+    out = {"variant": target.variant, "preset_id": target.preset_id, **payload}
+    if resolved_unified is not None:
+        out["policy_fingerprint"] = resolved_unified.fingerprint()
     for k in ("name", "parity_scope"):
         out.pop(k, None)
     for pk in ("out_dir", "dense_job_dir", "alloc_plan_path"):
@@ -488,7 +539,11 @@ def build_plan(
     qe_out = check_write_dest(
         raw_out, cfg.launch.candidate_root, forbidden_roots=forbidden, allowed_write_roots=allowed_w
     )
-    stages = ["allocate", "dense"] if cfg.allocation.mode == "repack" else ["experts", "dense"]
+    v2_atomic = cfg.schema_version == UNIFIED_SCHEMA_VERSION and not cfg.dense.no_assemble
+    second_stage = "export" if v2_atomic else "dense"
+    stages = (
+        ["allocate", second_stage] if cfg.allocation.mode == "repack" else ["experts", second_stage]
+    )
     sel_layers = mckp.parse_layers(layers, cfg.n_layers)
     plan: dict[str, Any] = {
         "name": cfg.name,
@@ -511,6 +566,9 @@ def build_plan(
         "candidate_root": str(Path(cfg.launch.candidate_root).expanduser().resolve(strict=False)),
         "launch_env": cfg.launch.env_dict(),
     }
+    if cfg.allocation.cross_layer is not None:
+        plan["cross_layer_u_ref"] = int(cfg.allocation.cross_layer.u_ref)
+        plan["cross_layer_units_total"] = int(cfg.allocation.cross_layer.u_ref) * int(cfg.n_layers)
     if cfg.inline_needs_non_orig_pass():
         plan["inprocess_allocate"] = True
     return plan
