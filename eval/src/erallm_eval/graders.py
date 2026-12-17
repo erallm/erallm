@@ -53,7 +53,7 @@ _MMLU_CHOICE_TOKEN = (
     r")"
 )
 _MMLU_PAIRED_EMPH_RE = re.compile(
-    r"(?<!\*)(\*\*|\*)(?![*\s])([^*\n\r]*?(?i:\b(?:answer|option|choice)\b)[^*\n\r]*?)(?<![*\s])\1(?!\*)(?![A-Za-z0-9])"
+    r"(?<!\*)(\*\*|\*)(?![*\s])([^*\n\r]*?(?:####|(?i:\b(?:answer|option|choice)\b))[^*\n\r]*?)(?<![*\s])\1(?!\*)(?![A-Za-z0-9])"
 )
 _MMLU_EXPLICIT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"####\s*" + _MMLU_CHOICE_TOKEN),

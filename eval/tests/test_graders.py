@@ -230,6 +230,9 @@ def test_mmlu_generative_extractor_and_grader(tmp_path: Path) -> None:
     assert extract_mmlu_answer("*Final answer: B*") == ("B", "explicit")
     assert extract_mmlu_answer("*Final answer: A*") == ("A", "explicit")
     assert extract_mmlu_answer("*The answer is B*") == ("B", "explicit")
+    assert extract_mmlu_answer("**#### B**") == ("B", "explicit")
+    assert extract_mmlu_answer("*#### A*") == ("A", "explicit")
+    assert extract_mmlu_answer("Answer: A.\n**#### B**") == ("B", "explicit")
     assert extract_mmlu_answer("The answer is B—because it fits.") == ("B", "explicit")
     assert extract_mmlu_answer("Answer: C") == ("C", "explicit")
     assert extract_mmlu_answer("Final answer: E.", valid_choices=tuple("ABCDEFGHIJ")) == (
