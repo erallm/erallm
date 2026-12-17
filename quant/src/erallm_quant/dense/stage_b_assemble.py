@@ -8,15 +8,96 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from erallm_format import CODEC_ID
-from erallm_quant import export
+from erallm_quant import calib, export
+from erallm_quant.calib_bundle import load_dense_calib_bundle_from_path
+from erallm_quant.config import check_not_tmp, check_read_path
 from erallm_quant.export import (
     TRELLIS_W15_DIGEST,
+    atomic_write_json,
     ensure_tokenizer_and_aux_files,
     read_all_tensors_raw,
 )
 
 from .policy import DEFAULT_LEGACY_POLICY, DenseExportPolicy
+from .resume_io import _select_calib_sequences
+
+
+def _prepare_stage_b_calib(
+    *,
+    stage_b_dir: Path,
+    use_calib: bool,
+    calib_seqs: int,
+    calib_selector: str,
+    calib_bundle: str | Path | None,
+    infra_dir: Path | None,
+    public_kld_npz: Path | None,
+    allowed_read_roots: tuple[str | Path, ...],
+    calib_read_roots: tuple[str | Path, ...] | None,
+    allowed_write_roots: tuple[str | Path, ...],
+) -> tuple[np.ndarray | None, dict[str, Any] | None, int, str | None]:
+    """Select and audit Stage B calibration sequences, returning `(ids, audit, eff_count, digest)`."""
+    if not use_calib:
+        return None, None, 0, None
+    if calib_bundle is not None:
+        eff_cal_roots = allowed_read_roots if calib_read_roots is None else calib_read_roots
+        cal_ids_pre, calib_audit = load_dense_calib_bundle_from_path(
+            calib_bundle, int(calib_seqs), public_kld_npz, eff_cal_roots
+        )
+        eff_calib_seqs, calib_digest = int(cal_ids_pre.shape[0]), str(calib_audit["calib_digest"])
+    else:
+        assert infra_dir is not None
+        id_p = check_read_path(check_not_tmp(infra_dir), allowed_read_roots, "infra_dir")
+        pub_p = (
+            check_read_path(check_not_tmp(public_kld_npz), allowed_read_roots, "public_kld_npz")
+            if public_kld_npz is not None
+            else None
+        )
+        if calib_selector == calib.CALIB_SELECTOR_V3:
+            cal_ids_pre, calib_audit = calib.select_calib_sequences_audited(
+                id_p,
+                calib_seqs,
+                window_len=512,
+                public_kld_npz=pub_p,
+                allowed_read_roots=allowed_read_roots,
+            )
+            if not isinstance(calib_audit, dict):
+                raise ValueError("select_calib_sequences_audited must return a dict calib_audit")
+            if calib_audit.get("zero_leakage_verified") is not True:
+                raise ValueError(
+                    "Stage B calibration audit failed: zero_leakage_verified is not True"
+                )
+            if (
+                pub_p is not None
+                and calib_audit.get("public_kld_zero_overlap_verified") is not True
+            ):
+                raise ValueError(
+                    "Stage B calibration audit failed: public_kld_zero_overlap_verified is not True"
+                )
+            calib_digest = hashlib.sha256(
+                np.ascontiguousarray(cal_ids_pre, dtype=np.int64).tobytes()
+            ).hexdigest()[:16]
+            if str(calib_audit.get("calib_digest")) != calib_digest:
+                raise ValueError(
+                    f"Stage B calibration digest mismatch: audit={calib_audit.get('calib_digest')!r} != actual={calib_digest!r}"
+                )
+            eff_calib_seqs = int(calib_audit["total_seqs"])
+        else:
+            cal_ids_pre = _select_calib_sequences(
+                id_p, calib_seqs, allowed_read_roots=allowed_read_roots
+            )
+            calib_audit = None
+            eff_calib_seqs = int(cal_ids_pre.shape[0])
+            calib_digest = hashlib.sha256(
+                np.ascontiguousarray(cal_ids_pre, dtype=np.int64).tobytes()
+            ).hexdigest()[:16]
+    if calib_audit is not None:
+        atomic_write_json(
+            stage_b_dir / "calib_audit.json", calib_audit, allowed_write_roots=allowed_write_roots
+        )
+    return cal_ids_pre, calib_audit, eff_calib_seqs, calib_digest
 
 
 def _compute_stage_b_resume_sigs(
@@ -73,83 +154,68 @@ def _compute_stage_b_resume_sigs(
             ).hexdigest()[:16]
         root_upstream_sig = cur_sig
 
+    common_codec: dict[str, Any] = {
+        "bf16_sig": bf16_sig,
+        "trellis_digest": TRELLIS_W15_DIGEST,
+        "dense_rate_n": 96,
+        "source_norms_already_folded": bool(source_norms_already_folded),
+        "calibrated": bool(use_calib),
+        "calib_seqs": (eff_calib_seqs if use_calib else 0),
+        "calib_selector": (calib_selector if use_calib else None),
+        "calib_digest": (calib_digest if use_calib else None),
+        "sequential_quant_path": bool(sequential_quant_path),
+        "affine_gptq": bool(affine_gptq),
+        "polish_scales": bool(polish_scales),
+        "ple_strict_sig": ple_strict_sig,
+    }
+
+    def _codec_sig(
+        use_cs: bool,
+        fisher_dig: str | None,
+        upstream_sig: str | None,
+        pol_sig: str | None,
+        extra: dict[str, Any],
+    ) -> str:
+        payload = {
+            **common_codec,
+            **extra,
+            "cs_svh": bool(use_cs),
+            "fisher_digest": fisher_dig,
+            "cs_eps": (float(cs_eps) if use_cs else None),
+            "cs_mode": (str(cs_mode) if use_cs else None),
+            "cs_max_block_rms": (
+                float(cs_max_block_rms) if (use_cs and str(cs_mode) == "global_capped") else None
+            ),
+            "upstream_sig": upstream_sig,
+            **({"policy_sig": pol_sig} if pol_sig is not None else {}),
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:20]
+
     layer_codec_sigs = [
-        hashlib.sha256(
-            json.dumps(
-                {
-                    "bf16_sig": bf16_sig,
-                    "trellis_digest": TRELLIS_W15_DIGEST,
-                    "dense_rate_n": 96,
-                    "layer": int(l_idx),
-                    "perm_sha256": perm_shas[l_idx],
-                    "source_norms_already_folded": bool(source_norms_already_folded),
-                    "calibrated": bool(use_calib),
-                    "calib_seqs": (eff_calib_seqs if use_calib else 0),
-                    "calib_selector": (calib_selector if use_calib else None),
-                    "calib_digest": (calib_digest if use_calib else None),
-                    "cs_svh": (layer_fisher_digests[l_idx] is not None),
-                    "fisher_digest": layer_fisher_digests[l_idx],
-                    "cs_eps": (float(cs_eps) if layer_fisher_digests[l_idx] is not None else None),
-                    "cs_mode": (str(cs_mode) if layer_fisher_digests[l_idx] is not None else None),
-                    "cs_max_block_rms": (
-                        float(cs_max_block_rms)
-                        if (
-                            layer_fisher_digests[l_idx] is not None
-                            and str(cs_mode) == "global_capped"
-                        )
-                        else None
-                    ),
-                    "sequential_quant_path": bool(sequential_quant_path),
-                    "affine_gptq": bool(affine_gptq),
-                    "polish_scales": bool(polish_scales),
-                    "stage_a_sig": (stage_a_sigs[l_idx] if sequential_quant_path else None),
-                    "upstream_sig": layer_upstream_sigs[l_idx],
-                    "ple_strict_sig": ple_strict_sig,
-                    **(
-                        {"policy_sig": policy.layer_policy_sig(l_idx)}
-                        if policy.layer_policy_sig(l_idx) is not None
-                        else {}
-                    ),
-                },
-                sort_keys=True,
-            ).encode()
-        ).hexdigest()[:20]
+        _codec_sig(
+            layer_fisher_digests[l_idx] is not None,
+            layer_fisher_digests[l_idx],
+            layer_upstream_sigs[l_idx],
+            policy.layer_policy_sig(l_idx),
+            {
+                "layer": int(l_idx),
+                "perm_sha256": perm_shas[l_idx],
+                "stage_a_sig": (stage_a_sigs[l_idx] if sequential_quant_path else None),
+            },
+        )
         for l_idx in range(n_layers)
     ]
-    root_pol = policy.root_policy_sig()
-    root_codec_sig = hashlib.sha256(
-        json.dumps(
-            {
-                "bf16_sig": bf16_sig,
-                "trellis_digest": TRELLIS_W15_DIGEST,
-                "dense_rate_n": 96,
-                "embed_bits": int(embed_bits),
-                "col_chunk": int(col_chunk),
-                "source_norms_already_folded": bool(source_norms_already_folded),
-                "calibrated": bool(use_calib),
-                "calib_seqs": (eff_calib_seqs if use_calib else 0),
-                "calib_selector": (calib_selector if use_calib else None),
-                "calib_digest": (calib_digest if use_calib else None),
-                "cs_svh": bool(use_cs_root),
-                "fisher_digest": root_fisher_digest,
-                "cs_eps": (float(cs_eps) if use_cs_root else None),
-                "cs_mode": (str(cs_mode) if use_cs_root else None),
-                "cs_max_block_rms": (
-                    float(cs_max_block_rms)
-                    if (use_cs_root and str(cs_mode) == "global_capped")
-                    else None
-                ),
-                "sequential_quant_path": bool(sequential_quant_path),
-                "affine_gptq": bool(affine_gptq),
-                "polish_scales": bool(polish_scales),
-                "stage_a_all_sig": (stage_a_all_sig if sequential_quant_path else None),
-                "upstream_sig": root_upstream_sig,
-                "ple_strict_sig": ple_strict_sig,
-                **({"policy_sig": root_pol} if root_pol is not None else {}),
-            },
-            sort_keys=True,
-        ).encode()
-    ).hexdigest()[:20]
+    root_codec_sig = _codec_sig(
+        bool(use_cs_root),
+        root_fisher_digest,
+        root_upstream_sig,
+        policy.root_policy_sig(),
+        {
+            "embed_bits": int(embed_bits),
+            "col_chunk": int(col_chunk),
+            "stage_a_all_sig": (stage_a_all_sig if sequential_quant_path else None),
+        },
+    )
     mtp_pol = policy.mtp_policy_sig()
     mtp_codec_sig = hashlib.sha256(
         json.dumps(

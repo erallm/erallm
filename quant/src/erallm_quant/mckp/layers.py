@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from erallm_quant._io import file_sha256
 from erallm_quant.config import check_not_tmp, check_read_path
 
 from .costs import (
@@ -36,11 +37,7 @@ from .solver import (
 
 
 def sha256_file(path: str | Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for blk in iter(lambda: f.read(1 << 22), b""):
-            h.update(blk)
-    return h.hexdigest()
+    return file_sha256(path)
 
 
 def resolve_units_vector(

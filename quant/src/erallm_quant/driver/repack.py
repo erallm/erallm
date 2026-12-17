@@ -18,11 +18,11 @@ from erallm_quant.config import (
     check_not_tmp,
     check_read_path,
     check_write_path_strict,
-    validate_safe_component,
 )
 
 from .env_lock import (
     _atomic_write_json,
+    _resolve_checked_arm_layout,
     _scoped_inproc_env,
     _sha256_file,
     acquire_site_lock,
@@ -209,40 +209,18 @@ def run_repack(
     dry_run: bool = False,
     run_cuda_gate0: bool = True,
 ) -> dict[str, Any]:
-    """Run fail-closed QE-01 robust MCKP repack from an envelope pool fully in process (in-process)."""
+    """Run fail-closed QE-01 robust MCKP repack from verified `mckp_costs/` and `pool/` artifacts without re-quantizing experts."""
     if cfg.allocation.mode != "repack" or cfg.allocation.source is None:
         raise ValueError(
             f"driver.run_repack requires allocation.mode='repack' with source, got {cfg.allocation.mode!r}"
         )
 
-    eff_arm = validate_safe_component(arm_name if arm_name is not None else cfg.name, "name")
-    forbidden = cfg.forbidden_write_roots()
+    eff_arm, out_p, arm_dir, _, forbidden = _resolve_checked_arm_layout(
+        cfg, out_dir=out_dir, arm_name=arm_name, include_pool=False
+    )
     allowed_w = cfg.site_allowed_write_roots
     allowed_r = cfg.site_allowed_read_roots
     cand_root = cfg.launch.candidate_root
-    out_p = check_write_path_strict(
-        out_dir,
-        candidate_root=cand_root,
-        allowed_write_roots=allowed_w,
-        forbidden_roots=forbidden,
-        field_name="out_dir",
-    )
-    arm_dir = check_write_path_strict(
-        out_p / "arms" / eff_arm,
-        candidate_root=cand_root,
-        allowed_write_roots=allowed_w,
-        forbidden_roots=forbidden,
-        field_name="arm_dir",
-    )
-    # Fail closed before opening/creating any subdir if codes/, marks/, or mckp_costs/ is a symlink or escapes roots.
-    for sub_nm in ("codes", "marks", "mckp_costs"):
-        check_write_path_strict(
-            arm_dir / sub_nm,
-            candidate_root=cand_root,
-            allowed_write_roots=allowed_w,
-            forbidden_roots=forbidden,
-            field_name=f"arm_dir/{sub_nm}",
-        )
     src_p = check_read_path(check_not_tmp(cfg.allocation.source), allowed_r, "allocation.source")
     pool_dir = check_read_path(src_p / "pool", allowed_r, "allocation.source/pool")
     costs_dir = check_read_path(src_p / "mckp_costs", allowed_r, "allocation.source/mckp_costs")

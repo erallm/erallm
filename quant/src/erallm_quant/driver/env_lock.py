@@ -21,6 +21,8 @@ import numpy as np
 
 from erallm_quant import export, kernels
 from erallm_quant._deps import try_import_pynvml
+from erallm_quant._io import atomic_write_text as _atomic_write_text
+from erallm_quant._io import file_sha256 as _sha256_file
 from erallm_quant.config import (
     CACHE_ENV_KEYS,
     PATH_ENV_KEYS,
@@ -30,6 +32,7 @@ from erallm_quant.config import (
     check_lock_write_path,
     check_read_path,
     check_write_path_strict,
+    validate_safe_component,
 )
 from erallm_quant.config.guards import MACOS_ROOT_SYSTEM_LINK_NAMES
 
@@ -301,17 +304,43 @@ def check_vram_admission(
     return used_mib
 
 
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for blk in iter(lambda: fh.read(1 << 22), b""):
-            h.update(blk)
-    return h.hexdigest()
-
-
 def _file_stat_sig(path: Path) -> str:
     st = path.stat()
     return f"{path.resolve()}:{st.st_size}:{st.st_mtime_ns}"
+
+
+def _resolve_checked_arm_layout(
+    cfg: RecipeConfig,
+    *,
+    out_dir: str | Path,
+    arm_name: str | None = None,
+    include_pool: bool = False,
+) -> tuple[str, Path, Path, Path | None, tuple[Path, ...]]:
+    """Validate arm name, output/arm dirs, and required subdirs before lock acquisition or mkdir."""
+    eff_arm = validate_safe_component(arm_name if arm_name is not None else cfg.name, "name")
+    cand_root = cfg.launch.candidate_root
+    allowed_w = cfg.site_allowed_write_roots
+    forbidden = tuple(cfg.forbidden_write_roots())
+
+    def _chk(p: str | Path, field: str) -> Path:
+        return check_write_path_strict(
+            p,
+            candidate_root=cand_root,
+            allowed_write_roots=allowed_w,
+            forbidden_roots=forbidden,
+            field_name=field,
+        )
+
+    out_p = _chk(out_dir, "out_dir")
+    arm_dir = _chk(out_p / "arms" / eff_arm, "arm_dir")
+    sub_names = (
+        ("codes", "marks", "mckp_costs", "pool")
+        if include_pool
+        else ("codes", "marks", "mckp_costs")
+    )
+    for sub_nm in sub_names:
+        _chk(arm_dir / sub_nm, f"arm_dir/{sub_nm}")
+    return eff_arm, out_p, arm_dir, (arm_dir / "pool") if include_pool else None, forbidden
 
 
 def _atomic_write_json(
@@ -331,18 +360,7 @@ def _atomic_write_json(
     )
     text = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".part", dir=str(p.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, p)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
-        raise
+    _atomic_write_text(p, text)
     return p
 
 

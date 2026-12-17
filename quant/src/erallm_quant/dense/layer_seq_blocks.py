@@ -283,36 +283,7 @@ def _export_seq_layer_mixer(
             n_t += int(out_in.shape[0])
             del hb, xa, mixed_qkv, conv_out, z, b_g, a_g, q_t, k_t, v_t, g_t, beta_t, yc, out_in
         H_out /= max(float(n_t), 1.0)
-
-        fk = "linear_attn.out_proj"
-        tbase = f"{tpfx}{fk}"
-        w_out, _ = emit_trunk_matrix(
-            tensors,
-            tbase,
-            fk,
-            src_fn(f"{fk}.weight"),
-            codec=trunk_codec,
-            gs=trunk_gs,
-            qz_k6=qz_k6,
-            torch_mod=torch_mod,
-            device=dev_t,
-            H_orig=H_out,
-            out_fisher=f_for_fn(fk),
-            cs_eps=cs_eps,
-            cs_mode=cs_mode,
-            cs_max_block_rms=cs_max_block_rms,
-            polish_scales=polish_scales,
-            affine_gptq=affine_gptq,
-            dec_stq_dev=dec_stq_dev,
-            dec_aff_dev=dec_aff_dev,
-            sqnrs=sqnrs,
-            cs_summary=cs_summary,
-            polish_summary=polish_summary,
-            gptq_ratios=gptq_ratios,
-            return_dev=True,
-        )
-        wmix_q["out_proj"] = w_out
-        del H_out
+        out_fk, out_key = "linear_attn.out_proj", "out_proj"
     else:
         for proj in ("q_proj", "k_proj", "v_proj", "indexer.index_qk_proj"):
             tbase = f"{tpfx}self_attn.{proj}"
@@ -418,34 +389,33 @@ def _export_seq_layer_mixer(
             n_t += int(o_flat.shape[0])
             del hb, xa, qp, queries, gate, keys, values, o, o_flat
         H_out /= max(float(n_t), 1.0)
+        out_fk, out_key = "self_attn.o_proj", "o_proj"
 
-        fk = "self_attn.o_proj"
-        tbase = f"{tpfx}{fk}"
-        w_out, _ = emit_trunk_matrix(
-            tensors,
-            tbase,
-            fk,
-            src_fn(f"{fk}.weight"),
-            codec=trunk_codec,
-            gs=trunk_gs,
-            qz_k6=qz_k6,
-            torch_mod=torch_mod,
-            device=dev_t,
-            H_orig=H_out,
-            out_fisher=f_for_fn(fk),
-            cs_eps=cs_eps,
-            cs_mode=cs_mode,
-            cs_max_block_rms=cs_max_block_rms,
-            polish_scales=polish_scales,
-            affine_gptq=affine_gptq,
-            dec_stq_dev=dec_stq_dev,
-            dec_aff_dev=dec_aff_dev,
-            sqnrs=sqnrs,
-            cs_summary=cs_summary,
-            polish_summary=polish_summary,
-            gptq_ratios=gptq_ratios,
-            return_dev=True,
-        )
-        wmix_q["o_proj"] = w_out
-        del H_out
+    w_out, _ = emit_trunk_matrix(
+        tensors,
+        f"{tpfx}{out_fk}",
+        out_fk,
+        src_fn(f"{out_fk}.weight"),
+        codec=trunk_codec,
+        gs=trunk_gs,
+        qz_k6=qz_k6,
+        torch_mod=torch_mod,
+        device=dev_t,
+        H_orig=H_out,
+        out_fisher=f_for_fn(out_fk),
+        cs_eps=cs_eps,
+        cs_mode=cs_mode,
+        cs_max_block_rms=cs_max_block_rms,
+        polish_scales=polish_scales,
+        affine_gptq=affine_gptq,
+        dec_stq_dev=dec_stq_dev,
+        dec_aff_dev=dec_aff_dev,
+        sqnrs=sqnrs,
+        cs_summary=cs_summary,
+        polish_summary=polish_summary,
+        gptq_ratios=gptq_ratios,
+        return_dev=True,
+    )
+    wmix_q[out_key] = w_out
+    del H_out
     return wmix_q
