@@ -182,11 +182,15 @@ def infer_pack_task(items: list[dict[str, Any]]) -> str:
     if not items:
         raise ValueError("cannot infer task from empty pack")
     sample = items[0]
-    if "instruction_id_list" in sample and "kwargs" in sample:
+    if sample.get("instruction_id_list") is not None and sample.get("kwargs") is not None:
         return "ifeval"
-    if "choices" in sample or "num_choices" in sample or "answer" in sample:
+    if (
+        sample.get("choices") is not None
+        or sample.get("num_choices") is not None
+        or sample.get("answer") is not None
+    ):
         return "mmlu"
-    if "gold" in sample:
+    if sample.get("gold") is not None:
         gold = sample["gold"]
         if isinstance(gold, str) and gold.strip().upper() in _MMLU_LETTERS:
             return "mmlu"
