@@ -521,17 +521,32 @@ def test_calib_bundle_validation_decontamination_and_security(tmp_path: Path) ->
     with pytest.raises(ValueError, match="out of vocab"):
         validate_calib_bundle(mp_u64, allowed_read_roots=(tmp_path,), allow_unaudited=True)
 
-    # Forbidden specials and OOV fail closed.
-    for bad_id, pat in (
-        (FORBIDDEN_IN_DOCS[0], "forbidden token"),
-        (SPECIAL_FLAG_CHANGED_IDS[0], "forbidden token"),
-        (VOCAB, "out of vocab"),
-    ):
+    # Chat/thinking specials (e.g. <|endoftext|>, <|im_start|>, <think>) are valid by default
+    # for on-policy calibration bundles; opt-in check_forbidden_specials=True rejects them, and
+    # out-of-vocab IDs always fail closed.
+    chat_toks = cal_tokens.copy()
+    chat_toks[0, 10:15] = [248_044, 248_045, 248_046, 248_068, 248_069]
+    mp_chat = _write_calib_bundle(tmp_path / "tok_chat_specials", tokens=chat_toks)
+    _, ids_chat = validate_calib_bundle(
+        mp_chat, allowed_read_roots=(tmp_path,), allow_unaudited=True
+    )
+    assert np.array_equal(ids_chat, chat_toks)
+    for bad_id in (FORBIDDEN_IN_DOCS[0], SPECIAL_FLAG_CHANGED_IDS[0]):
         t_bad = cal_tokens.copy()
         t_bad[0, 10] = bad_id
         mp_b = _write_calib_bundle(tmp_path / f"tok_{bad_id}", tokens=t_bad)
-        with pytest.raises(ValueError, match=pat):
-            validate_calib_bundle(mp_b, allowed_read_roots=(tmp_path,), allow_unaudited=True)
+        with pytest.raises(ValueError, match="forbidden token"):
+            validate_calib_bundle(
+                mp_b,
+                allowed_read_roots=(tmp_path,),
+                allow_unaudited=True,
+                check_forbidden_specials=True,
+            )
+    t_oov = cal_tokens.copy()
+    t_oov[0, 10] = VOCAB
+    mp_oov = _write_calib_bundle(tmp_path / f"tok_{VOCAB}", tokens=t_oov)
+    with pytest.raises(ValueError, match="out of vocab"):
+        validate_calib_bundle(mp_oov, allowed_read_roots=(tmp_path,), allow_unaudited=True)
 
     # Path traversal and symlink escaping bundle dir to another allowed root both fail closed.
     mp_trav = _write_calib_bundle(tmp_path / "trav", tokens=cal_tokens)

@@ -164,6 +164,7 @@ def run_stage_b(
             allowed_cache_roots=cfg.site_allowed_cache_roots,
             policy=policy,
             calib_bundle=cfg.calib.dense_calib_bundle,
+            calib_read_roots=allowed_r,
         )
         backends = kernels.backend_usage_delta(be_before)
         return {**res, "backends": backends}

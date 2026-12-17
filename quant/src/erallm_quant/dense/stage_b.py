@@ -146,6 +146,7 @@ def run_stage_b_trunk_and_assembly(
     emit_manifest: bool = True,
     policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
     calib_bundle: str | Path | None = None,
+    calib_read_roots: Iterable[str | Path] | None = None,
 ) -> dict[str, Any]:
     """Stage B: per-layer resumable dense STQ-K6 + affine (RTN or GPTQ) + BF16 + MTP + final sharded assembly."""
     dev_t = torch_mod.device(device)
@@ -162,6 +163,8 @@ def run_stage_b_trunk_and_assembly(
 
         validate_dense_fisher(dense_fisher, cfg)
 
+    if calib_bundle is not None and calib_seqs == 0:
+        raise ValueError("calib_bundle requires calib_seqs >= 1, got calib_seqs=0")
     if calib_seqs != 0:
         if calib_bundle is None and (
             infra_dir is None or not (Path(infra_dir) / "calib4x_ml_ids.npz").is_file()
@@ -242,8 +245,9 @@ def run_stage_b_trunk_and_assembly(
     eff_calib_seqs = 0
     if use_calib:
         if calib_bundle is not None:
+            eff_cal_roots = allowed_read_roots if calib_read_roots is None else calib_read_roots
             cal_ids_pre, calib_audit = load_dense_calib_bundle_from_path(
-                calib_bundle, int(calib_seqs), public_kld_npz, allowed_read_roots
+                calib_bundle, int(calib_seqs), public_kld_npz, eff_cal_roots
             )
             eff_calib_seqs = int(cal_ids_pre.shape[0])
             calib_digest = str(calib_audit["calib_digest"])

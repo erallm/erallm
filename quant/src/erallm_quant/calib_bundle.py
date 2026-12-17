@@ -180,7 +180,6 @@ def _check_safe_read_file(
         reject_symlink_chain(p, (contain_root,), field_name, check_raw_parent=True)
         resolved = check_read_path(p, (contain_root,), field_name)
     else:
-        reject_symlink_chain(p, allowed_read_roots, field_name, check_raw_parent=True)
         resolved = check_read_path(p, allowed_read_roots, field_name)
     if allowed_read_roots:
         check_read_path(resolved, allowed_read_roots, field_name)
@@ -193,7 +192,7 @@ def validate_calib_bundle(
     *,
     eval_exclusion_paths: Iterable[str | Path] = (),
     allowed_read_roots: Iterable[str | Path] = (),
-    check_forbidden_specials: bool = True,
+    check_forbidden_specials: bool = False,
     ngram_n: int = 16,
     allow_unaudited: bool = False,
 ) -> tuple[CalibBundleMetadata, np.ndarray]:

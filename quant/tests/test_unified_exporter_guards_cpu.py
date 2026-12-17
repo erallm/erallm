@@ -298,3 +298,76 @@ def test_upfront_ple_width_validation_blocks_before_stage_a_and_stage_b(tmp_path
             policy=pol_6b,
         )
     assert m_sa.call_count == 0
+
+
+def test_stage_b_calib_bundle_zero_seqs_and_read_root_isolation(tmp_path: Path) -> None:
+    """Stage B rejects calib_bundle with calib_seqs=0 and enforces unextended calib_read_roots."""
+    from erallm_quant.dense.stage_b import run_stage_b_trunk_and_assembly
+
+    site_ro = tmp_path / "site_ro"
+    site_ro.mkdir()
+    job_rw = tmp_path / "job_rw"
+    job_rw.mkdir()
+    bundle_in_job = job_rw / "rogue.bundle.json"
+    bundle_in_job.write_text("{}", encoding="utf-8")
+    sa_dir = site_ro / "sa"
+    sa_dir.mkdir()
+    (sa_dir / "perm_L00.json").write_text(json.dumps({"perm": [0, 1]}), encoding="utf-8")
+    bf16_dir = site_ro / "bf16"
+    bf16_dir.mkdir()
+    (bf16_dir / "config.json").write_text("{}", encoding="utf-8")
+    pub_npz = site_ro / "pub.npz"
+    pub_npz.write_bytes(b"")
+    fake_torch = SimpleNamespace(device=lambda d: SimpleNamespace(type="cpu"))
+
+    # 1. calib_bundle + calib_seqs=0 must fail closed instead of silently skipping audit.
+    with pytest.raises(ValueError, match="calib_bundle requires calib_seqs >= 1"):
+        run_stage_b_trunk_and_assembly(
+            model_dir=bf16_dir,
+            out_dir=job_rw / "out",
+            job_dir=job_rw,
+            stage_a_dir=sa_dir,
+            cfg={"num_hidden_layers": 1},
+            src_cfg={},
+            expert_arm="exp",
+            ple_arm="u_4p10_f4",
+            embed_bits=8,
+            mtp_expert_bpw=4.0,
+            mtp_layer0_dense="stq_k6",
+            max_shard_gb=4.0,
+            torch_mod=fake_torch,
+            device="cpu",
+            calib_seqs=0,
+            allowed_read_roots=(site_ro, job_rw),
+            allowed_write_roots=(job_rw,),
+            calib_bundle=bundle_in_job,
+            calib_read_roots=(site_ro,),
+        )
+
+    # 2. Bundle placed inside writable job_dir is rejected even when job_dir is in allowed_read_roots.
+    with (
+        mock.patch("erallm_quant.dense.stage_b.compute_bf16_resume_sig", return_value="0" * 16),
+        pytest.raises(ValueError, match="outside site allowed_read_roots"),
+    ):
+        run_stage_b_trunk_and_assembly(
+            model_dir=bf16_dir,
+            out_dir=job_rw / "out",
+            job_dir=job_rw,
+            stage_a_dir=sa_dir,
+            cfg={"num_hidden_layers": 1},
+            src_cfg={},
+            expert_arm="exp",
+            ple_arm="u_4p10_f4",
+            embed_bits=8,
+            mtp_expert_bpw=4.0,
+            mtp_layer0_dense="stq_k6",
+            max_shard_gb=4.0,
+            torch_mod=fake_torch,
+            device="cpu",
+            calib_seqs=2,
+            public_kld_npz=pub_npz,
+            allowed_read_roots=(site_ro, job_rw),
+            allowed_write_roots=(job_rw,),
+            calib_bundle=bundle_in_job,
+            calib_read_roots=(site_ro,),
+        )

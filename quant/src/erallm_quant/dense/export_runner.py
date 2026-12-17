@@ -456,6 +456,7 @@ def run_export_inprocess(
             emit_manifest=bool(run_c_first),
             policy=policy,
             calib_bundle=calib_bundle,
+            calib_read_roots=allowed_read_roots,
         )
 
         max_active_gib = budget.max_active_non_ple_gib if budget is not None else None
