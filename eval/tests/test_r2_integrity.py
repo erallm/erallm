@@ -25,6 +25,7 @@ from erallm_eval.cli import main as cli_main
 from erallm_eval.schema import (
     RUN_RECORD_SCHEMA_VERSION,
     compute_run_fingerprint,
+    infer_pack_task,
     load_json_object,
     load_jsonl,
 )
@@ -667,3 +668,66 @@ def test_r2_native_prompt_mode_requires_pack_inputs_and_digest_rejects_trailing_
     )
     with pytest.raises(ValueError, match="has no nonblank prompt text"):
         grade_gsm8k(p_ids, preds_rend)
+
+
+def test_r3_null_optional_fields_do_not_switch_task_inference(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Null num_choices/choices/answer/ifeval fields must not switch numeric packs to MMLU."""
+    pack = tmp_path / "pack.jsonl"
+    preds = tmp_path / "preds.jsonl"
+    _write_jsonl(
+        pack,
+        [
+            {
+                "id": "a",
+                "prompt": "What is 1 + 1? Give the number.",
+                "gold": 2,
+                "num_choices": None,
+            }
+        ],
+    )
+    _write_jsonl(preds, [{"id": "a", "text": "Final answer: C."}])
+
+    assert infer_pack_task([{"id": "a", "prompt": "Q", "gold": 2, "num_choices": None}]) == "gsm8k"
+    assert infer_pack_task([{"id": "a", "prompt": "Q", "gold": 2, "choices": None}]) == "gsm8k"
+    assert infer_pack_task([{"id": "a", "prompt": "Q", "gold": 2, "answer": None}]) == "gsm8k"
+    assert (
+        infer_pack_task(
+            [{"id": "a", "prompt": "Q", "gold": 2, "instruction_id_list": None, "kwargs": None}]
+        )
+        == "gsm8k"
+    )
+    assert infer_pack_task([{"id": "a", "prompt": "Q", "gold": "A", "num_choices": None}]) == "mmlu"
+    assert infer_pack_task([{"id": "a", "prompt": "Q", "gold": 2, "num_choices": 4}]) == "mmlu"
+
+    rc = cli_main(["score", "--pack", str(pack), "--preds", str(preds), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["task"] == "gsm8k"
+    assert out["metrics"]["acc_pct"] == 0.0
+    assert out["metrics"]["strict_hash_acc_pct"] == 0.0
+
+    # Order-independent ambiguity rejection: mixing numeric-gold rows with `num_choices`
+    # `[None, 10]` vs `[10, None]` must fail closed in both permutations until `--task` is given.
+    row_null = {"id": "a", "prompt": "Q1", "gold": 2, "num_choices": None}
+    row_ten = {"id": "b", "prompt": "Q2", "gold": 2, "num_choices": 10}
+    for perm in ([row_null, row_ten], [row_ten, row_null]):
+        with pytest.raises(ValueError, match="ambiguous pack task across rows"):
+            infer_pack_task(perm)
+    # Explicit `--task mmlu` still scores both permutations deterministically.
+    p_mix = tmp_path / "mix_pack.jsonl"
+    pr_mix = tmp_path / "mix_preds.jsonl"
+    _write_jsonl(p_mix, [row_null, row_ten])
+    _write_jsonl(
+        pr_mix, [{"id": "a", "text": "Final answer: C."}, {"id": "b", "text": "Final answer: C."}]
+    )
+    assert (
+        cli_main(
+            ["score", "--task", "mmlu", "--pack", str(p_mix), "--preds", str(pr_mix), "--json"]
+        )
+        == 0
+    )
+    out_mix = json.loads(capsys.readouterr().out)
+    assert out_mix["task"] == "mmlu"
+    assert out_mix["metrics"]["acc_pct"] == 100.0
