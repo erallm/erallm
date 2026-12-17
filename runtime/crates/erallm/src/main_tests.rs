@@ -370,6 +370,20 @@ fn bench_prompt_bounds_reject_before_allocation_and_preserve_pattern() {
         vec![7, 8, 9, 10, 7, 8]
     );
 
+    // Zero prompt length and empty file tokens preserve exact CLI error strings (no extra prefix).
+    assert_eq!(
+        build_bench_prompt_ids(0, Some(64), None)
+            .unwrap_err()
+            .to_string(),
+        "--prompt-len must be >= 1"
+    );
+    assert_eq!(
+        build_bench_prompt_ids(4, Some(64), Some(&[]))
+            .unwrap_err()
+            .to_string(),
+        "--prompt-file tokenized to 0 tokens"
+    );
+
     // Lengths exceeding driver max_context fail with ContextLengthExceeded before allocation.
     for huge in [65usize, 1 << 30, usize::MAX] {
         let err = build_bench_prompt_ids(huge, Some(64), None).unwrap_err();

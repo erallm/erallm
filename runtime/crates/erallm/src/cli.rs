@@ -35,27 +35,24 @@ pub const MAX_BENCH_PROMPT_LEN: usize = 1_048_576;
 
 /// Validate `erallm bench --prompt-len` against positivity, optional active context capacity,
 /// and the CLI prompt-buffer ceiling before allocating prompt tokens.
-pub fn validate_bench_prompt_len(
-    prompt_len: usize,
-    max_context: Option<usize>,
-) -> std::result::Result<(), RuntimeError> {
+pub fn validate_bench_prompt_len(prompt_len: usize, max_context: Option<usize>) -> Result<()> {
     if prompt_len == 0 {
-        return Err(RuntimeError::InvalidInput(
-            "--prompt-len must be >= 1".into(),
-        ));
+        bail!("--prompt-len must be >= 1");
     }
     if let Some(max_context) = max_context {
         if prompt_len > max_context {
             return Err(RuntimeError::ContextLengthExceeded {
                 prompt_tokens: prompt_len,
                 max_context,
-            });
+            }
+            .into());
         }
     }
     if prompt_len > MAX_BENCH_PROMPT_LEN {
         return Err(RuntimeError::InvalidInput(format!(
             "--prompt-len={prompt_len} exceeds maximum supported benchmark prompt length ({MAX_BENCH_PROMPT_LEN})"
-        )));
+        ))
+        .into());
     }
     Ok(())
 }

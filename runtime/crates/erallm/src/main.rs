@@ -402,9 +402,7 @@ fn build_bench_prompt_ids(
     validate_bench_prompt_len(prompt_len, max_context)?;
     if let Some(toks) = file_tokens {
         if toks.is_empty() {
-            return Err(
-                RuntimeError::InvalidInput("--prompt-file tokenized to 0 tokens".into()).into(),
-            );
+            bail!("--prompt-file tokenized to 0 tokens");
         }
     }
     let mut out = try_reserve_prompt_tokens(prompt_len)?;

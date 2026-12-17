@@ -231,6 +231,27 @@ fn num_layers_bounds_reject_over_capacity_before_allocation_and_accept_boundarie
         cleanup(&dir);
     }
 
+    // 2b. Nested `topology.text_config = {}` must NOT shadow an infeasible canonical
+    //     `architecture.num_layers` and bypass the depth guard into `meta_gate`.
+    for huge in [MAX_MODEL_LAYERS + 1, usize::MAX] {
+        let dir = qwen4_checkpoint(&format!("ckpt_huge_layers_nested_tc_{huge}"));
+        let mut manifest = read_manifest(&dir);
+        manifest["architecture"]["num_layers"] = huge.into();
+        let topo = manifest["architecture"]["topology"]
+            .as_object_mut()
+            .unwrap();
+        topo.remove("layer_types");
+        topo.insert("text_config".into(), serde_json::json!({}));
+        write_manifest(&dir, &manifest);
+
+        let err = CheckpointConfig::open_with_meta_gate(&dir, |_| {
+            panic!("meta_gate must not run when text_config={{}} shadows num_layers={huge}");
+        })
+        .unwrap_err();
+        assert!(matches!(err, RuntimeError::Config(_)), "{huge}: {err}");
+        cleanup(&dir);
+    }
+
     // 3. Valid boundary depths (1, normal 40, and MAX_MODEL_LAYERS) open cleanly without layer_types.
     for depth in [1usize, 40, MAX_MODEL_LAYERS] {
         let dir = qwen4_checkpoint(&format!("ckpt_valid_depth_{depth}"));

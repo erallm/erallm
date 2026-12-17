@@ -230,6 +230,12 @@ pub fn check_generation_config_eos(dir: &Path, manifest: &Manifest) -> Result<()
 /// required `num_hidden_layers`, `hidden_size`, and `model_type` keys).
 pub fn build_text_config(manifest: &Manifest) -> Result<Value> {
     let arch = &manifest.architecture;
+    if arch.num_layers == 0 || arch.num_layers > MAX_MODEL_LAYERS {
+        return Err(RuntimeError::Config(format!(
+            "architecture.num_layers must be in 1..={MAX_MODEL_LAYERS}, got {}",
+            arch.num_layers
+        )));
+    }
     let mut tc: Map<String, Value> = arch
         .topology
         .iter()

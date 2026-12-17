@@ -501,7 +501,10 @@ fn bench_prompt_len_bounds_reject_huge_and_accept_boundaries() {
         };
         assert_eq!(b.prompt_len, valid);
     }
-    for invalid in [0usize, MAX_BENCH_PROMPT_LEN + 1, 1 << 30, usize::MAX] {
+    let zero_err = parse_args(&v(&["bench", "m", "--prompt-len", "0"])).unwrap_err();
+    assert_eq!(zero_err.to_string(), "--prompt-len must be >= 1");
+
+    for invalid in [MAX_BENCH_PROMPT_LEN + 1, 1 << 30, usize::MAX] {
         let val = invalid.to_string();
         let err = parse_args(&v(&["bench", "m", "--prompt-len", &val])).unwrap_err();
         assert!(
