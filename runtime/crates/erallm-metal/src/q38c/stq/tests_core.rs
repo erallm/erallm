@@ -585,3 +585,35 @@ fn stq_rope_zero_half_dim_yarn_preserves_legacy_underflow() {
     };
     let _ = cfg.ramp_bounds();
 }
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic]
+fn stq_rope_zero_half_dim_nan_factor_preserves_legacy_underflow() {
+    let cfg = RopeConfig::Yarn {
+        theta: 1e7,
+        rot_dim: 0,
+        factor: f64::NAN,
+        original_max_position_embeddings: 262_144,
+        beta_fast: 32.0,
+        beta_slow: 1.0,
+        mscale: 1.138_629_436_111_989,
+    };
+    let _ = cfg.ramp_bounds();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic]
+fn stq_rope_zero_half_dim_nan_factor_inv_freq_preserves_legacy_underflow() {
+    let cfg = RopeConfig::Yarn {
+        theta: 1e7,
+        rot_dim: 0,
+        factor: f64::NAN,
+        original_max_position_embeddings: 262_144,
+        beta_fast: 32.0,
+        beta_slow: 1.0,
+        mscale: 1.138_629_436_111_989,
+    };
+    let _ = cfg.inv_freq();
+}

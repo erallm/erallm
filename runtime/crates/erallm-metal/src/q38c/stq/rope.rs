@@ -153,7 +153,7 @@ impl RopeConfig {
             ..
         } = *self
         {
-            if factor > 1.0 && rot_dim / 2 == 0 {
+            if !(factor <= 1.0) && rot_dim / 2 == 0 {
                 // Preserve legacy `half - 1` edge (panics on underflow in debug; wraps to
                 // `usize::MAX` in release) rather than `erallm_runtime`'s `saturating_sub(1)`.
                 let max_high = (rot_dim / 2) - 1;
@@ -175,7 +175,14 @@ impl RopeConfig {
     /// Inverse frequencies of length `rot_dim / 2` in f64.
     /// `Default` is bit-identical to `1.0 / theta.powf(2.0 * j / rot_dim)`.
     pub fn inv_freq(&self) -> Vec<f64> {
-        if self.is_yarn() && self.rot_dim() / 2 == 0 {
+        if matches!(
+            *self,
+            RopeConfig::Yarn {
+                factor,
+                rot_dim,
+                ..
+            } if !(factor <= 1.0) && rot_dim / 2 == 0
+        ) {
             let _ = self.ramp_bounds();
         }
         self.to_runtime().inv_freq()
