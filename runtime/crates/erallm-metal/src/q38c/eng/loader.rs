@@ -7,7 +7,7 @@ impl<'a> Loader<'a> {
         }
         let files = st.files.iter().map(|p| nocache_open(p)).collect();
         let opn = |d: String| {
-            let o = Store::open(std::path::Path::new(&d));
+            let o = Store::open_staged(std::path::Path::new(&d));
             let f = o.files.iter().map(|p| nocache_open(p)).collect();
             (o, f)
         };

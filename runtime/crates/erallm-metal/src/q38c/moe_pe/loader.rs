@@ -95,7 +95,7 @@ fn src_of(l: usize, p: usize) -> Src {
     let d = &crate::moe_frt::moe_mix().unwrap().dirs[&p];
     let f = crate::moe_frt::mix_file(d, l, p);
     Src {
-        st: crate::st::Store::open_filtered(d, vec![f.clone()], &|_, _| true),
+        st: crate::st::Store::open_filtered_staged(d, vec![f.clone()], &|_, _| true),
         f: crate::eng::nocache_open(&f),
     }
 }
@@ -124,7 +124,11 @@ pub(crate) fn load_pe(
     let sc8 = pe_sc8();
     let sg = &crate::moe_frt::moe_mix().unwrap().dirs[&3].join("signs.safetensors");
     let sgs = Src {
-        st: crate::st::Store::open_filtered(sg.parent().unwrap(), vec![sg.clone()], &|_, _| true),
+        st: crate::st::Store::open_filtered_staged(
+            sg.parent().unwrap(),
+            vec![sg.clone()],
+            &|_, _| true,
+        ),
         f: crate::eng::nocache_open(sg),
     };
     let mut out = vec![];

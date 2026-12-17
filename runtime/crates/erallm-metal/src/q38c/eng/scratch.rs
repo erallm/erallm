@@ -21,12 +21,16 @@ pub fn load_head(dev: &Device, ld: &Loader) -> Head {
         format!("{e}scales"),
         format!("{e}biases"),
     ];
-    let cap: usize = ld
-        .st
-        .t
-        .keys()
-        .filter(|k| k.starts_with(e) || k.starts_with(x))
+    let cap: usize = names
+        .iter()
         .map(|k| ld.bytes_of(k) + 256)
+        .chain(
+            ld.st
+                .t
+                .keys()
+                .filter(|k| k.starts_with(x))
+                .map(|k| ld.bytes_of(k) + 256),
+        )
         .sum::<usize>()
         + 4096;
     let mut a = Arena::new(dev, cap);

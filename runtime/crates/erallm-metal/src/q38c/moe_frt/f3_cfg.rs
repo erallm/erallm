@@ -423,7 +423,7 @@ pub fn mix_store(m: &MoeMix, only: Option<usize>) -> crate::st::Store {
             false
         }
     };
-    crate::st::Store::open_filtered(&d0, files, &keep)
+    crate::st::Store::open_filtered_staged(&d0, files, &keep)
 }
 /// mixed-mode f3 formats (compiled kernels): E8P v3 / E8P4 / E8P5 + the process S4D variant (s4d_fmt)
 pub fn mix_fmts() -> [F3; 4] {

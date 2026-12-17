@@ -8,14 +8,13 @@ use erallm_runtime::{BackendLoadSpec, ModelConfig, Result, RuntimeError, StepMod
 
 use super::guards::{panic_payload_to_string, MetalSpecMode, QuarantineReaper};
 use super::open_guards::{
-    resolve_overlay_plan_from_lookup, should_load_mtp, validate_effective_lm_head,
-    validate_stage_capacity, validate_vocab_and_head_capacity, KernelModelProfile,
-    ProcessGlobalMetalProfile, ProcessMetalLockState, RopeProfile, TensorShapeDesc,
+    resolve_overlay_plan_from_lookup, should_load_mtp, validate_stage_capacity,
+    validate_vocab_and_head_capacity, KernelModelProfile, ProcessGlobalMetalProfile,
+    ProcessMetalLockState, RopeProfile,
 };
 use super::open_ple_guards::{
-    dir_contains_suffix, mix_keep_tensor, probe_loaded_ngram_bounds, validate_loaded_ple_runtime,
-    validate_ple_config_and_coverage, validate_s4d_as_env, verify_mix_signs_and_files, OverlayPlan,
-    ParsedMoeMix, VerifiedPleMetadata,
+    dir_contains_suffix, probe_loaded_ngram_bounds, validate_loaded_ple_runtime,
+    validate_ple_config_and_coverage, ParsedMoeMix, VerifiedPleMetadata,
 };
 pub(crate) use super::prefix_io::collect_memory_stats;
 use super::spec_exec::{
@@ -26,6 +25,11 @@ use super::spec_runtime::{
     query_gdn_prefill_pipeline, resolve_metal_dyn_c_csv, MetalSpecEnvConfig, Wave6bEnvCfg,
 };
 pub(crate) use super::spec_verify::{run_mtp2_serial, run_standard_decode};
+#[cfg(test)]
+pub(crate) use super::store_preflight::open_mix_overlay_store;
+use super::store_preflight::{
+    parse_emb_q8_env, store_tensor_desc, validate_store_tensors, StorePreflight,
+};
 use super::{preflight_metal_max_seq, resolve_metal_max_context};
 
 /// Process-wide lock serializing global `prefill_m` / profile / scratch setup (B2).
@@ -33,6 +37,14 @@ static METAL_OPEN_LOCK: Mutex<()> = Mutex::new(());
 /// Locked process-global Metal profile + active device lease state (B2/M-B2/R10-M2).
 static LOCKED_PROCESS_PROFILE: Mutex<ProcessMetalLockState> =
     Mutex::new(ProcessMetalLockState::new());
+
+#[cfg(test)]
+pub(crate) fn locked_process_profile_snapshot() -> ProcessMetalLockState {
+    LOCKED_PROCESS_PROFILE
+        .lock()
+        .expect("Metal process profile lock not poisoned")
+        .clone()
+}
 /// Deferred-drop reaper keeping timed-out CBs and GPU/mmap owners alive until completion (B1).
 static QUARANTINE_REAPER: QuarantineReaper = QuarantineReaper::new();
 
@@ -122,46 +134,6 @@ pub(crate) struct LoadedMetalBundle {
     pub device_lease: ActiveMetalDeviceLease,
 }
 
-fn store_tensor_desc<'a>(store: &'a crate::st::Store, name: &str) -> Option<TensorShapeDesc<'a>> {
-    let info = store.t.get(name)?;
-    let byte_len = info.end.checked_sub(info.start)?;
-    Some(TensorShapeDesc {
-        dtype: &info.dtype,
-        shape: &info.shape,
-        byte_len,
-    })
-}
-
-pub(crate) fn open_mix_overlay_store(mix: &ParsedMoeMix) -> Result<crate::st::Store> {
-    let (d0, files, lut0) = verify_mix_signs_and_files(mix)?;
-    crate::st::Store::try_open_filtered(&d0, files, &|f, k| {
-        mix_keep_tensor(f, k, &mix.layers, lut0.as_deref())
-    })
-    .map_err(RuntimeError::Format)
-}
-
-fn open_overlay_stores() -> Result<(OverlayPlan, Vec<crate::st::Store>)> {
-    let plan = resolve_overlay_plan_from_lookup(
-        |k| std::env::var(k).ok(),
-        |p| std::fs::read(p),
-        dir_contains_suffix,
-    )?;
-    let mut overlays = Vec::new();
-    if let Some(d4) = &plan.dense4_dir {
-        overlays.push(crate::st::Store::try_open(d4).map_err(RuntimeError::Format)?);
-    }
-    if let Some(mix) = &plan.moe_mix {
-        overlays.push(open_mix_overlay_store(mix)?);
-    } else if let Some(d3) = &plan.dense3_dir {
-        let st3 = crate::st::Store::try_open(d3).map_err(RuntimeError::Format)?;
-        if st3.t.keys().any(|k| k.ends_with(".s4p")) {
-            validate_s4d_as_env(&|k| std::env::var(k).ok())?;
-        }
-        overlays.push(st3);
-    }
-    Ok((plan, overlays))
-}
-
 fn store_read_i64_tensor(
     store: &crate::st::Store,
     key: &str,
@@ -199,52 +171,6 @@ fn store_read_i64_tensor(
         .collect())
 }
 
-fn has_effective_recipe_b_raw_dense(
-    store: &crate::st::Store,
-    overlays: &[crate::st::Store],
-) -> bool {
-    let effective_info = |k: &str| {
-        if crate::eng::ov_layer_ok(k) {
-            if let Some(info) = overlays.iter().find_map(|o| o.t.get(k)) {
-                return Some(info);
-            }
-        }
-        store.t.get(k)
-    };
-    let is_raw = |k: &str| {
-        effective_info(k).is_some_and(|i| {
-            super::recipe_b_guards::is_recipe_b_raw_dense_key(k, &i.dtype, i.shape.len())
-        })
-    };
-    store.t.keys().any(|k| is_raw(k))
-        || overlays
-            .iter()
-            .flat_map(|o| o.t.keys())
-            .any(|k| crate::eng::ov_layer_ok(k) && is_raw(k))
-}
-
-fn validate_store_tensors(
-    store: &crate::st::Store,
-    checkpoint_dir: &Path,
-    config: &ModelConfig,
-) -> Result<(OverlayPlan, bool)> {
-    // B1/M-B3b: Base store membership selects STQ vs affine (`Loader::has_stq`), then overlays
-    // resolve individual affine head tensors (`Q38_DENSE4` -> `ov3` -> base).
-    let (plan, overlays) = open_overlay_stores()?;
-    let ov_refs: Vec<&crate::st::Store> = overlays.iter().collect();
-    let label = checkpoint_dir.display().to_string();
-    validate_effective_lm_head(
-        store,
-        &ov_refs,
-        config.vocab,
-        config.hidden_size,
-        &label,
-        store_tensor_desc,
-    )?;
-    let has_raw_dense = has_effective_recipe_b_raw_dense(store, &overlays);
-    Ok((plan, has_raw_dense))
-}
-
 fn validate_checkpoint_model_cfg(
     checkpoint_dir: &Path,
     raw_json: &serde_json::Value,
@@ -272,7 +198,7 @@ fn inspect_process_profile(
     checkpoint: &erallm_runtime::CheckpointConfig,
     store: &crate::st::Store,
     mcfg: crate::model_cfg::ModelCfg,
-    overlay_plan: &OverlayPlan,
+    preflight: &StorePreflight,
     probit: Option<&crate::probit::ProbitRequest>,
 ) -> Result<(
     ProcessGlobalMetalProfile,
@@ -347,13 +273,13 @@ fn inspect_process_profile(
     Ok((
         ProcessGlobalMetalProfile {
             model: KernelModelProfile::from_model_cfg(&mcfg),
-            emb_bits: store.emb_bits.unwrap_or(4),
+            emb_bits: preflight.effective_emb_bits,
             stq_on,
             q4ples1_present,
             ple_bf16_present,
             ple_weight_scale_bits,
-            moe_mix: overlay_plan.moe_mix.clone(),
-            expert_f3_flags: overlay_plan.expert_f3_flags,
+            moe_mix: preflight.overlay_plan.moe_mix.clone(),
+            expert_f3_flags: preflight.overlay_plan.expert_f3_flags,
         },
         mcfg,
         verified_ple,
@@ -697,8 +623,9 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
             crate::prefill::PREFILL_M_MAX
         )));
     }
-    // m-M4: Validate explicit Metal spec width & Wave 6B toggles before touching files or locks.
+    // m-M4: Validate explicit Metal spec width, Wave 6B toggles, and `Q38_EMB_Q8` before touching files or locks.
     let (env_cfg, w6b) = metal_env_from_env()?;
+    let emb_q8_override = parse_emb_q8_env(std::env::var("Q38_EMB_Q8"))?;
     // R1-M1: a malformed `Q38_QSA_TOPK` / Wave 3 / Wave 4 toggle is a config error here, before `METAL_OPEN_LOCK`.
     preflight_qsa_env(|k| std::env::var(k))?;
     let w4 = preflight_wave4_env(|k| std::env::var(k))?;
@@ -730,9 +657,8 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     let mcfg = validate_checkpoint_model_cfg(&spec.checkpoint_dir, checkpoint.document(), &config)?;
     let store = crate::st::Store::try_open_checkpoint(std::sync::Arc::clone(&checkpoint))
         .map_err(RuntimeError::Format)?;
-    // B3/M-B3a/M-B3b/R6-B1: Validate effective overlay-resolved head shapes & BF16 dtypes BEFORE loading.
-    let (overlay_plan, has_raw_dense) =
-        validate_store_tensors(&store, &spec.checkpoint_dir, &config)?;
+    // B3/M-B3a/M-B3b/R6-B1/R2-P0.1: Validate effective overlay-resolved embedding triplet & head shapes BEFORE loading.
+    let preflight = validate_store_tensors(&store, &spec.checkpoint_dir, &config, emb_q8_override)?;
     preflight_wave6b_lm_head_metadata(
         w6b.lm_argmax,
         &store,
@@ -744,10 +670,10 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     super::spec_exec::w6_preflight_store(&store, w6d, w6b.hc_pf)?;
     let probit = probit_req.as_ref();
     let (incoming_profile, incoming_mcfg, verified_ple) =
-        inspect_process_profile(spec, &checkpoint, &store, mcfg, &overlay_plan, probit)?;
+        inspect_process_profile(spec, &checkpoint, &store, mcfg, &preflight, probit)?;
     super::recipe_b_guards::validate_recipe_b_kernels(
         incoming_mcfg.norm_zero_centred,
-        has_raw_dense,
+        preflight.has_raw_dense,
         &super::recipe_b_guards::KernelOptIns::from_open(
             crate::stq_kern::wave6d_cfg::pinned_env(w6d),
             &w6b,
