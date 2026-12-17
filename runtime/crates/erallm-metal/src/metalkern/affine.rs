@@ -56,18 +56,51 @@ pub struct AOpts {
     pub gather: Option<(usize, usize, usize)>,
 }
 
+/// Resident-input (`xres`) codegen policy for affine GEMV bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum XresPolicy {
+    /// Inherit ambient `PGEMV_XRES` (`"0"` disables resident `x`; unset or any other value enables).
+    Inherit,
+    /// Force resident `x` enabled regardless of `PGEMV_XRES`.
+    Enabled,
+    /// Force resident `x` disabled regardless of `PGEMV_XRES`.
+    Disabled,
+}
+
+impl XresPolicy {
+    /// Map an optional override string (`Q38_M2_XRES`, `Q38_A4_XRES`) to an explicit policy.
+    ///
+    /// - `None` (absent / non-Unicode) -> [`Self::Inherit`]
+    /// - `Some("0")` -> [`Self::Disabled`]
+    /// - `Some("")` or any other string -> [`Self::Enabled`]
+    pub fn from_override_str(val: Option<&str>) -> Self {
+        match val {
+            None => Self::Inherit,
+            Some("0") => Self::Disabled,
+            Some(_) => Self::Enabled,
+        }
+    }
+}
+
 /// resident x floats per lane budget (same rule as pgemv)
 pub const AUTO_XRES_FLOATS: usize = 64;
-pub fn xres_units(a: Aff, k: usize, m: usize) -> usize {
-    if std::env::var("PGEMV_XRES")
-        .map(|v| v == "0")
-        .unwrap_or(false)
-    {
+pub fn xres_units_with(a: Aff, k: usize, m: usize, xres: XresPolicy) -> usize {
+    let disabled = match xres {
+        XresPolicy::Inherit => std::env::var("PGEMV_XRES")
+            .map(|v| v == "0")
+            .unwrap_or(false),
+        XresPolicy::Enabled => false,
+        XresPolicy::Disabled => true,
+    };
+    if disabled {
         return 0;
     }
     (a.row_qbytes(k) / 16)
         .div_ceil(32)
         .min(AUTO_XRES_FLOATS / (a.wpc() * m))
+}
+pub fn xres_units(a: Aff, k: usize, m: usize) -> usize {
+    xres_units_with(a, k, m, XresPolicy::Inherit)
 }
 
 pub fn body_name(a: Aff, k: usize, m: usize, o: &AOpts) -> String {
@@ -86,7 +119,7 @@ pub fn body_name(a: Aff, k: usize, m: usize, o: &AOpts) -> String {
 }
 
 #[allow(clippy::too_many_lines)]
-pub fn msl_body(a: Aff, k: usize, m: usize, o: &AOpts) -> String {
+pub fn msl_body_with(a: Aff, k: usize, m: usize, o: &AOpts, xres: XresPolicy) -> String {
     let r = o.rows;
     let qb = a.row_qbytes(k);
     assert!(qb.is_multiple_of(16), "row bytes {qb} not a multiple of 16");
@@ -99,7 +132,7 @@ pub fn msl_body(a: Aff, k: usize, m: usize, o: &AOpts) -> String {
     let ng = k / o.gs;
     let nch = qb / 16;
     let u_n = nch.div_ceil(32);
-    let xu = xres_units(a, k, m);
+    let xu = xres_units_with(a, k, m, xres);
     let nv = wpc / 4; // float4 per chunk
     if let Some((rpb, _, _)) = o.gather {
         assert!(rpb % r == 0, "R must divide rows per block")
@@ -262,17 +295,33 @@ pub fn msl_body(a: Aff, k: usize, m: usize, o: &AOpts) -> String {
     s
 }
 
-/// MSL of the bodies for (fmt, K, M) combinations with one AOpts
-pub fn bodies_source(fmts: &[Aff], ks: &[usize], ms: &[usize], o: &AOpts) -> String {
+#[allow(dead_code)]
+pub fn msl_body(a: Aff, k: usize, m: usize, o: &AOpts) -> String {
+    msl_body_with(a, k, m, o, XresPolicy::Inherit)
+}
+
+/// MSL of the bodies for (fmt, K, M) combinations with one AOpts and explicit `XresPolicy`.
+pub fn bodies_source_with(
+    fmts: &[Aff],
+    ks: &[usize],
+    ms: &[usize],
+    o: &AOpts,
+    xres: XresPolicy,
+) -> String {
     let mut s = String::new();
     for &a in fmts {
         for &k in ks {
             for &m in ms {
-                s += &msl_body(a, k, m, o);
+                s += &msl_body_with(a, k, m, o, xres);
             }
         }
     }
     s
+}
+
+/// MSL of the bodies for (fmt, K, M) combinations with one AOpts
+pub fn bodies_source(fmts: &[Aff], ks: &[usize], ms: &[usize], o: &AOpts) -> String {
+    bodies_source_with(fmts, ks, ms, o, XresPolicy::Inherit)
 }
 
 #[cfg(test)]
@@ -312,5 +361,40 @@ mod contract {
                 }
             }
         }
+    }
+
+    #[test]
+    fn xres_policy_mapping_and_explicit_body_generation() {
+        assert_eq!(XresPolicy::from_override_str(None), XresPolicy::Inherit);
+        assert_eq!(
+            XresPolicy::from_override_str(Some("0")),
+            XresPolicy::Disabled
+        );
+        assert_eq!(XresPolicy::from_override_str(Some("")), XresPolicy::Enabled);
+        assert_eq!(
+            XresPolicy::from_override_str(Some("1")),
+            XresPolicy::Enabled
+        );
+        assert_eq!(
+            XresPolicy::from_override_str(Some("yes")),
+            XresPolicy::Enabled
+        );
+
+        let o = AOpts {
+            rows: 1,
+            gs: 64,
+            gather: None,
+        };
+        assert_eq!(xres_units_with(Aff::A8, 1024, 1, XresPolicy::Disabled), 0);
+        assert!(xres_units_with(Aff::A8, 1024, 1, XresPolicy::Enabled) > 0);
+        let disabled = bodies_source_with(&[Aff::A8], &[1024], &[1], &o, XresPolicy::Disabled);
+        let enabled = bodies_source_with(&[Aff::A8], &[1024], &[1], &o, XresPolicy::Enabled);
+        assert!(!disabled.contains("_u0"));
+        assert!(enabled.contains("_u0"));
+        assert_ne!(disabled, enabled);
+        assert_eq!(
+            bodies_source(&[Aff::A8], &[1024], &[1], &o),
+            bodies_source_with(&[Aff::A8], &[1024], &[1], &o, XresPolicy::Inherit)
+        );
     }
 }

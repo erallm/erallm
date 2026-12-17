@@ -26,6 +26,9 @@ pub struct Store {
     /// The validated **Checkpoint** configuration this store was opened from (passed explicitly;
     /// `None` for research overlay directories that are not runtime checkpoints).
     pub ckpt: Option<Arc<CheckpointConfig>>,
+    /// Validated `embed_tokens` quantization bit width (`4` or `8`), if `embed_tokens.{weight,scales}`
+    /// are present in this store.
+    pub emb_bits: Option<usize>,
 }
 
 /// Default affine `group_size` and per-tensor overrides declared by the validated **Manifest**
@@ -61,6 +64,32 @@ pub(crate) fn checked_tensor_range(
     })
 }
 
+/// Enforce exact Safetensors payload length (`actual_bytes == prod(shape) * dtype_bytes`) using
+/// the same scalar dtype widths and checked arithmetic as `erallm_assets::safetensors`.
+fn validate_tensor_payload_len(
+    dtype: &str,
+    shape: &[usize],
+    actual_bytes: usize,
+) -> Result<(), String> {
+    let elem_bytes = erallm_assets::safetensors::safetensors_dtype_elem_bytes(dtype)
+        .ok_or_else(|| format!("unsupported dtype '{dtype}'"))?;
+    let mut numel: usize = 1;
+    for &d in shape {
+        numel = numel
+            .checked_mul(d)
+            .ok_or_else(|| "shape element count overflow".to_string())?;
+    }
+    let expected_bytes = numel
+        .checked_mul(elem_bytes)
+        .ok_or_else(|| "byte size overflow".to_string())?;
+    if actual_bytes != expected_bytes {
+        return Err(format!(
+            "byte len {actual_bytes} != expected {expected_bytes} ({dtype} shape={shape:?})"
+        ));
+    }
+    Ok(())
+}
+
 impl Store {
     /// Checked checkpoint store opener returning `Err(String)` on missing or corrupt shards
     /// instead of panicking.
@@ -70,20 +99,23 @@ impl Store {
         let ckpt = CheckpointConfig::from_manifest(dir, Arc::clone(&manifest))
             .ok()
             .map(Arc::new);
-        Store::open_declared(dir, &manifest, ckpt)
+        Store::open_declared(dir, &manifest, ckpt, true)
     }
 
-    /// Open the shards of an already validated **Checkpoint** without reopening it by path.
+    /// Open the shards of an already validated **Checkpoint** without reopening it by path or
+    /// mutating process-wide [`EMB_BITS`]; callers publish [`Store::emb_bits`] only after all
+    /// preflight checks pass.
     pub fn try_open_checkpoint(ckpt: Arc<CheckpointConfig>) -> Result<Store, String> {
         let manifest = Arc::clone(ckpt.shared_manifest());
         let dir = ckpt.dir().to_path_buf();
-        Store::open_declared(&dir, &manifest, Some(ckpt))
+        Store::open_declared(&dir, &manifest, Some(ckpt), false)
     }
 
     fn open_declared(
         dir: &Path,
         manifest: &erallm_format::Manifest,
         ckpt: Option<Arc<CheckpointConfig>>,
+        publish_emb_bits: bool,
     ) -> Result<Store, String> {
         let files = erallm_runtime::checkpoint::shard_files(dir, manifest);
         if files.is_empty() {
@@ -92,7 +124,9 @@ impl Store {
                 dir.display()
             ));
         }
-        let store = Store::open_files(dir, files, &|_, _| true, ckpt)?;
+        // Declared checkpoint shards enforce exact Safetensors payload lengths matching
+        // `erallm_assets::safetensors::SafetensorsStore`.
+        let store = Store::open_files(dir, files, &|_, _| true, ckpt, true, publish_emb_bits)?;
         store
             .reconcile_with_manifest(manifest)
             .map_err(|e| format!("checkpoint {}: {e}", dir.display()))?;
@@ -125,21 +159,35 @@ impl Store {
         reconcile_headers(manifest, &headers)
     }
 
-    /// Checked filtered store opener returning `Err(String)` on malformed shard headers or conflicts.
+    /// Checked filtered store opener for non-manifest research overlays (`Q38_MOE_MIX`, `Q38_MOE_PE`).
+    ///
+    /// Returns `Err(String)` on malformed shard headers, OOB/inverted byte ranges, or duplicate keys.
+    /// Explicitly passes `validate_payload_len = false` so research overlay files are not restricted
+    /// to standard declared-checkpoint payload-length / dtype rules; declared checkpoint openers
+    /// ([`Self::try_open`], [`Self::try_open_checkpoint`]) always pass `validate_payload_len = true`.
     pub fn try_open_filtered(
         dir: &Path,
         files: Vec<PathBuf>,
         keep: &dyn Fn(&Path, &str) -> bool,
     ) -> Result<Store, String> {
         let ckpt = CheckpointConfig::open(dir).ok().map(Arc::new);
-        Store::open_files(dir, files, keep, ckpt)
+        Store::open_files(dir, files, keep, ckpt, false, true)
     }
 
+    /// Open and index an explicit list of Safetensors shards.
+    ///
+    /// When `validate_payload_len` is `true` (all declared checkpoint stores), every retained tensor
+    /// must have a known scalar dtype and an exact payload span `end - start == prod(shape) * dtype_bytes`.
+    /// When `false` (filtered research overlays via [`Self::try_open_filtered`]), header structure,
+    /// checked shape conversion, and checked offset bounds are still enforced without rejecting custom
+    /// research dtypes or non-standard packed spans.
     fn open_files(
         dir: &Path,
         files: Vec<PathBuf>,
         keep: &dyn Fn(&Path, &str) -> bool,
         ckpt: Option<Arc<CheckpointConfig>>,
+        validate_payload_len: bool,
+        publish_emb_bits: bool,
     ) -> Result<Store, String> {
         let (mut maps, mut all) = (vec![], HashMap::<String, Vec<TInfo>>::new());
         for (fi, f) in files.iter().enumerate() {
@@ -190,10 +238,20 @@ impl Store {
                     .ok_or_else(|| format!("{}: tensor {k} missing shape", f.display()))?;
                 let mut shape = Vec::with_capacity(shape_arr.len());
                 for x in shape_arr {
-                    let dim = x
+                    let dim_u64 = x
                         .as_u64()
                         .ok_or_else(|| format!("{}: tensor {k} invalid shape dim", f.display()))?;
-                    shape.push(dim as usize);
+                    let dim = usize::try_from(dim_u64).map_err(|_| {
+                        format!(
+                            "{}: tensor {k} shape dimension {dim_u64} overflows usize",
+                            f.display()
+                        )
+                    })?;
+                    shape.push(dim);
+                }
+                if validate_payload_len {
+                    validate_tensor_payload_len(&dtype, &shape, end - start)
+                        .map_err(|e| format!("{}: tensor {k}: {e}", f.display()))?;
                 }
                 all.entry(k.clone()).or_default().push(TInfo {
                     dtype,
@@ -205,7 +263,7 @@ impl Store {
             }
             maps.push(m);
         }
-        let t = try_resolve(dir, &files, all)?;
+        let (t, emb_bits) = try_resolve(dir, &files, all, publish_emb_bits)?;
         let (default_gs, gs_overrides) = quant_gs(ckpt.as_deref());
         Ok(Store {
             dir: dir.into(),
@@ -215,6 +273,7 @@ impl Store {
             default_gs,
             gs_overrides,
             ckpt,
+            emb_bits,
         })
     }
 
@@ -258,6 +317,32 @@ pub fn emb_bits() -> usize {
         b => b,
     }
 }
+pub fn set_emb_bits(b: usize) {
+    EMB_BITS.store(b, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) struct EmbBitsTestGuard {
+    prev: usize,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl EmbBitsTestGuard {
+    pub(crate) fn set(val: usize) -> Self {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = EMB_BITS.swap(val, std::sync::atomic::Ordering::Relaxed);
+        Self { prev, _lock: lock }
+    }
+}
+
+#[cfg(test)]
+impl Drop for EmbBitsTestGuard {
+    fn drop(&mut self) {
+        EMB_BITS.store(self.prev, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 const EMB: &str = "language_model.model.embed_tokens.";
 fn checked_embed_bits(w_shape: &[usize], s_shape: &[usize]) -> Result<usize, String> {
     if w_shape.len() < 2 || s_shape.len() < 2 || s_shape[1] == 0 {
@@ -278,7 +363,8 @@ fn try_resolve(
     dir: &Path,
     files: &[PathBuf],
     all: HashMap<String, Vec<TInfo>>,
-) -> Result<HashMap<String, TInfo>, String> {
+    publish_emb_bits: bool,
+) -> Result<(HashMap<String, TInfo>, Option<usize>), String> {
     let fname = |i: &TInfo| {
         files[i.file]
             .file_name()
@@ -296,6 +382,7 @@ fn try_resolve(
         }
         t.insert(k, v.pop().expect("one entry"));
     }
+    let mut emb_bits = None;
     if let (Some(w), Some(s)) = (
         t.get(&format!("{EMB}weight")),
         t.get(&format!("{EMB}scales")),
@@ -313,16 +400,180 @@ fn try_resolve(
                 dir.display()
             ));
         }
-        EMB_BITS.store(b, std::sync::atomic::Ordering::Relaxed);
+        if publish_emb_bits {
+            set_emb_bits(b);
+        }
+        emb_bits = Some(b);
     }
-    Ok(t)
+    Ok((t, emb_bits))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{checked_embed_bits, checked_tensor_range, try_resolve, TInfo, EMB};
+    use super::{
+        checked_embed_bits, checked_tensor_range, try_resolve, validate_tensor_payload_len, Store,
+        TInfo, EMB,
+    };
+    use erallm_runtime::CheckpointConfig;
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    fn write_raw_safetensors(path: &Path, header_json: &str, payload_len: usize) {
+        let hb = header_json.as_bytes();
+        let mut raw = (hb.len() as u64).to_le_bytes().to_vec();
+        raw.extend_from_slice(hb);
+        raw.resize(raw.len() + payload_len, 0u8);
+        std::fs::write(path, raw).expect("write raw safetensors");
+    }
+
+    fn declared_raw_bf16_checkpoint(name: &str, shape: &[usize]) -> (PathBuf, PathBuf) {
+        use erallm_runtime::fixtures::{
+            qwen4_checkpoint, read_manifest, write_manifest, EMBED_SHARD,
+        };
+        let dir = qwen4_checkpoint(name);
+        let _ = std::fs::remove_file(dir.join("weights_00001.bin"));
+        let mut manifest = read_manifest(&dir);
+        manifest["tensors"] = serde_json::json!({
+            "layers.0.norm": {
+                "codec": "raw",
+                "dtype": "BF16",
+                "shape": shape,
+                "shard": EMBED_SHARD
+            }
+        });
+        write_manifest(&dir, &manifest);
+        let shard = dir.join(EMBED_SHARD);
+        (dir, shard)
+    }
+
+    #[test]
+    fn validate_tensor_payload_len_checks_dtype_overflow_and_exact_span() {
+        assert!(validate_tensor_payload_len("BF16", &[2], 4).is_ok());
+        assert!(validate_tensor_payload_len("U8", &[], 1).is_ok());
+        assert!(validate_tensor_payload_len("F32", &[0, 4], 0).is_ok());
+
+        let short = validate_tensor_payload_len("BF16", &[2], 2).unwrap_err();
+        assert!(short.contains("byte len 2 != expected 4"), "{short}");
+        let overlong = validate_tensor_payload_len("BF16", &[2], 6).unwrap_err();
+        assert!(overlong.contains("byte len 6 != expected 4"), "{overlong}");
+        let elem_ovf =
+            validate_tensor_payload_len("U8", &[1usize << 40, 1usize << 40], 0).unwrap_err();
+        assert!(elem_ovf.contains("element count overflow"), "{elem_ovf}");
+        let byte_ovf = validate_tensor_payload_len("BF16", &[(usize::MAX / 2) + 1], 0).unwrap_err();
+        assert!(byte_ovf.contains("byte size overflow"), "{byte_ovf}");
+        let unk = validate_tensor_payload_len("CUSTOM_Q3", &[2], 4).unwrap_err();
+        assert!(unk.contains("unsupported dtype 'CUSTOM_Q3'"), "{unk}");
+    }
+
+    #[test]
+    fn declared_store_enforces_exact_payload_len_while_filtered_overlay_opts_out() {
+        use erallm_runtime::fixtures::cleanup;
+
+        let (dir, shard) = declared_raw_bf16_checkpoint("metal_st_payload_len", &[2]);
+
+        // 1. Valid exact payload span passes both try_open and try_open_checkpoint.
+        write_raw_safetensors(
+            &shard,
+            r#"{"layers.0.norm":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]}}"#,
+            8,
+        );
+        let ckpt = Arc::new(CheckpointConfig::open(&dir).expect("open valid manifest"));
+        let st_open = Store::try_open(&dir).expect("exact span passes try_open");
+        assert_eq!(st_open.bytes("layers.0.norm").len(), 4);
+        let st_ckpt = Store::try_open_checkpoint(Arc::clone(&ckpt))
+            .expect("exact span passes try_open_checkpoint");
+        assert_eq!(st_ckpt.bytes("layers.0.norm").len(), 4);
+        drop((st_open, st_ckpt));
+
+        // 2. Short-but-in-bounds span ([0, 2] for BF16 [2], needs 4 B) is rejected by declared openers.
+        let short_hdr = r#"{"layers.0.norm":{"dtype":"BF16","shape":[2],"data_offsets":[0,2]}}"#;
+        write_raw_safetensors(&shard, short_hdr, 8);
+        let err_open = Store::try_open(&dir).err().expect("short span rejected");
+        assert!(err_open.contains("byte len 2 != expected 4"), "{err_open}");
+        let err_ckpt = Store::try_open_checkpoint(Arc::clone(&ckpt))
+            .err()
+            .expect("short span rejected by try_open_checkpoint");
+        assert!(err_ckpt.contains("byte len 2 != expected 4"), "{err_ckpt}");
+
+        // 3. Overlong-but-in-bounds span ([0, 6] for BF16 [2]) is rejected by declared openers.
+        write_raw_safetensors(
+            &shard,
+            r#"{"layers.0.norm":{"dtype":"BF16","shape":[2],"data_offsets":[0,6]}}"#,
+            8,
+        );
+        let err_over = Store::try_open(&dir).err().expect("overlong span rejected");
+        assert!(err_over.contains("byte len 6 != expected 4"), "{err_over}");
+        let err_over_ckpt = Store::try_open_checkpoint(Arc::clone(&ckpt))
+            .err()
+            .expect("overlong span rejected by try_open_checkpoint");
+        assert!(
+            err_over_ckpt.contains("byte len 6 != expected 4"),
+            "{err_over_ckpt}"
+        );
+
+        // 4. Shape element-count overflow, byte-size overflow, and unknown dtype fail cleanly (no panic).
+        let huge_dim = 1usize << 40;
+        write_raw_safetensors(
+            &shard,
+            &format!(
+                r#"{{"layers.0.norm":{{"dtype":"U8","shape":[{huge_dim},{huge_dim}],"data_offsets":[0,0]}}}}"#
+            ),
+            8,
+        );
+        let err_ovf = Store::try_open_checkpoint(Arc::clone(&ckpt))
+            .err()
+            .expect("shape mul overflow rejected");
+        assert!(err_ovf.contains("element count overflow"), "{err_ovf}");
+
+        let half_max_plus_1 = (usize::MAX / 2) + 1;
+        write_raw_safetensors(
+            &shard,
+            &format!(
+                r#"{{"layers.0.norm":{{"dtype":"BF16","shape":[{half_max_plus_1}],"data_offsets":[0,0]}}}}"#
+            ),
+            8,
+        );
+        let err_bovf = Store::try_open_checkpoint(Arc::clone(&ckpt))
+            .err()
+            .expect("byte size overflow rejected");
+        assert!(err_bovf.contains("byte size overflow"), "{err_bovf}");
+
+        let custom_hdr =
+            r#"{"layers.0.norm":{"dtype":"CUSTOM_F4","shape":[2],"data_offsets":[0,4]}}"#;
+        write_raw_safetensors(&shard, custom_hdr, 8);
+        let err_dtype = Store::try_open(&dir).err().expect("unknown dtype rejected");
+        assert!(
+            err_dtype.contains("unsupported dtype 'CUSTOM_F4'"),
+            "{err_dtype}"
+        );
+
+        // 5. Filtered research overlay path explicitly opts out (`validate_payload_len = false`),
+        //    while still enforcing offset-bounds checks.
+        let filtered_custom = Store::try_open_filtered(&dir, vec![shard.clone()], &|_, _| true)
+            .expect("filtered overlay allows custom research dtype");
+        assert_eq!(filtered_custom.bytes("layers.0.norm").len(), 4);
+        drop(filtered_custom);
+
+        write_raw_safetensors(&shard, short_hdr, 8);
+        let filtered_short = Store::try_open_filtered(&dir, vec![shard.clone()], &|_, _| true)
+            .expect("filtered overlay opts out of strict payload-length equality");
+        assert_eq!(filtered_short.bytes("layers.0.norm").len(), 2);
+        drop(filtered_short);
+
+        // Bounds / inverted offsets are still rejected on the filtered path.
+        write_raw_safetensors(
+            &shard,
+            r#"{"layers.0.norm":{"dtype":"BF16","shape":[2],"data_offsets":[6,2]}}"#,
+            8,
+        );
+        let err_inv = Store::try_open_filtered(&dir, vec![shard], &|_, _| true)
+            .err()
+            .expect("filtered overlay still rejects inverted offsets");
+        assert!(err_inv.contains("inverted data_offsets"), "{err_inv}");
+
+        cleanup(&dir);
+    }
 
     #[test]
     fn checked_tensor_range_rejects_wrapping_and_oob_offsets() {
@@ -396,8 +647,40 @@ mod tests {
                 end: 34,
             }],
         );
-        let err = try_resolve(Path::new("."), &[PathBuf::from("shard.safetensors")], all)
-            .expect_err("wrapping scales shape must return Err, not panic");
+        let err = try_resolve(
+            Path::new("."),
+            &[PathBuf::from("shard.safetensors")],
+            all,
+            false,
+        )
+        .expect_err("wrapping scales shape must return Err, not panic");
         assert!(err.contains("embed_tokens"), "{err}");
+    }
+
+    #[test]
+    fn try_open_checkpoint_detects_emb_bits_without_mutating_global() {
+        use super::{emb_bits, EmbBitsTestGuard, EMB_BITS};
+        use erallm_runtime::fixtures::{cleanup, qwen4_embed_checkpoint};
+        use std::sync::atomic::Ordering;
+
+        let _guard = EmbBitsTestGuard::set(8);
+        let dir = qwen4_embed_checkpoint("metal_st_emb_bits_no_mutate", 4, 248_320);
+        let ckpt = Arc::new(CheckpointConfig::open(&dir).expect("open valid embed checkpoint"));
+
+        let store = Store::try_open_checkpoint(Arc::clone(&ckpt))
+            .expect("try_open_checkpoint opens 4-bit embed_tokens");
+        assert_eq!(store.emb_bits, Some(4));
+        assert_eq!(EMB_BITS.load(Ordering::Relaxed), 8);
+        assert_eq!(emb_bits(), 8);
+        drop(store);
+
+        // Standalone CLI path (`try_open`) keeps publishing `EMB_BITS`.
+        let legacy = Store::try_open(&dir).expect("try_open opens 4-bit embed_tokens");
+        assert_eq!(legacy.emb_bits, Some(4));
+        assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
+        assert_eq!(emb_bits(), 4);
+        drop(legacy);
+
+        cleanup(&dir);
     }
 }

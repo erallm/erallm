@@ -130,6 +130,21 @@ pub fn attn_msl(
     )
 }
 
+/// Validate that attention head and rotary dimensions match the compiled Metal kernel geometry.
+pub fn validate_attn_rope_geometry(
+    hd: usize,
+    rot: usize,
+    rope: &crate::stq::RopeConfig,
+) -> Result<(), String> {
+    if hd != 256 || rot != 64 || rope.rot_dim() != rot {
+        return Err(format!(
+            "unsupported Metal attention rotary geometry: head_dim={hd}, qsa_rot={rot}, rope.rot_dim={} (Metal kernels require head_dim=256 and rot_dim=64)",
+            rope.rot_dim()
+        ));
+    }
+    Ok(())
+}
+
 pub fn attn_msl_rope(
     nq: usize,
     nkv: usize,
@@ -139,7 +154,9 @@ pub fn attn_msl_rope(
     eps: f32,
     tmax: usize,
 ) -> String {
-    assert!(hd == 256 && rot == 64 && rope.rot_dim() == rot);
+    if let Err(e) = validate_attn_rope_geometry(hd, rot, rope) {
+        panic!("{e}");
+    }
     let qrows = nq * 2 * hd;
     let inv: Vec<String> = rope
         .inv_freq()

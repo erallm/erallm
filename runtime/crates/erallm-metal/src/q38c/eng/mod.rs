@@ -7,7 +7,9 @@
 //! shared event when toks[i] exists, a host thread hashes + gathers 16 rows into staging slot i and signals back; the GPU
 //! waits for that only right before layer 1's PLE, so the gather overlaps layer 0. Many tokens per command buffer,
 //! no command-buffer wait per token.
-use crate::metalkern::affine::{bodies_source, body_name, AOpts, Aff};
+use crate::metalkern::affine::{
+    bodies_source, bodies_source_with, body_name, AOpts, Aff, XresPolicy,
+};
 use crate::st::Store;
 use crate::{attn, fuse, gdn, hcmoe, ple};
 use metal::*;

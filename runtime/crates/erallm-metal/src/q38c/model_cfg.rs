@@ -204,17 +204,9 @@ impl ModelCfg {
         let gdn_conv_k = u("linear_conv_kernel_dim", base.gdn_conv_k)?;
         let qsa_qh = u("num_attention_heads", base.qsa_qh)?;
         let qsa_kvh = u("num_key_value_heads", base.qsa_kvh)?;
+        let rt = erallm_runtime::ModelConfig::from_topology_json(cfg).map_err(|e| e.to_string())?;
         let qsa_hd = u("head_dim", base.qsa_hd)?;
-        let partial_rot = tc
-            .get("partial_rotary_factor")
-            .and_then(|v| v.as_f64())
-            .or_else(|| {
-                tc.get("rope_parameters")
-                    .and_then(|r| r.get("partial_rotary_factor"))
-                    .and_then(|v| v.as_f64())
-            })
-            .unwrap_or(0.25);
-        let qsa_rot = ((qsa_hd as f64) * partial_rot).round() as usize;
+        let qsa_rot = rt.qsa_rot_dim;
         let full_attn_interval = u("full_attention_interval", base.full_attn_interval)?;
         let idx_nh = u("indexer_n_heads", base.idx_nh)?;
         let idx_kvh = u("indexer_kv_heads", base.idx_kvh)?;
@@ -253,7 +245,7 @@ impl ModelCfg {
             .map(|x| x as f32)
             .unwrap_or(base.eps);
         let max_pos = u("max_position_embeddings", base.max_pos)?;
-        let rope = RopeConfig::from_topology_json(cfg);
+        let rope = RopeConfig::from_runtime(rt.rope);
         let norm_zero_centred = match tc.get("norm_convention") {
             None | Some(serde_json::Value::Null) => false,
             Some(serde_json::Value::String(v)) if v == "plus_one_bf16" => false,
@@ -368,7 +360,8 @@ impl ModelCfg {
             self.qsa_hd > 0
                 && self.qsa_rot > 0
                 && self.qsa_rot <= self.qsa_hd
-                && self.qsa_rot % 2 == 0,
+                && self.qsa_rot % 2 == 0
+                && self.rope.rot_dim() == self.qsa_rot,
             "QSA head_dim / rot invalid",
         )?;
         let qout = self

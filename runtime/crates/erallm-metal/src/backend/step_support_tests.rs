@@ -311,3 +311,72 @@ fn metal_load_and_gpu_guards_preserve_termination_signal_handlers() {
         }
     }
 }
+
+#[test]
+fn unsupported_nested_rotary_geometry_rejected_before_process_state_mutation() {
+    use erallm_runtime::fixtures::{
+        cleanup, qwen4_embed_checkpoint, read_manifest, write_manifest,
+    };
+    use std::sync::atomic::Ordering;
+
+    let _emb_guard = crate::st::EmbBitsTestGuard::set(8);
+
+    // 1. Rejected rot=128 checkpoint with 4-bit embed_tokens.{weight,scales}: rejected before
+    //    store open or any process-global mutation via the full `load_metal_bundle_locked` entry.
+    let dir = qwen4_embed_checkpoint("metal_rotary_reject_128", 4, 248_320);
+    let mut m = read_manifest(&dir);
+    m["architecture"]["topology"]["head_dim"] = serde_json::json!(256);
+    m["architecture"]["topology"]["partial_rotary_factor"] = serde_json::json!(0.25);
+    m["architecture"]["topology"]["rope_parameters"] = serde_json::json!({
+        "rope_type": "default",
+        "rope_theta": 10_000_000.0,
+        "partial_rotary_factor": 0.5
+    });
+    write_manifest(&dir, &m);
+
+    let spec = BackendLoadSpec::new(&dir);
+    let rope_before = crate::eng::rope_cfg();
+    let profile_before = LOCKED_PROCESS_PROFILE.lock().unwrap().profile.clone();
+
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        load_metal_bundle_locked(&spec)
+    }));
+    cleanup(&dir);
+
+    match res {
+        Ok(Err(RuntimeError::Format(msg))) => {
+            assert!(
+                msg.contains("qsa_rot=128") && msg.contains("rot_dim=64"),
+                "unexpected error: {msg}"
+            );
+        }
+        Ok(Err(other)) => panic!("expected Format error for rot=128, got {other:?}"),
+        Ok(Ok(_)) => panic!("expected Format error for rot=128, got Ok"),
+        Err(payload) => panic!(
+            "load_metal_bundle_locked panicked: {}",
+            panic_payload_to_string(payload)
+        ),
+    }
+    assert_eq!(crate::st::EMB_BITS.load(Ordering::Relaxed), 8);
+    assert_eq!(crate::st::emb_bits(), 8);
+    assert!(!METAL_OPEN_LOCK.is_poisoned());
+    assert!(!LOCKED_PROCESS_PROFILE.is_poisoned());
+    assert_eq!(crate::eng::rope_cfg(), rope_before);
+    assert_eq!(
+        LOCKED_PROCESS_PROFILE.lock().unwrap().profile,
+        profile_before
+    );
+
+    // 2. Valid-rotary checkpoint that DOES open `Store::try_open_checkpoint` (4-bit embed_tokens)
+    //    and fails later in preflight still must not mutate global `EMB_BITS`.
+    let dir_valid_rot = qwen4_embed_checkpoint("metal_preflight_emb_bits_isolated", 4, 248_320);
+    let spec_valid_rot = BackendLoadSpec::new(&dir_valid_rot);
+    let res2 = load_metal_bundle_locked(&spec_valid_rot);
+    cleanup(&dir_valid_rot);
+    assert!(
+        res2.is_err(),
+        "minimal embed-only checkpoint must fail preflight"
+    );
+    assert_eq!(crate::st::EMB_BITS.load(Ordering::Relaxed), 8);
+    assert_eq!(crate::st::emb_bits(), 8);
+}
