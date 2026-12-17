@@ -18,6 +18,7 @@ import math
 import re
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,14 @@ FORBIDDEN_STALE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
 TS_OBJ_RE = re.compile(r"\{([^{}]+)\}")
+TS_TOKEN_RE = re.compile(
+    r'"(?:\\.|[^"\\\r\n])*"'
+    r"|'(?:\\.|[^'\\\r\n])*'"
+    r"|`(?:\\.|[^`\\])*`"
+    r"|//[^\r\n]*"
+    r"|/\*.*?(?:\*/|\Z)",
+    re.DOTALL,
+)
 
 
 def _approx(actual: float | None, expected: float | None, tol: float = 1e-6) -> bool:
@@ -130,12 +139,67 @@ def _ts_str(obj_body: str, key: str) -> str | None:
     return m.group(1) if m else None
 
 
+def _strip_ts_comments(text: str) -> str:
+    """Strip `//` and `/* */` comments while preserving string/template literals and newlines."""
+
+    def _repl(match: re.Match[str]) -> str:
+        tok = match.group(0)
+        if tok.startswith("//"):
+            return ""
+        return ("\n" * tok.count("\n") or " ") if tok.startswith("/*") else tok
+
+    return TS_TOKEN_RE.sub(_repl, text)
+
+
+def _collect_ts_rows(
+    text: str, pattern: str, key_field: str, missing_msg: str, dup_label: str, errors: list[str]
+) -> dict[str, str] | None:
+    m_sec = re.search(pattern, text, re.DOTALL)
+    if not m_sec:
+        errors.append(f"{WEBSITE_TS_REL}: could not locate {missing_msg}")
+        return None
+    rows: dict[str, str] = {}
+    for m in TS_OBJ_RE.finditer(m_sec.group(1)):
+        key = _ts_str(m.group(1), key_field)
+        if not key:
+            continue
+        if key in rows:
+            errors.append(f"{WEBSITE_TS_REL}: duplicate {dup_label} `{key}`")
+            continue
+        rows[key] = m.group(1)
+    return rows
+
+
+def _check_ts_numeric(
+    rows: dict[str, str],
+    expected: Sequence[tuple[str, Sequence[tuple[str, float | int | None]]]],
+    label: str,
+    errors: list[str],
+    *,
+    missing_fmt: str | None = None,
+    exp_prefix: str = "",
+) -> None:
+    mfmt = missing_fmt or f"missing {label} `{{}}`"
+    for key, specs in expected:
+        body = rows.get(key)
+        if body is None:
+            errors.append(f"{WEBSITE_TS_REL}: {mfmt.format(key)}")
+            continue
+        for ts_k, exp in specs:
+            actual = _ts_float(body, ts_k)
+            if not _approx(actual, None if exp is None else float(exp)):
+                errors.append(
+                    f"{WEBSITE_TS_REL}: {label} `{key}`.{ts_k}={actual} != {exp_prefix}{exp}"
+                )
+
+
 def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) -> int:
     path = root / WEBSITE_TS_REL
     if not path.is_file():
         return 0
-    text = path.read_text(encoding="utf-8")
-    _check_forbidden_patterns(WEBSITE_TS_REL, text, errors)
+    raw_text = path.read_text(encoding="utf-8")
+    _check_forbidden_patterns(WEBSITE_TS_REL, raw_text, errors)
+    text = _strip_ts_comments(raw_text)
 
     m_params = re.search(r"export const PARAMS\s*=\s*([0-9_]+);", text)
     if not m_params or int(m_params.group(1).replace("_", "")) != int(metrics["total_params"]):
@@ -158,119 +222,57 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
         if not re.search(rf'"{re.escape(var)}"\s*:\s*"{re.escape(prefix)}"', text):
             errors.append(f"{WEBSITE_TS_REL}: MANIFESTS missing `{var}: {prefix}`")
 
-    m_pts = re.search(r"export const points: Point\[\] = \[(.*?)\n\];", text, re.DOTALL)
-    if not m_pts:
-        errors.append(f"{WEBSITE_TS_REL}: could not locate `points` array")
+    pt_re = r"export const points: Point\[\] = \[(.*?)\n\];"
+    ts_points = _collect_ts_rows(text, pt_re, "id", "`points` array", "point", errors)
+    if ts_points is None:
         return 1
-    ts_points: dict[str, str] = {}
-    for m in TS_OBJ_RE.finditer(m_pts.group(1)):
-        pid = _ts_str(m.group(1), "id")
-        if pid:
-            ts_points[pid] = m.group(1)
+    pt_fields = (("disk", "disk_gib"), ("gpu", "non_ple_gib"), ("kl", "kl"), ("top1", "top1_pct"))
+    all_pts = [*metrics["checkpoints"], *metrics["sweep_points"], *metrics["baselines"]]
+    pt_exp = [(pt["id"], [(tk, pt[jk]) for tk, jk in pt_fields]) for pt in all_pts]
+    _check_ts_numeric(ts_points, pt_exp, "point", errors, exp_prefix="metrics.json ")
 
-    expected_points = [
-        *metrics["checkpoints"],
-        *metrics["sweep_points"],
-        *metrics["baselines"],
-    ]
-    for pt in expected_points:
-        pid = pt["id"]
-        body = ts_points.get(pid)
-        if body is None:
-            errors.append(f"{WEBSITE_TS_REL}: missing point `{pid}`")
-            continue
-        for ts_k, j_k in (
-            ("disk", "disk_gib"),
-            ("gpu", "non_ple_gib"),
-            ("kl", "kl"),
-            ("top1", "top1_pct"),
-        ):
-            actual = _ts_float(body, ts_k)
-            exp = pt[j_k]
-            if not _approx(actual, None if exp is None else float(exp)):
-                errors.append(
-                    f"{WEBSITE_TS_REL}: point `{pid}`.{ts_k}={actual} != metrics.json {exp}"
-                )
+    cmp_re = r"export const comparisons: Record<string, Comparison> = \{(.*?)\n\};"
+    ts_cmps = _collect_ts_rows(text, cmp_re, "id", "`comparisons` map", "comparison", errors)
+    if ts_cmps is not None:
+        cf = (("klDeltaPct", "kl_delta_pct"), ("diskSavedGib", "disk_saved_gib"))
+        ci = [*metrics["checkpoints"], *metrics["sweep_points"]]
+        cmp_exp = [(it["id"], [(tk, it["comparison"][jk]) for tk, jk in cf]) for it in ci]
+        _check_ts_numeric(ts_cmps, cmp_exp, "comparison", errors)
 
-    m_cmp = re.search(
-        r"export const comparisons: Record<string, Comparison> = \{(.*?)\n\};", text, re.DOTALL
-    )
-    if not m_cmp:
-        errors.append(f"{WEBSITE_TS_REL}: could not locate `comparisons` map")
-    else:
-        ts_cmps: dict[str, str] = {}
-        for m in TS_OBJ_RE.finditer(m_cmp.group(1)):
-            cid = _ts_str(m.group(1), "id")
-            if cid:
-                ts_cmps[cid] = m.group(1)
-        for item in [*metrics["checkpoints"], *metrics["sweep_points"]]:
-            cid = item["id"]
-            body = ts_cmps.get(cid)
-            if body is None:
-                errors.append(f"{WEBSITE_TS_REL}: missing comparison `{cid}`")
-                continue
-            cmp = item["comparison"]
-            for ts_k, j_k in (("klDeltaPct", "kl_delta_pct"), ("diskSavedGib", "disk_saved_gib")):
-                actual = _ts_float(body, ts_k)
-                if not _approx(actual, float(cmp[j_k])):
-                    errors.append(
-                        f"{WEBSITE_TS_REL}: comparison `{cid}`.{ts_k}={actual} != {cmp[j_k]}"
-                    )
+    fit_re = r"export const fitGroups\b.*?=\s*\[(.*?)\n\];"
+    fit_rows = _collect_ts_rows(text, fit_re, "rate", "`fitGroups` array", "fitGroups", errors)
+    if fit_rows is not None:
+        fit_exp = [
+            (
+                c["variant"],
+                (
+                    ("kl", c["kl"]),
+                    ("gpuPeak4k", c["rtx4090"]["peak_vram_4k_gib"]),
+                    ("macRss", c["mac_m4_max"]["peak_rss_gib"]),
+                ),
+            )
+            for c in metrics["checkpoints"]
+        ]
+        _check_ts_numeric(
+            fit_rows, fit_exp, "fitGroups", errors, missing_fmt="fitGroups missing `{}`"
+        )
 
-    m_fit = re.search(r"export const fitGroups\b.*?=\s*\[(.*?)\n\];", text, re.DOTALL)
-    if not m_fit:
-        errors.append(f"{WEBSITE_TS_REL}: could not locate `fitGroups` array")
-    else:
-        fit_by_rate: dict[str, str] = {}
-        for m in TS_OBJ_RE.finditer(m_fit.group(1)):
-            rate = _ts_str(m.group(1), "rate")
-            if rate:
-                fit_by_rate[rate] = m.group(1)
-        for ckpt in metrics["checkpoints"]:
-            body = fit_by_rate.get(ckpt["variant"])
-            if body is None:
-                errors.append(f"{WEBSITE_TS_REL}: fitGroups missing `{ckpt['variant']}`")
-                continue
-            for ts_k, exp in (
-                ("kl", ckpt["kl"]),
-                ("gpuPeak4k", ckpt["rtx4090"]["peak_vram_4k_gib"]),
-                ("macRss", ckpt["mac_m4_max"]["peak_rss_gib"]),
-            ):
-                actual = _ts_float(body, ts_k)
-                if not _approx(actual, float(exp)):
-                    errors.append(
-                        f"{WEBSITE_TS_REL}: fitGroups `{ckpt['variant']}`.{ts_k}={actual} != {exp}"
-                    )
-
-    m_rtx = re.search(r"export const rtx4090Rows\b.*?=\s*\[(.*?)\n\];", text, re.DOTALL)
-    if not m_rtx:
-        errors.append(f"{WEBSITE_TS_REL}: could not locate `rtx4090Rows` array")
-    else:
-        rtx_by_name: dict[str, str] = {}
-        for m in TS_OBJ_RE.finditer(m_rtx.group(1)):
-            name = _ts_str(m.group(1), "name")
-            if name:
-                rtx_by_name[name] = m.group(1)
-        expected_rtx: list[tuple[str, dict[str, Any]]] = [
-            (c["name"], c["rtx4090"]) for c in metrics["checkpoints"]
-        ] + [(b["rtx4090"]["name"], b["rtx4090"]) for b in metrics["baselines"] if "rtx4090" in b]
-        for name, rtx in expected_rtx:
-            body = rtx_by_name.get(name)
-            if body is None:
-                errors.append(f"{WEBSITE_TS_REL}: rtx4090Rows missing `{name}`")
-                continue
-            for ts_k, j_k in (
-                ("text512", "text512_tps"),
-                ("code512", "code512_tps"),
-                ("text4k", "text4k_tps"),
-                ("vram", "peak_vram_512_gib"),
-            ):
-                actual = _ts_float(body, ts_k)
-                exp = rtx[j_k]
-                if not _approx(actual, None if exp is None else float(exp)):
-                    errors.append(
-                        f"{WEBSITE_TS_REL}: rtx4090Rows `{name}`.{ts_k}={actual} != {exp}"
-                    )
+    rtx_re = r"export const rtx4090Rows\b.*?=\s*\[(.*?)\n\];"
+    rtx_rows = _collect_ts_rows(text, rtx_re, "name", "`rtx4090Rows` array", "rtx4090Rows", errors)
+    if rtx_rows is not None:
+        rf = (
+            ("text512", "text512_tps"),
+            ("code512", "code512_tps"),
+            ("text4k", "text4k_tps"),
+            ("vram", "peak_vram_512_gib"),
+        )
+        ri = [(c["name"], c["rtx4090"]) for c in metrics["checkpoints"]] + [
+            (b["rtx4090"]["name"], b["rtx4090"]) for b in metrics["baselines"] if "rtx4090" in b
+        ]
+        rtx_exp = [(name, [(tk, rtx[jk]) for tk, jk in rf]) for name, rtx in ri]
+        _check_ts_numeric(
+            rtx_rows, rtx_exp, "rtx4090Rows", errors, missing_fmt="rtx4090Rows missing `{}`"
+        )
 
     m_m4 = re.search(r"export const m4MaxRatios\b.*?=\s*\[(.*?)\n\];", text, re.DOTALL)
     if not m_m4:
@@ -680,8 +682,41 @@ def cmd_self_test(_: argparse.Namespace) -> int:
             target.write_text(orig, encoding="utf-8")
             assert errs, f"expected drift failure for {rel} ({old} -> {new})"
 
+        ts_path = root / WEBSITE_TS_REL
+        ts_orig = ts_path.read_text(encoding="utf-8")
+        e33 = next(ln for ln in ts_orig.splitlines() if 'id: "e33"' in ln and "disk:" in ln)
+        e33_bad = e33.replace("disk: 21.7", "disk: 999", 1)
+        fit_33 = '{ rate: "3.3bpw", kl: 0.079905, gpuPeak4k: 15.48, macRss: 23.1 },'
+        fit_dup = f"{fit_33}\n      {fit_33}"
+        m4_a = '  { label: "Decode vs llama.cpp, MTP on", x: 1.82 },'
+        m4_b = '  { label: "Decode vs mlx, MTP on", x: 1.68 },'
+        e33_err = "point `e33`.disk=999.0 != metrics.json 21.7"
+        gpu_err = "point `x608`.gpu=12.5 != metrics.json None"
+        str_tok = 'name: "EraLLM // 3.3 /* ok */"'
+        ts_cases: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+            ("line comment mask", e33, f"{e33_bad}\n  // {e33.strip()}", (e33_err,)),
+            ("block comment mask", e33, f"{e33_bad} /* {e33.strip()} */", (e33_err,)),
+            ("commented dup ignored", e33, f"{e33}\n  // {e33.strip()}", ()),
+            ("bad + live dup", e33, f"{e33_bad}\n{e33}", ("duplicate point `e33`", e33_err)),
+            ("valid live dup", e33, f"{e33}\n{e33}", ("duplicate point `e33`",)),
+            ("fitGroups dup", fit_33, fit_dup, ("duplicate fitGroups `3.3bpw`",)),
+            ("string comment tokens", 'name: "EraLLM 3.3bpw"', str_tok, ()),
+            ("null gpu drift", "gpu: null", "gpu: 12.5", (gpu_err,)),
+            ("m4MaxRatios order", f"{m4_a}\n{m4_b}", f"{m4_b}\n{m4_a}", ("m4MaxRatios",)),
+        )
+        for label, old, new, expected in ts_cases:
+            assert old in ts_orig and old != new, f"TS self-test `{label}` invalid replacement"
+            ts_path.write_text(ts_orig.replace(old, new, 1), encoding="utf-8")
+            try:
+                _checked, errs = check_metrics(root)
+            finally:
+                ts_path.write_text(ts_orig, encoding="utf-8")
+            ok = (not errs) if not expected else all(any(s in e for e in errs) for s in expected)
+            assert ok, f"TS self-test `{label}` expected {expected}, got {errs}"
+
     print(
-        f"[metrics-self-test] ok: clean sync + {len(mutations)} synthetic drift mutations verified"
+        f"[metrics-self-test] ok: clean sync + {len(mutations)} synthetic drift mutations "
+        f"+ {len(ts_cases)} TS characterization cases verified"
     )
     return 0
 

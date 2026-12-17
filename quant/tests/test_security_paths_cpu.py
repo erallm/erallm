@@ -11,6 +11,7 @@ from unittest import mock
 
 import numpy as np
 import pytest
+from _fixtures import make_site_profile
 
 from erallm_quant import cli, cli_alloc, config, driver, export
 from erallm_quant.config import PRESETS_DIR, SiteProfile, load_config
@@ -18,41 +19,7 @@ from erallm_quant.driver import experts_run, repack, stage_b_export
 
 
 def _make_site(scratch: Path) -> tuple[SiteProfile, Path]:
-    cand = scratch / "cand_root"
-    cache = scratch / "cache_root"
-    research = scratch / "research"
-    calib_dir = scratch / "calib"
-    lock_p = scratch / "locks" / "gpu.lock"
-    for d in (cand, cache, research, calib_dir, lock_p.parent):
-        d.mkdir(parents=True, exist_ok=True)
-    site_obj = {
-        "schema_version": 1,
-        "name": "sec_paths_site",
-        "vars": {
-            "research_root": str(research),
-            "calib_root": str(calib_dir),
-            "cache_root": str(cache),
-            "candidate_root": str(cand),
-            "lock_path": str(lock_p),
-        },
-        "allowed_read_roots": [str(research), str(calib_dir)],
-        "allowed_write_roots": [str(cand)],
-        "allowed_cache_roots": [str(cache)],
-        "allowed_lock_paths": [str(lock_p)],
-        "forbidden_write_roots": [str(research), str(calib_dir)],
-    }
-    site_p = scratch / "site.json"
-    site_p.write_text(json.dumps(site_obj, indent=2), encoding="utf-8")
-    prof = SiteProfile(
-        name=site_obj["name"],
-        vars=tuple(sorted(site_obj["vars"].items())),
-        allowed_read_roots=tuple(site_obj["allowed_read_roots"]),
-        allowed_write_roots=tuple(site_obj["allowed_write_roots"]),
-        allowed_cache_roots=tuple(site_obj["allowed_cache_roots"]),
-        allowed_lock_paths=tuple(site_obj["allowed_lock_paths"]),
-        forbidden_write_roots=tuple(site_obj["forbidden_write_roots"]),
-    )
-    return prof, site_p
+    return make_site_profile(scratch, name="sec_paths_site")
 
 
 def _make_repack_cfg(scratch: Path, site: SiteProfile) -> Path:

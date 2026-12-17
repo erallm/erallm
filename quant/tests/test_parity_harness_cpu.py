@@ -15,6 +15,7 @@ from unittest import mock
 import numpy as np
 import pytest
 import test_gpu_parity_2layer as P2L
+from _fixtures import make_site_profile
 from _synth_helpers import (
     FakeCudaArray,
     make_fake_gdn_observer_inputs,
@@ -27,40 +28,7 @@ from erallm_quant.driver import env_lock as driver_env_lock
 
 
 def _make_local_site(scratch: Path) -> tuple[SiteProfile, Path]:
-    cand_root = scratch / "cand_root"
-    cache_root = scratch / "cache_root"
-    research_root = scratch / "research"
-    calib_root = scratch / "calib"
-    lock_path = scratch / "locks" / "gpu.lock"
-    for d in (cand_root, cache_root, research_root, calib_root, lock_path.parent):
-        d.mkdir(parents=True, exist_ok=True)
-    site_dict = {
-        "schema_version": 1,
-        "name": "unit_parity_site",
-        "vars": {
-            "research_root": str(research_root),
-            "calib_root": str(calib_root),
-            "cache_root": str(cache_root),
-            "candidate_root": str(cand_root),
-            "lock_path": str(lock_path),
-        },
-        "allowed_read_roots": [str(research_root), str(calib_root)],
-        "allowed_write_roots": [str(cand_root)],
-        "allowed_cache_roots": [str(cache_root)],
-        "allowed_lock_paths": [str(lock_path)],
-        "forbidden_write_roots": [str(research_root), str(calib_root)],
-    }
-    site_p = scratch / "site.json"
-    site_p.write_text(json.dumps(site_dict, indent=2), encoding="utf-8")
-    return SiteProfile(
-        name=site_dict["name"],
-        vars=tuple(sorted(site_dict["vars"].items())),
-        allowed_read_roots=tuple(site_dict["allowed_read_roots"]),
-        allowed_write_roots=tuple(site_dict["allowed_write_roots"]),
-        allowed_cache_roots=tuple(site_dict["allowed_cache_roots"]),
-        allowed_lock_paths=tuple(site_dict["allowed_lock_paths"]),
-        forbidden_write_roots=tuple(site_dict["forbidden_write_roots"]),
-    ), site_p
+    return make_site_profile(scratch, name="unit_parity_site")
 
 
 def _make_single_mode_config(scratch: Path, site_p: Path) -> Path:

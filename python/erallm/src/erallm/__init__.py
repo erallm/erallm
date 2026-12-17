@@ -1,4 +1,4 @@
-"""EraLLM Python meta-package (re-exports version metadata for `erallm-format` and `erallm-quant`)."""
+"""EraLLM Python meta-package (exposes package `__version__` only)."""
 
 from __future__ import annotations
 

@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _fixtures import add_affine_entries
 
 import erallm_format
 from erallm_quant import export, trellis
@@ -68,24 +69,6 @@ def _write_valid_ple_table(path: Path, *, code_bits: int = 512, total_rows: int 
     scales = rng.integers(0, 256, size=(total_rows,), dtype=np.uint8)
     path.write_bytes(hdr + codes.tobytes() + scales.tobytes())
     return path
-
-
-def _add_affine_entries(
-    dst: dict[str, tuple[str, list[int], bytes]],
-    base: str,
-    n_rows: int,
-    k_cols: int,
-    *,
-    bits: int,
-    group_size: int,
-) -> None:
-    ng = k_cols // group_size
-    wc = (ng * group_size * bits) // 32
-    dst[f"{base}.weight"] = export.tensor_entry(np.zeros((n_rows, wc), dtype=np.uint32), "U32")
-    dst[f"{base}.scales"] = export.tensor_entry(
-        np.full((n_rows, ng), 0x3C00, dtype=np.uint16), "BF16"
-    )
-    dst[f"{base}.biases"] = export.tensor_entry(np.zeros((n_rows, ng), dtype=np.uint16), "BF16")
 
 
 def _write_synthetic_full_checkpoint(ckpt_dir: Path) -> tuple[Path, erallm_format.Manifest]:
@@ -146,8 +129,8 @@ def _write_synthetic_full_checkpoint(ckpt_dir: Path) -> tuple[Path, erallm_forma
         "layers.0.aux.u16": export.tensor_entry(np.arange(16, dtype=np.uint16), "U16"),
         "layers.0.aux.u32": export.tensor_entry(np.arange(8, dtype=np.uint32), "U32"),
     }
-    _add_affine_entries(shard1, "language_model.model.embed_tokens", 64, 128, bits=4, group_size=64)
-    _add_affine_entries(shard1, "layers.0.linear_attn.in_proj_a", 16, 128, bits=8, group_size=128)
+    add_affine_entries(shard1, "language_model.model.embed_tokens", 64, 128, bits=4, group_size=64)
+    add_affine_entries(shard1, "layers.0.linear_attn.in_proj_a", 16, 128, bits=8, group_size=128)
 
     shard2: dict[str, tuple[str, list[int], bytes]] = {
         # Ragged MoE group 1 in second shard

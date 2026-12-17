@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _fixtures import add_affine_entries
 
 import erallm_format
 from erallm_quant import capture, export, trellis
@@ -105,24 +106,6 @@ def _add_moe_group(
     )
     dst[f"{base}.suh"] = export.tensor_entry(np.ones((ne, k_in), dtype=np.float16), "F16")
     dst[f"{base}.svh"] = export.tensor_entry(np.ones((ne, n_out), dtype=np.float16), "F16")
-
-
-def _add_affine(
-    dst: dict[str, tuple[str, list[int], bytes]],
-    base: str,
-    n_rows: int,
-    k_cols: int,
-    *,
-    bits: int = 8,
-    group_size: int = 64,
-) -> None:
-    ng = k_cols // group_size
-    wc = (ng * group_size * bits) // 32
-    dst[f"{base}.weight"] = export.tensor_entry(np.zeros((n_rows, wc), dtype=np.uint32), "U32")
-    dst[f"{base}.scales"] = export.tensor_entry(
-        np.full((n_rows, ng), 0x3C00, dtype=np.uint16), "BF16"
-    )
-    dst[f"{base}.biases"] = export.tensor_entry(np.zeros((n_rows, ng), dtype=np.uint16), "BF16")
 
 
 def _bf16(shape: tuple[int, ...]) -> tuple[str, list[int], bytes]:
@@ -222,12 +205,14 @@ def _write_synthetic_qwen4_checkpoint_cpu(
 
     tensors: dict[str, tuple[str, list[int], bytes]] = {}
     _add_dense_k6(tensors, "language_model.lm_head", d, vocab)
-    _add_affine(tensors, "language_model.model.embed_tokens", vocab, d, bits=8, group_size=64)
+    add_affine_entries(
+        tensors, "language_model.model.embed_tokens", vocab, d, bits=8, group_size=64
+    )
     tensors["language_model.model.hyper_connection_mixer.hc_norm.weight"] = _bf16((h,))
-    _add_affine(
+    add_affine_entries(
         tensors, "language_model.model.hyper_connection_mixer.input_mix_weight_down", hc_lr, h
     )
-    _add_affine(
+    add_affine_entries(
         tensors, "language_model.model.hyper_connection_mixer.input_mix_weight_up", h, hc_lr
     )
 
@@ -236,14 +221,14 @@ def _write_synthetic_qwen4_checkpoint_cpu(
         for hc_n in ("attn_hyper_connection", "mlp_hyper_connection"):
             tensors[f"{lp}{hc_n}.hc_norm.weight"] = _bf16((h,))
             tensors[f"{lp}{hc_n}.block_inject_weight.weight"] = _bf16((hc, h))
-            _add_affine(tensors, f"{lp}{hc_n}.input_mix_weight_down", hc_lr, h)
-            _add_affine(tensors, f"{lp}{hc_n}.input_mix_weight_up", h, hc_lr)
+            add_affine_entries(tensors, f"{lp}{hc_n}.input_mix_weight_down", hc_lr, h)
+            add_affine_entries(tensors, f"{lp}{hc_n}.input_mix_weight_up", h, hc_lr)
         if lt == "linear_attention":
             _add_dense_k6(tensors, f"{lp}linear_attn.in_proj_qkv", d, gdn_ch)
             _add_dense_k6(tensors, f"{lp}linear_attn.in_proj_z", d, gdn_vd)
             _add_dense_k6(tensors, f"{lp}linear_attn.out_proj", gdn_vd, d)
-            _add_affine(tensors, f"{lp}linear_attn.in_proj_a", nv, d, bits=8, group_size=128)
-            _add_affine(tensors, f"{lp}linear_attn.in_proj_b", nv, d, bits=8, group_size=128)
+            add_affine_entries(tensors, f"{lp}linear_attn.in_proj_a", nv, d, bits=8, group_size=128)
+            add_affine_entries(tensors, f"{lp}linear_attn.in_proj_b", nv, d, bits=8, group_size=128)
             tensors[f"{lp}linear_attn.conv1d.weight"] = _bf16((gdn_ch, gdn_ck, 1))
             tensors[f"{lp}linear_attn.A_log"] = _bf16((nv,))
             tensors[f"{lp}linear_attn.dt_bias"] = _bf16((nv,))
@@ -259,8 +244,8 @@ def _write_synthetic_qwen4_checkpoint_cpu(
             tensors[f"{lp}self_attn.indexer.q_layernorm.weight"] = _bf16((idx_hd,))
             tensors[f"{lp}self_attn.indexer.k_layernorm.weight"] = _bf16((idx_hd,))
         if (l_idx + 1) in tc["ple_layer_ids"]:
-            _add_affine(tensors, f"{lp}ple.key_proj", h, ple_dim)
-            _add_affine(tensors, f"{lp}ple.value_proj", d, ple_dim)
+            add_affine_entries(tensors, f"{lp}ple.key_proj", h, ple_dim)
+            add_affine_entries(tensors, f"{lp}ple.value_proj", d, ple_dim)
             tensors[f"{lp}ple.norm_key.weight"] = _bf16((h,))
             tensors[f"{lp}ple.norm_query.weight"] = _bf16((h,))
             tensors[f"{lp}ple.norm_conv.weight"] = _bf16((h,))
@@ -287,17 +272,17 @@ def _write_synthetic_qwen4_checkpoint_cpu(
     mtp = "language_model.mtp."
     tensors[f"{mtp}pre_fc_norm_embedding.weight"] = _bf16((d,))
     tensors[f"{mtp}pre_fc_norm_hidden.weight"] = _bf16((h,))
-    _add_affine(tensors, f"{mtp}fc_embedding", d, d)
-    _add_affine(tensors, f"{mtp}fc_hidden", d, d)
+    add_affine_entries(tensors, f"{mtp}fc_embedding", d, d)
+    add_affine_entries(tensors, f"{mtp}fc_hidden", d, d)
     tensors[f"{mtp}hyper_connection_mixer.hc_norm.weight"] = _bf16((h,))
-    _add_affine(tensors, f"{mtp}hyper_connection_mixer.input_mix_weight_down", hc_lr, h)
-    _add_affine(tensors, f"{mtp}hyper_connection_mixer.input_mix_weight_up", h, hc_lr)
+    add_affine_entries(tensors, f"{mtp}hyper_connection_mixer.input_mix_weight_down", hc_lr, h)
+    add_affine_entries(tensors, f"{mtp}hyper_connection_mixer.input_mix_weight_up", h, hc_lr)
     ml0 = f"{mtp}layers.0."
     for hc_n in ("attn_hyper_connection", "mlp_hyper_connection"):
         tensors[f"{ml0}{hc_n}.hc_norm.weight"] = _bf16((h,))
         tensors[f"{ml0}{hc_n}.block_inject_weight.weight"] = _bf16((hc, h))
-        _add_affine(tensors, f"{ml0}{hc_n}.input_mix_weight_down", hc_lr, h)
-        _add_affine(tensors, f"{ml0}{hc_n}.input_mix_weight_up", h, hc_lr)
+        add_affine_entries(tensors, f"{ml0}{hc_n}.input_mix_weight_down", hc_lr, h)
+        add_affine_entries(tensors, f"{ml0}{hc_n}.input_mix_weight_up", h, hc_lr)
     tensors[f"{ml0}self_attn.q_norm.weight"] = _bf16((hd,))
     tensors[f"{ml0}self_attn.k_norm.weight"] = _bf16((hd,))
     tensors[f"{ml0}self_attn.indexer.q_layernorm.weight"] = _bf16((idx_hd,))

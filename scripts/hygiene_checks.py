@@ -619,6 +619,11 @@ def cmd_self_test(root: Path) -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    def pad_py(ws_dir: Path, count: int = 22, *, prefix: str = "f") -> Path:
+        for i in range(count):
+            w(ws_dir / f"{prefix}{i}.py", "x = 1\n")
+        return ws_dir
+
     # 1. Synthetic DAG violation (L0 -> L1 upward edge).
     ws = base / "dag_upward"
     w(ws / "Cargo.toml", '[workspace]\nmembers = ["format/rust", "runtime/crates/erallm-a"]\n')
@@ -631,16 +636,32 @@ def cmd_self_test(root: Path) -> int:
     if not check_dag(ws, ws / "layers.tsv", None, use_cargo_metadata=False).errors:
         failures.append("dag_upward: expected violation")
 
-    # 2. Synthetic filesize violation (801 lines).
-    fs_ws = base / "fs_801"
+    # 2-4. Synthetic filesize checks: 800 passes, 801 fails with exact error (>= 10 files), and < 10 floor fails.
+    fs_ws = base / "fs_limit"
     for d in ("format", "quant", "runtime", "eval", "python", "scripts"):
         w(fs_ws / d / "ok.py", "x = 1\n" * 10)
-    w(fs_ws / "quant/big.py", "x = 1\n" * (HARD_MAX_LINES + 1))
+    pad_py(fs_ws / "quant", 3, prefix="pad")
     w(fs_ws / "budget.tsv", "# 0 exceptions\n")
-    if not check_filesize(fs_ws, fs_ws / "budget.tsv").errors:
-        failures.append("fs_801: expected violation")
+    w(fs_ws / "quant/big.py", "x = 1\n" * HARD_MAX_LINES)
+    errs_800 = check_filesize(fs_ws, fs_ws / "budget.tsv").errors
+    if errs_800:
+        failures.append(f"fs_800: expected 0 violations, got {errs_800}")
+    w(fs_ws / "quant/big.py", "x = 1\n" * (HARD_MAX_LINES + 1))
+    errs_801 = check_filesize(fs_ws, fs_ws / "budget.tsv").errors
+    expected_801 = [f"quant/big.py: {HARD_MAX_LINES + 1} lines > hard max {HARD_MAX_LINES}"]
+    if errs_801 != expected_801:
+        failures.append(f"fs_801: expected {expected_801}, got {errs_801}")
 
-    # 3. Synthetic Python cross-context import violation (format importing quant).
+    floor_ws = base / "fs_floor"
+    for d in ("format", "quant", "runtime", "eval", "python", "scripts"):
+        w(floor_ws / d / "ok.py", "x = 1\n")
+    pad_py(floor_ws / "quant", 3, prefix="pad")
+    w(floor_ws / "budget.tsv", "# 0 exceptions\n")
+    errs_floor = check_filesize(floor_ws, floor_ws / "budget.tsv").errors
+    if errs_floor != ["filesize scanned floor failed (9 < 10)"]:
+        failures.append(f"fs_floor: expected scan-floor violation, got {errs_floor}")
+
+    # 5. Synthetic Python cross-context import violation (format importing quant).
     py_ws = base / "py_cross"
     w(py_ws / "format/python/src/bad.py", "import erallm_quant\n")
     w(py_ws / "quant/src/ok.py", "import erallm_format\n")
@@ -648,15 +669,13 @@ def cmd_self_test(root: Path) -> int:
     if not check_py_imports(py_ws).errors:
         failures.append("py_cross: expected violation")
 
-    # 4. Synthetic structural privacy leak violation.
-    pr_ws = base / "priv_leak"
-    for i in range(22):
-        w(pr_ws / f"f{i}.py", "x = 1\n")
+    # 6. Synthetic structural privacy leak violation.
+    pr_ws = pad_py(base / "priv_leak")
     w(pr_ws / "leak.py", 'P = "/' + 'Users/someone/secret"\n')
     if not check_privacy_and_policy(pr_ws).errors:
         failures.append("priv_leak: expected violation")
 
-    # 5-6. Synthetic private quant import violations (direct + relative `from . import`).
+    # 7-8. Synthetic private quant import violations (direct + relative `from . import`).
     priv_py = base / "py_priv_mod"
     w(priv_py / "format/python/src/ok.py", "x = 1\n")
     w(priv_py / "quant/src/bad.py", "import " + "import_" + "prod\n")
@@ -671,7 +690,7 @@ def cmd_self_test(root: Path) -> int:
     if not check_py_imports(priv_rel).errors:
         failures.append("py_priv_rel: expected violation on relative import")
 
-    # 7-11. Synthetic RFC1918 IP violations across 10/8 (incl. sentence-ending dot), 172.16/12, 192.168/16.
+    # 9-13. Synthetic RFC1918 IP violations across 10/8 (incl. sentence-ending dot), 172.16/12, 192.168/16.
     rfc1918_cases = (
         ("rfc1918_10", "10" + ".24.8.1"),
         ("rfc1918_10_dot", "10" + ".0.0.1."),
@@ -680,41 +699,33 @@ def cmd_self_test(root: Path) -> int:
         ("rfc1918_192", "192" + ".168.1.5"),
     )
     for cname, ip_str in rfc1918_cases:
-        ip_ws = base / cname
-        for i in range(22):
-            w(ip_ws / f"f{i}.py", "x = 1\n")
+        ip_ws = pad_py(base / cname)
         w(ip_ws / "host.py", f'HOST = "{ip_str}"\n')
         if not check_privacy_and_policy(ip_ws).errors:
             failures.append(f"{cname}: expected rfc1918-ip violation")
 
-    # 12-13. Non-RFC1918 172.15/172.32 and Unicode-digit 10.0.0.\u0661 must not trigger false positives.
-    ok_ip_ws = base / "rfc1918_public_ok"
-    for i in range(22):
-        w(ok_ip_ws / f"f{i}.py", "x = 1\n")
+    # 14-15. Non-RFC1918 172.15/172.32 and Unicode-digit 10.0.0.\u0661 must not trigger false positives.
+    ok_ip_ws = pad_py(base / "rfc1918_public_ok")
     w(ok_ip_ws / "pub.py", 'A = "172' + '.15.0.1"\nB = "172' + '.32.0.1"\n')
     if check_privacy_and_policy(ok_ip_ws).errors:
         failures.append("rfc1918_public_ok: unexpected violation on non-RFC1918 IP")
 
-    uni_ws = base / "rfc1918_unicode_ok"
-    for i in range(22):
-        w(uni_ws / f"f{i}.py", "x = 1\n")
+    uni_ws = pad_py(base / "rfc1918_unicode_ok")
     w(uni_ws / "uni.py", 'U = "10' + '.0.0.\u0661"\n')
     if check_privacy_and_policy(uni_ws).errors:
         failures.append("rfc1918_unicode_ok: unexpected violation on Unicode digit")
 
-    # 14-15. Synthetic internal-codename leaks (standalone & underscore-joined) on public surfaces.
+    # 16-17. Synthetic internal-codename leaks (standalone & underscore-joined) on public surfaces.
     for cname, sample in (
         ("pub_leak", "Use --" + "wa" + "ve3-dir or Q3" + "8_FLAG.\n"),
         ("pub_leak_under", "Set ERALLM_METAL_" + "WA" + "VE6_X=1.\n"),
     ):
-        pub_ws = base / cname
-        for i in range(22):
-            w(pub_ws / f"f{i}.py", "x = 1\n")
+        pub_ws = pad_py(base / cname)
         w(pub_ws / "README.md", sample)
         if not check_privacy_and_policy(pub_ws).errors:
             failures.append(f"{cname}: expected public-surface codename violation")
 
-    total = 15
+    total = 17
     shutil.rmtree(base)
     for f in failures:
         print(f"  FAIL: {f}")
