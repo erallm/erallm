@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from .guards import (
+    _DENSE_POLICY_FIELDS,
+    _LEGACY_DENSE,
     ALLOWED_LAUNCH_ENV_KEYS,
     DEFAULT_REPACK_N_FLOOR,
     PATH_ENV_KEYS,
@@ -15,25 +17,22 @@ from .guards import (
     REQUIRED_FAST_ENV_KEYS,
     REQUIRED_LAUNCH_ENV_KEYS,
     VALID_ALLOCATION_MODES,
-    VALID_AUX_CODECS,
     VALID_COST_MODES,
     VALID_CROSS_LAYER_KINDS,
     VALID_CS_MODES,
     VALID_CURV_TRANSFORMS,
     VALID_H_IN_MODES,
-    VALID_LM_HEAD_CODECS,
-    VALID_NORM_CONVENTIONS,
     VALID_PAIR_GRIDS,
-    VALID_PLE_BITS,
-    VALID_TRUNK_CODECS,
     _check_bools,
     _check_nonneg,
     _check_strs,
     _default_forbidden_roots,
     _is_finite_num,
     _is_int,
+    _is_legacy_dense_policy,
     _req,
     _resolve,
+    _validate_dense_policy_fields,
     check_not_tmp,
     paths_overlap,
     validate_candidate_root,
@@ -295,15 +294,15 @@ class DenseConfig:
     polish_scales: bool = True
     no_assemble: bool = True
     stage_c_before_stage_b: bool = False
-    norm_convention: str = "plus_one_bf16"
-    trunk_codec: str = "trellis-w15"
-    trunk_group_size: int = 64
-    lm_head_codec: str = "trellis-w15"
-    lm_head_group_size: int = 64
-    bf16_prefix_layers: int = 0
-    aux_codec: str = "affine"
-    aux_group_size: int = 64
-    ple_bits: int | None = None
+    norm_convention: str = _LEGACY_DENSE.norm_convention
+    trunk_codec: str = _LEGACY_DENSE.trunk_codec
+    trunk_group_size: int = _LEGACY_DENSE.trunk_group_size
+    lm_head_codec: str = _LEGACY_DENSE.lm_head_codec
+    lm_head_group_size: int = _LEGACY_DENSE.lm_head_group_size
+    bf16_prefix_layers: int = _LEGACY_DENSE.bf16_prefix_layers
+    aux_codec: str = _LEGACY_DENSE.aux_codec
+    aux_group_size: int = _LEGACY_DENSE.aux_group_size
+    ple_bits: int | None = _LEGACY_DENSE.ple_bits
 
     def __post_init__(self) -> None:
         _check_strs(self, "dense", ("stage_a_dir", "expert_arm", "ple_arm"))
@@ -336,71 +335,18 @@ class DenseConfig:
                 "stage_c_before_stage_b",
             ),
         )
-        _req(
-            self.norm_convention in VALID_NORM_CONVENTIONS,
-            f"dense.norm_convention={self.norm_convention!r} not in {VALID_NORM_CONVENTIONS}",
-        )
-        _req(
-            self.trunk_codec in VALID_TRUNK_CODECS,
-            f"dense.trunk_codec={self.trunk_codec!r} not in {VALID_TRUNK_CODECS}",
-        )
-        _req(
-            self.lm_head_codec in VALID_LM_HEAD_CODECS,
-            f"dense.lm_head_codec={self.lm_head_codec!r} not in {VALID_LM_HEAD_CODECS}",
-        )
-        _req(
-            self.aux_codec in VALID_AUX_CODECS,
-            f"dense.aux_codec={self.aux_codec!r} not in {VALID_AUX_CODECS}",
-        )
-        for nm, codec in (
-            ("trunk_group_size", self.trunk_codec),
-            ("lm_head_group_size", self.lm_head_codec),
-            ("aux_group_size", self.aux_codec),
-        ):
-            gs = getattr(self, nm)
-            _req(_is_int(gs) and gs > 0, f"dense.{nm} must be a positive int, got {gs!r}")
-            if codec == "affine":
-                _req(gs == 64, f"dense.{nm} must be 64 for affine codec, got {gs!r}")
-        _req(
-            _is_int(self.bf16_prefix_layers) and self.bf16_prefix_layers >= 0,
-            f"dense.bf16_prefix_layers must be an integer >= 0, got {self.bf16_prefix_layers!r}",
-        )
-        if self.ple_bits is not None:
-            _req(
-                _is_int(self.ple_bits) and self.ple_bits in VALID_PLE_BITS,
-                f"dense.ple_bits must be in {VALID_PLE_BITS} or null, got {self.ple_bits!r}",
-            )
+        _validate_dense_policy_fields(self, prefix="dense.", schema_messages=True)
 
     def has_unified_overrides(self) -> bool:
         """True if any schema_version=2 dense policy field differs from legacy schema_version=1 defaults."""
-        return (
-            self.norm_convention != "plus_one_bf16"
-            or self.trunk_codec != "trellis-w15"
-            or self.trunk_group_size != 64
-            or self.lm_head_codec != "trellis-w15"
-            or self.lm_head_group_size != 64
-            or self.bf16_prefix_layers != 0
-            or self.aux_codec != "affine"
-            or self.aux_group_size != 64
-            or self.ple_bits is not None
-        )
+        return not _is_legacy_dense_policy(self)
 
     def to_dict(self, *, include_unified: bool = False) -> dict[str, Any]:
         d = asdict(self)
         if not self.stage_c_before_stage_b:
             d.pop("stage_c_before_stage_b", None)
         if not include_unified and not self.has_unified_overrides():
-            for key in (
-                "norm_convention",
-                "trunk_codec",
-                "trunk_group_size",
-                "lm_head_codec",
-                "lm_head_group_size",
-                "bf16_prefix_layers",
-                "aux_codec",
-                "aux_group_size",
-                "ple_bits",
-            ):
+            for key in _DENSE_POLICY_FIELDS:
                 d.pop(key, None)
         return d
 

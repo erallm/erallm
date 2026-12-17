@@ -457,12 +457,12 @@ def test_unified_cli_run_dispatches_atomic_all_and_redacts_output(
     with (
         mock.patch.object(cli.driver, "acquire_site_lock", side_effect=_fake_lock),
         mock.patch.object(
-            cli.driver, "run_experts", return_value={"backends": {"triton": 2}}
+            cli.driver, "run_experts", return_value={"backends": {"triton": 2, "cuda": 1}}
         ) as m_exp,
         mock.patch.object(
             cli.driver,
             "run_export",
-            return_value={"stage_d": {"verdict": "PASS"}, "backends": {"cuda": 1}},
+            return_value={"stage_d": {"verdict": "PASS"}, "backends": {"cuda": 3}},
         ) as m_ex,
     ):
         rc = cli.main(
@@ -484,6 +484,11 @@ def test_unified_cli_run_dispatches_atomic_all_and_redacts_output(
     assert m_exp.call_count == 1 and m_ex.call_count == 1
     assert m_exp.call_args.kwargs["acquire_lock"] is False
     assert m_ex.call_args.kwargs["acquire_lock"] is False
+    exp_dir = m_exp.call_args.kwargs["out_dir"]
+    assert exp_dir == m_ex.call_args.kwargs["wave3_experts_dir"]
+    assert exp_dir == m_ex.call_args.kwargs["job_dir"] / "experts"
+    assert m_exp.call_args.kwargs["arm_name"] == f"{resolved.variant}_v2"
+    assert m_ex.call_args.kwargs["out_dir"] == str(out_ckpt)
     raw = capsys.readouterr().out
     assert config.find_forbidden_public_terms(raw) == []
     assert "u_4p10_f4" not in raw
@@ -494,4 +499,124 @@ def test_unified_cli_run_dispatches_atomic_all_and_redacts_output(
     assert res["policy_fingerprint"] == resolved.fingerprint()
     assert res["stages"] == ["experts", "export"]
     assert res["verdict"] == "PASS"
+    assert res["backends"] == {"triton": 2, "cuda": 4}
     assert res["out_dir"] == "<redacted>"
+
+
+@pytest.mark.parametrize("alloc_mode", ["inline", "repack"])
+@pytest.mark.parametrize("no_assemble", [False, True])
+def test_schema_v2_all_stage_matrix(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    alloc_mode: str,
+    no_assemble: bool,
+) -> None:
+    site_p, sv = _make_site(tmp_path, name=f"mat_{alloc_mode}_{int(no_assemble)}")
+    raw_cfg = build_unified_recipe_dict(resolve_recipe(4.2), no_assemble=no_assemble)
+    if alloc_mode == "repack":
+        pool_src = Path(sv["research_root"]) / "pool_src"
+        pool_src.mkdir(parents=True, exist_ok=True)
+        raw_cfg["allocation"] = {
+            "mode": "repack",
+            "source": str(pool_src),
+            "pool_mask": True,
+            "cost": {"cost_mode": "orig"},
+        }
+    cfg_p = tmp_path / f"cfg_{alloc_mode}_{int(no_assemble)}.json"
+    cfg_p.write_text(json.dumps(raw_cfg), encoding="utf-8")
+    out_dir = Path(sv["candidate_root"]) / "ckpt_out"
+
+    with (
+        mock.patch.object(cli.driver, "acquire_site_lock", return_value=nullcontext()),
+        mock.patch.object(cli.driver, "run_experts", return_value={"backends": {"a": 1}}) as m_exp,
+        mock.patch.object(cli.driver, "run_repack", return_value={"backends": {"a": 2}}) as m_rep,
+        mock.patch.object(
+            cli.driver, "run_stage_b", return_value={"backends": {"a": 3, "d": 1}}
+        ) as m_sb,
+        mock.patch.object(
+            cli.driver,
+            "run_export",
+            return_value={"stage_d": {"verdict": "PASS"}, "backends": {"a": 4, "e": 1}},
+        ) as m_ex,
+    ):
+        rc = cli.main(
+            [
+                "run",
+                "--config",
+                str(cfg_p),
+                "--site",
+                str(site_p),
+                "--out-dir",
+                str(out_dir),
+                "--stage",
+                "all",
+            ]
+        )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    from erallm_quant.cli_alloc import build_plan
+
+    assert build_plan(config.load_config(cfg_p, site=site_p))["stages"] == payload["stages"]
+    first_mock = m_exp if alloc_mode == "inline" else m_rep
+    assert first_mock.call_count == 1
+    assert (m_rep if alloc_mode == "inline" else m_exp).call_count == 0
+    assert first_mock.call_args.kwargs["acquire_lock"] is False
+    if alloc_mode == "repack":
+        assert "force" not in first_mock.call_args.kwargs
+    first_name = "experts" if alloc_mode == "inline" else "allocate"
+    if no_assemble:
+        assert m_sb.call_count == 1 and m_ex.call_count == 0
+        assert "arm_name" not in first_mock.call_args.kwargs
+        assert m_sb.call_args.kwargs["out_dir"] == out_dir / "stage_b_job" / "out"
+        assert m_sb.call_args.kwargs["job_dir"] == out_dir / "stage_b_job"
+        assert payload["stages"] == [first_name, "dense"]
+        assert payload["backends"] == {"a": (4 if alloc_mode == "inline" else 5), "d": 1}
+        assert "dense_job_dir" in payload
+    else:
+        assert m_ex.call_count == 1 and m_sb.call_count == 0
+        assert first_mock.call_args.kwargs["arm_name"] == raw_cfg["dense"]["expert_arm"]
+        assert first_mock.call_args.kwargs["out_dir"] == m_ex.call_args.kwargs["wave3_experts_dir"]
+        assert payload["stages"] == [first_name, "export"]
+        assert payload["backends"] == {"a": (5 if alloc_mode == "inline" else 6), "e": 1}
+        assert payload["verdict"] == "PASS"
+
+
+def test_unified_inline_allocate_missing_costs_and_ple_maps(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from erallm_quant.dense import policy as dense_policy
+    from erallm_quant.driver.experts_stage import _build_cost_envelope_specs
+    from erallm_quant.policy import PLE_ARM_BY_BITS as full_ple_map
+
+    assert set(full_ple_map) == {2, 3, 4, 5, 6}
+    assert set(dense_policy.PLE_ARM_BY_BITS) == {3, 4, 5, 6}
+    assert all(dense_policy.PLE_ARM_BY_BITS[b] == full_ple_map[b] for b in (3, 4, 5, 6))
+
+    site_p, sv = _make_site(tmp_path, name="alloc_missing_costs")
+    out_dir = Path(sv["candidate_root"]) / "alloc_out"
+    base_argv = [
+        "run",
+        "--bpw",
+        "4.2",
+        "--unified",
+        "--site",
+        str(site_p),
+        "--out-dir",
+        str(out_dir),
+        "--stage",
+        "allocate",
+    ]
+    assert cli.main([*base_argv, "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["inprocess_stages"] == []
+    with pytest.raises(
+        ValueError, match=r"inline --stage allocate requires --costs-dir or allocation\.costs_dir"
+    ):
+        cli.main(base_argv)
+
+    raw_none = build_unified_recipe_dict(resolve_recipe(4.2))
+    raw_none["allocation"]["envelope"] = "none"
+    raw_null = build_unified_recipe_dict(resolve_recipe(4.2))
+    raw_null["allocation"]["cost"]["cost_mode"] = "orig"
+    raw_null["allocation"]["envelope"] = None
+    assert _build_cost_envelope_specs(config.parse_config(raw_none, site=site_p))[1] == "none"
+    assert _build_cost_envelope_specs(config.parse_config(raw_null, site=site_p))[1] is None

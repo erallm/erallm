@@ -10,11 +10,20 @@ from pathlib import Path
 from typing import Any
 
 from erallm_format import CODEBOOK_DIGEST_PREFIX, CODEC_ID, verify_builtin_trellis_w15
-from erallm_quant import __version__, driver, mckp
+from erallm_quant import __version__, driver
 from erallm_quant.cli_alloc import (
+    _build_stage_success_payload,
     _cli_arm_overrides,
+    _default_out_dir,
     _merge_backends,
     _public_bpw_dry_run_spec,
+    _raw_dense_paths,
+    _require_cross_layer_all_layers,
+    _resolve_inline_fisher_path,
+    _resolve_optional_costs_dir,
+    _run_all_first_stage,
+    _select_layers,
+    _uses_atomic_export,
     _with_public_preset,
     build_export_stage_spec,
     build_plan,
@@ -27,7 +36,6 @@ from erallm_quant.config import (
     CACHE_ENV_KEYS,
     PRESETS_DIR,
     SITE_ENV,
-    UNIFIED_SCHEMA_VERSION,
     AllocationEnvelopeConfig,
     PublicPresetEntry,
     RecipeConfig,
@@ -108,11 +116,7 @@ def build_launch_spec(
         )
     if packed_experts_dir is not None and stage not in ("dense", "all"):
         raise ValueError("--packed-experts-dir is only supported with --stage dense or --stage all")
-    v2_atomic_all = (
-        stage == "all"
-        and cfg.schema_version == UNIFIED_SCHEMA_VERSION
-        and not cfg.dense.no_assemble
-    )
+    v2_atomic_all = _uses_atomic_export(cfg, stage)
     if packed_experts_dir is not None and v2_atomic_all:
         raise ValueError(
             "--packed-experts-dir is unsupported with unified atomic --stage all "
@@ -141,19 +145,12 @@ def build_launch_spec(
     inproc_stages: list[str] = []
 
     if stage in ("experts", "all") and cfg.allocation.mode == "inline":
-        sel_layers = mckp.parse_layers(layers, cfg.n_layers)
-        if (
-            cfg.allocation.cross_layer is not None
-            and stop_after != "pass1"
-            and sel_layers is not None
-            and len(sel_layers) != cfg.n_layers
-        ):
-            raise ValueError(
-                "allocation.cross_layer requires all layers (omit --layers or pass all)"
-            )
+        sel_layers = _select_layers(layers, cfg.n_layers)
+        if cfg.allocation.cross_layer is not None and stop_after != "pass1":
+            _require_cross_layer_all_layers(sel_layers, cfg.n_layers)
         spec["inprocess_experts"] = {
             "name": cfg.name,
-            "layers": (sel_layers if sel_layers is not None else list(range(cfg.n_layers))),
+            "layers": sel_layers,
             "force": bool(force),
             "allocation": cfg.to_dict()["allocation"],
             **({"stop_after": stop_after} if stop_after is not None else {}),
@@ -164,14 +161,13 @@ def build_launch_spec(
         assert cfg.allocation.source is not None
         src_norm = os.path.normpath(cfg.allocation.source)
         check_read_path(check_not_tmp(src_norm), cfg.site_allowed_read_roots, "allocation.source")
-        sel_layers = mckp.parse_layers(layers, cfg.n_layers)
         spec["inprocess_repack"] = {
             "name": cfg.name,
             "source": src_norm,
             "pool_dir": f"{src_norm}/pool",
             "costs_dir": f"{src_norm}/mckp_costs",
             "pair_grid": cfg.experts.pair_grid,
-            "layers": (sel_layers if sel_layers is not None else list(range(cfg.n_layers))),
+            "layers": _select_layers(layers, cfg.n_layers),
             "pool_mask": bool(cfg.allocation.pool_mask),
             "cost": cfg.to_dict()["allocation"]["cost"],
         }
@@ -236,17 +232,15 @@ def build_launch_spec(
         inproc_stages.append("export")
 
     if stage == "allocate" and cfg.allocation.mode == "inline":
-        eff_costs = costs_dir if costs_dir is not None else cfg.allocation.costs_dir
-        if eff_costs is not None:
-            costs_p = check_not_tmp(eff_costs)
-            check_read_path(costs_p, cfg.site_allowed_read_roots, "costs_dir")
+        costs_p = _resolve_optional_costs_dir(cfg, costs_dir)
+        if costs_p is not None:
             plan_path = check_write_dest(
                 out_p / "alloc_plan.json",
                 cfg.launch.candidate_root,
                 forbidden_roots=forbidden,
                 allowed_write_roots=allowed_w,
             )
-            sel_layers = mckp.parse_layers(layers, cfg.n_layers) or list(range(cfg.n_layers))
+            sel_layers = _select_layers(layers, cfg.n_layers)
             env_cfg = cfg.allocation.envelope
             inl_info: dict[str, Any] = {
                 "costs_dir": str(costs_p),
@@ -257,18 +251,9 @@ def build_launch_spec(
                     env_cfg.to_dict() if isinstance(env_cfg, AllocationEnvelopeConfig) else env_cfg
                 ),
             }
-            if cfg.allocation.cross_layer is not None:
-                if len(sel_layers) != cfg.n_layers:
-                    raise ValueError(
-                        "allocation.cross_layer requires all layers (omit --layers or pass all)"
-                    )
-                eff_fisher = (
-                    fisher_summary_json
-                    if fisher_summary_json is not None
-                    else cfg.allocation.cross_layer.fisher_summary_json
-                )
-                fisher_p = check_not_tmp(eff_fisher)
-                check_read_path(fisher_p, cfg.site_allowed_read_roots, "fisher_summary_json")
+            fisher_p = _resolve_inline_fisher_path(cfg, sel_layers, fisher_summary_json)
+            if fisher_p is not None:
+                assert cfg.allocation.cross_layer is not None
                 cl_dict = cfg.allocation.cross_layer.to_dict()
                 cl_dict["fisher_summary_json"] = str(fisher_p)
                 inl_info["cross_layer"] = cl_dict
@@ -372,13 +357,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(plan_payload, indent=2, allow_nan=False))
         return 0
 
-    eff_out_dir: str | Path = (
-        args.out_dir
-        if args.out_dir is not None
-        else (
-            cfg.out_dir if cfg.out_dir is not None else Path(cfg.launch.candidate_root) / cfg.name
-        )
-    )
+    eff_out_dir = _default_out_dir(cfg, args.out_dir)
     default_layer_stage = "allocate" if cfg.allocation.mode == "repack" else "experts"
     if args.stage is not None:
         stage = args.stage
@@ -421,34 +400,36 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out_spec, indent=2, allow_nan=False))
         return 0
 
-    def _pub(payload: dict[str, Any]) -> dict[str, Any]:
-        return _with_public_preset(
+    def _emit_json(payload: dict[str, Any]) -> int:
+        pub = _with_public_preset(
             payload,
             resolved_preset,
             cfg,
             _cli_arm_overrides(args),
             resolved_unified=resolved_unified,
         )
+        print(json.dumps(pub, indent=2, allow_nan=False))
+        return 0
+
+    def _emit_stage_ok(stages: list[str], out_dir: str, **extras: Any) -> int:
+        return _emit_json(_build_stage_success_payload(cfg, stages, out_dir, **extras))
 
     if stage == "allocate" and cfg.allocation.mode == "inline":
-        eff_costs = args.costs_dir if args.costs_dir is not None else cfg.allocation.costs_dir
-        if eff_costs is not None:
-            res = run_inline_allocate(
+        return _emit_json(
+            run_inline_allocate(
                 cfg,
                 out_dir=eff_out_dir,
-                costs_dir=eff_costs,
+                costs_dir=args.costs_dir,
                 layers=args.layers,
                 fisher_summary_json=args.fisher_summary_json,
             )
-            print(json.dumps(_pub(res), indent=2, allow_nan=False))
-            return 0
-        raise ValueError("inline --stage allocate requires --costs-dir or allocation.costs_dir")
+        )
 
     try:
         if stage == "experts":
-            run_kw: dict[str, Any] = {}
-            if args.stop_after is not None:
-                run_kw["stop_after"] = args.stop_after
+            run_kw: dict[str, Any] = (
+                {"stop_after": args.stop_after} if args.stop_after is not None else {}
+            )
             res = driver.run_experts(
                 cfg,
                 out_dir=eff_out_dir,
@@ -457,29 +438,13 @@ def main(argv: list[str] | None = None) -> int:
                 acquire_lock=True,
                 **run_kw,
             )
-            print(
-                json.dumps(
-                    _pub(
-                        {
-                            "ok": True,
-                            "fingerprint": cfg.fingerprint(),
-                            "allocation_mode": cfg.allocation.mode,
-                            "stages": ["experts"],
-                            "out_dir": spec["out_dir"],
-                            "total_units": res["total_units"],
-                            "backends": res["backends"],
-                            **(
-                                {"stop_after": args.stop_after}
-                                if args.stop_after is not None
-                                else {}
-                            ),
-                        }
-                    ),
-                    indent=2,
-                    allow_nan=False,
-                )
+            return _emit_stage_ok(
+                ["experts"],
+                spec["out_dir"],
+                total_units=res["total_units"],
+                backends=res["backends"],
+                **run_kw,
             )
-            return 0
 
         if stage == "allocate" and cfg.allocation.mode == "repack":
             res = driver.run_repack(
@@ -488,34 +453,16 @@ def main(argv: list[str] | None = None) -> int:
                 layers=args.layers,
                 acquire_lock=True,
             )
-            print(
-                json.dumps(
-                    _pub(
-                        {
-                            "ok": True,
-                            "fingerprint": cfg.fingerprint(),
-                            "allocation_mode": cfg.allocation.mode,
-                            "stages": ["allocate"],
-                            "out_dir": spec["out_dir"],
-                            "total_units": res["total_units"],
-                            "backends": res["backends"],
-                        }
-                    ),
-                    indent=2,
-                    allow_nan=False,
-                )
+            return _emit_stage_ok(
+                ["allocate"],
+                spec["out_dir"],
+                total_units=res["total_units"],
+                backends=res["backends"],
             )
-            return 0
 
         if stage == "dense":
             sb_info = spec["inprocess_dense"]
-            raw_out_p = Path(eff_out_dir).expanduser()
-            raw_sb_job = (
-                Path(args.job_dir).expanduser()
-                if args.job_dir is not None
-                else (raw_out_p / "stage_b_job")
-            )
-            raw_sb_out = raw_out_p if args.job_dir is not None else (raw_sb_job / "out")
+            raw_sb_job, raw_sb_out = _raw_dense_paths(eff_out_dir, args.job_dir)
             res = driver.run_stage_b(
                 cfg,
                 out_dir=raw_sb_out,
@@ -523,67 +470,35 @@ def main(argv: list[str] | None = None) -> int:
                 stage_a_dir=args.packed_experts_dir,
                 acquire_lock=True,
             )
-            print(
-                json.dumps(
-                    _pub(
-                        {
-                            "ok": True,
-                            "fingerprint": cfg.fingerprint(),
-                            "allocation_mode": cfg.allocation.mode,
-                            "stages": ["dense"],
-                            "out_dir": spec["out_dir"],
-                            "dense_job_dir": sb_info["job_dir"],
-                            "backends": res["backends"],
-                        }
-                    ),
-                    indent=2,
-                    allow_nan=False,
-                )
+            return _emit_stage_ok(
+                ["dense"],
+                spec["out_dir"],
+                dense_job_dir=sb_info["job_dir"],
+                backends=res["backends"],
             )
-            return 0
 
         if stage == "all":
-            if "inprocess_export" in spec:
-                payload = run_v2_atomic_all(
+            if _uses_atomic_export(cfg):
+                return _emit_json(
+                    run_v2_atomic_all(
+                        cfg,
+                        spec,
+                        eff_out_dir=eff_out_dir,
+                        layers=args.layers,
+                        force=args.force,
+                        driver_mod=driver,
+                    )
+                )
+            sb_info = spec["inprocess_dense"]
+            raw_sb_job, raw_sb_out = _raw_dense_paths(eff_out_dir, args.job_dir)
+            with driver.acquire_site_lock(cfg):
+                first_stage, backends_all = _run_all_first_stage(
                     cfg,
-                    spec,
-                    eff_out_dir=eff_out_dir,
+                    out_dir=eff_out_dir,
                     layers=args.layers,
                     force=args.force,
                     driver_mod=driver,
                 )
-                print(json.dumps(_pub(payload), indent=2, allow_nan=False))
-                return 0
-            sb_info = spec["inprocess_dense"]
-            raw_out_p = Path(eff_out_dir).expanduser()
-            raw_sb_job = (
-                Path(args.job_dir).expanduser()
-                if args.job_dir is not None
-                else (raw_out_p / "stage_b_job")
-            )
-            raw_sb_out = raw_out_p if args.job_dir is not None else (raw_sb_job / "out")
-            ran_inproc: list[str] = []
-            backends_all: dict[str, int] = {}
-            with driver.acquire_site_lock(cfg):
-                if cfg.allocation.mode == "inline":
-                    res_e = driver.run_experts(
-                        cfg,
-                        out_dir=eff_out_dir,
-                        layers=args.layers,
-                        force=args.force,
-                        acquire_lock=False,
-                    )
-                    ran_inproc.append("experts")
-                    backends_all = _merge_backends(backends_all, res_e["backends"])
-                else:
-                    res_r = driver.run_repack(
-                        cfg,
-                        out_dir=eff_out_dir,
-                        layers=args.layers,
-                        acquire_lock=False,
-                    )
-                    ran_inproc.append("allocate")
-                    backends_all = _merge_backends(backends_all, res_r["backends"])
                 res_sb = driver.run_stage_b(
                     cfg,
                     out_dir=raw_sb_out,
@@ -591,26 +506,12 @@ def main(argv: list[str] | None = None) -> int:
                     stage_a_dir=args.packed_experts_dir,
                     acquire_lock=False,
                 )
-                ran_inproc.append("dense")
-                backends_all = _merge_backends(backends_all, res_sb["backends"])
-            print(
-                json.dumps(
-                    _pub(
-                        {
-                            "ok": True,
-                            "fingerprint": cfg.fingerprint(),
-                            "allocation_mode": cfg.allocation.mode,
-                            "stages": ran_inproc,
-                            "out_dir": spec["out_dir"],
-                            "dense_job_dir": sb_info["job_dir"],
-                            "backends": backends_all,
-                        }
-                    ),
-                    indent=2,
-                    allow_nan=False,
-                )
+            return _emit_stage_ok(
+                [first_stage, "dense"],
+                spec["out_dir"],
+                dense_job_dir=sb_info["job_dir"],
+                backends=_merge_backends(backends_all, res_sb["backends"]),
             )
-            return 0
 
         if stage == "export":
             ex_info = spec["inprocess_export"]
@@ -630,24 +531,12 @@ def main(argv: list[str] | None = None) -> int:
                 acquire_lock=True,
                 force=args.force,
             )
-            print(
-                json.dumps(
-                    _pub(
-                        {
-                            "ok": True,
-                            "fingerprint": cfg.fingerprint(),
-                            "allocation_mode": cfg.allocation.mode,
-                            "stages": ["export"],
-                            "out_dir": ex_info["out_dir"],
-                            "verdict": res["stage_d"]["verdict"],
-                            "backends": res["backends"],
-                        }
-                    ),
-                    indent=2,
-                    allow_nan=False,
-                )
+            return _emit_stage_ok(
+                ["export"],
+                ex_info["out_dir"],
+                verdict=res["stage_d"]["verdict"],
+                backends=res["backends"],
             )
-            return 0
     except (driver.LockBusyError, driver.VramBusyError) as exc:
         print(f"{exc}", file=sys.stderr)
         return driver.EXIT_LOCK_BUSY
