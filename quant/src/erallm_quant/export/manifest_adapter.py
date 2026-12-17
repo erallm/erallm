@@ -384,60 +384,45 @@ def collect_checkpoint_tensors(
                 raise ValueError(
                     f"{key} in {shard}: expected rank-4 MoE trellis shape, got rank-{len(shape)} {list(shape)!r}"
                 )
-            cnt, in_t, out_t, rate_n = shape
-            if trellis_w15_pair(rate_n) is None:
-                raise ValueError(f"{key} in {shard}: invalid trellis-w15 rate_n={rate_n}")
-            in_dim, out_dim = in_t * _TILE, out_t * _TILE
-            if out_dim % 128 != 0 or in_dim % 128 != 0:
+            cnt: int | None = shape[0]
+            in_t, out_t, rate_n = shape[1], shape[2], shape[3]
+        else:
+            if len(shape) != 3:
                 raise ValueError(
-                    f"{key} in {shard}: shape [{out_dim}, {in_dim}] must be positive multiples of 128"
+                    f"{key} in {shard}: expected rank-3 dense trellis shape, got rank-{len(shape)} {list(shape)!r}"
                 )
-            if su_k not in raw_entries or sv_k not in raw_entries:
-                raise ValueError(f"{stem} in {shard}: missing companion .suh/.svh tensors")
-            su_sh, su_dt, su_sp = raw_entries[su_k]
-            sv_sh, sv_dt, sv_sp = raw_entries[sv_k]
-            if su_sh != shard or sv_sh != shard:
-                raise ValueError(f"{stem}: .trellis/.suh/.svh must reside in the same shard")
-            if su_dt != "F16" or su_sp != (cnt, in_dim):
-                raise ValueError(
-                    f"{su_k} in {shard}: expected F16 [{cnt}, {in_dim}], got {su_dt} {list(su_sp)}"
-                )
-            if sv_dt != "F16" or sv_sp != (cnt, out_dim):
-                raise ValueError(
-                    f"{sv_k} in {shard}: expected F16 [{cnt}, {out_dim}], got {sv_dt} {list(sv_sp)}"
-                )
+            cnt = None
+            in_t, out_t, rate_n = shape
+        if trellis_w15_pair(rate_n) is None:
+            raise ValueError(f"{key} in {shard}: invalid trellis-w15 rate_n={rate_n}")
+        in_dim, out_dim = in_t * _TILE, out_t * _TILE
+        if out_dim % 128 != 0 or in_dim % 128 != 0:
+            raise ValueError(
+                f"{key} in {shard}: shape [{out_dim}, {in_dim}] must be positive multiples of 128"
+            )
+        if su_k not in raw_entries or sv_k not in raw_entries:
+            raise ValueError(f"{stem} in {shard}: missing companion .suh/.svh tensors")
+        su_sh, su_dt, su_sp = raw_entries[su_k]
+        sv_sh, sv_dt, sv_sp = raw_entries[sv_k]
+        if su_sh != shard or sv_sh != shard:
+            raise ValueError(f"{stem}: .trellis/.suh/.svh must reside in the same shard")
+        prefix = () if cnt is None else (cnt,)
+        exp_su, exp_sv = (*prefix, in_dim), (*prefix, out_dim)
+        if su_dt != "F16" or su_sp != exp_su:
+            raise ValueError(
+                f"{su_k} in {shard}: expected F16 {list(exp_su)}, got {su_dt} {list(su_sp)}"
+            )
+        if sv_dt != "F16" or sv_sp != exp_sv:
+            raise ValueError(
+                f"{sv_k} in {shard}: expected F16 {list(exp_sv)}, got {sv_dt} {list(sv_sp)}"
+            )
+        if cnt is not None:
             logical_base, group_id, has_g_suffix = _split_ragged_stem(stem)
             grp_map = ragged_raw.setdefault(logical_base, {})
             if group_id in grp_map:
                 raise ValueError(f"{logical_base}: duplicate ragged group_id {group_id}")
             grp_map[group_id] = (cnt, out_dim, in_dim, rate_n, shard, has_g_suffix)
         else:
-            if len(shape) != 3:
-                raise ValueError(
-                    f"{key} in {shard}: expected rank-3 dense trellis shape, got rank-{len(shape)} {list(shape)!r}"
-                )
-            in_t, out_t, rate_n = shape
-            if trellis_w15_pair(rate_n) is None:
-                raise ValueError(f"{key} in {shard}: invalid trellis-w15 rate_n={rate_n}")
-            in_dim, out_dim = in_t * _TILE, out_t * _TILE
-            if out_dim % 128 != 0 or in_dim % 128 != 0:
-                raise ValueError(
-                    f"{key} in {shard}: shape [{out_dim}, {in_dim}] must be positive multiples of 128"
-                )
-            if su_k not in raw_entries or sv_k not in raw_entries:
-                raise ValueError(f"{stem} in {shard}: missing companion .suh/.svh tensors")
-            su_sh, su_dt, su_sp = raw_entries[su_k]
-            sv_sh, sv_dt, sv_sp = raw_entries[sv_k]
-            if su_sh != shard or sv_sh != shard:
-                raise ValueError(f"{stem}: .trellis/.suh/.svh must reside in the same shard")
-            if su_dt != "F16" or su_sp != (in_dim,):
-                raise ValueError(
-                    f"{su_k} in {shard}: expected F16 [{in_dim}], got {su_dt} {list(su_sp)}"
-                )
-            if sv_dt != "F16" or sv_sp != (out_dim,):
-                raise ValueError(
-                    f"{sv_k} in {shard}: expected F16 [{out_dim}], got {sv_dt} {list(sv_sp)}"
-                )
             if not _EXPECTED_DENSE_TRELLIS_RE.match(stem):
                 raise ValueError(
                     f"{stem} in {shard}: unexpected dense trellis tensor outside expected export set"

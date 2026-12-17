@@ -27,6 +27,8 @@ from erallm_format import (
     verify_builtin_trellis_w15,
 )
 from erallm_quant import capture, seq, trellis
+from erallm_quant._io import atomic_write_text as _atomic_write_text
+from erallm_quant._io import file_sha256 as file_sha256
 from erallm_quant.config import check_not_tmp, check_read_path, check_write_path_strict
 
 GB_1E9 = 1_000_000_000.0
@@ -199,18 +201,7 @@ def atomic_write_json(
     )
     if trailing_newline:
         text += "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".part", dir=str(p.parent))
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, p)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
-        raise
+    _atomic_write_text(p, text)
 
 
 def atomic_copy_file(
@@ -248,17 +239,6 @@ def atomic_copy_file(
             tmp.unlink(missing_ok=True)
         raise
     return dst_p
-
-
-def file_sha256(path: str | Path, chunk: int = 1 << 22) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        while True:
-            b = fh.read(chunk)
-            if not b:
-                break
-            h.update(b)
-    return h.hexdigest()
 
 
 def safetensors_large_file_digest(path: str | Path, *, block_size: int = 1 << 20) -> str:

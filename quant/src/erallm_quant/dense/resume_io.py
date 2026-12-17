@@ -555,6 +555,71 @@ def _write_stage_b_sidecar(
     )
 
 
+def _validate_stage_b_entry(
+    paths: tuple[Path, Path, Path],
+    identity: tuple[str, Any],
+    source_norms_already_folded: bool,
+    cal_key: str,
+    calib_cfg: tuple[bool | None, int | None, str | None, str | None],
+    cs_cfg: tuple[bool, str | None, float | None, str | None, float | None],
+    mode_flags: tuple[bool, bool, bool],
+    seq_sigs: tuple[str, str | None, str | None],
+    sidecar_sigs: tuple[str | None, str | None],
+) -> dict[str, Any] | None:
+    st_p, mk_p, sidecar_p = paths
+    if not st_p.is_file():
+        return None
+    prev = _read_json_if_valid(mk_p)
+    id_key, id_val = identity
+    if prev is None or prev.get(id_key) != id_val:
+        return None
+    if "source_norms_already_folded" not in prev or bool(
+        prev["source_norms_already_folded"]
+    ) != bool(source_norms_already_folded):
+        return None
+    want_cal, want_cal_seqs, want_cal_sel, want_cal_dig = calib_cfg
+    if want_cal is not None and bool(prev.get(cal_key)) != bool(want_cal):
+        return None
+    want_cs, want_f_dig, want_cs_eps, want_cs_mode, want_cs_mbr = cs_cfg
+    want_seq, want_gptq, want_polish = mode_flags
+    if (
+        bool(prev.get("cs_svh_enabled", False)) != bool(want_cs)
+        or bool(prev.get("sequential_quant_path", False)) != bool(want_seq)
+        or bool(prev.get("affine_gptq", False)) != bool(want_gptq)
+        or bool(prev.get("polish_scales", False)) != bool(want_polish)
+    ):
+        return None
+    if want_cs:
+        if want_f_dig is not None and prev.get("fisher_digest") != want_f_dig:
+            return None
+        if want_cs_eps is not None:
+            prev_eps = prev.get("cs_eps")
+            if prev_eps is None or abs(float(prev_eps) - float(want_cs_eps)) > 1e-12:
+                return None
+        if want_cs_mode is not None and prev.get("cs_mode", "block128") != str(want_cs_mode):
+            return None
+        if want_cs_mbr is not None and str(want_cs_mode) == "global_capped":
+            prev_mbr = prev.get("cs_max_block_rms")
+            if prev_mbr is None or abs(float(prev_mbr) - float(want_cs_mbr)) > 1e-12:
+                return None
+    if want_seq:
+        sa_key, want_sa_sig, want_up_sig = seq_sigs
+        if want_sa_sig is not None and prev.get(sa_key) != want_sa_sig:
+            return None
+        if want_up_sig is not None and prev.get("upstream_sig") != want_up_sig:
+            return None
+    exp_sel = want_cal_sel or CALIB_SELECTOR_VERSION
+    if want_cal_seqs is not None and int(want_cal_seqs) > 0:
+        if prev.get("calib_seqs") != int(want_cal_seqs) or prev.get("calib_selector") != exp_sel:
+            return None
+        if want_cal_dig is not None and prev.get("calib_digest") != want_cal_dig:
+            return None
+    want_bf16_sig, want_codec_sig = sidecar_sigs
+    if not _verify_stage_b_sidecar(sidecar_p, st_p, mk_p, want_bf16_sig, want_codec_sig):
+        return None
+    return prev
+
+
 def _is_stage_b_layer_valid(
     stage_b_dir: Path,
     layer_idx: int,
@@ -578,62 +643,21 @@ def _is_stage_b_layer_valid(
     want_bf16_sig: str | None = None,
     want_codec_sig: str | None = None,
 ) -> dict[str, Any] | None:
-    st_p = stage_b_dir / f"dense_L{layer_idx:02d}.safetensors"
-    mk_p = stage_b_dir / f"done_L{layer_idx:02d}.json"
-    if not st_p.is_file():
-        return None
-    prev = _read_json_if_valid(mk_p)
-    if prev is None:
-        return None
-    if prev.get("perm_sha256") != perm_sha256:
-        return None
-    if "source_norms_already_folded" not in prev or bool(
-        prev["source_norms_already_folded"]
-    ) != bool(source_norms_already_folded):
-        return None
-    if want_calibrated is not None and bool(prev.get("calibrated")) != bool(want_calibrated):
-        return None
-    if bool(prev.get("cs_svh_enabled", False)) != bool(want_cs_svh):
-        return None
-    if bool(prev.get("sequential_quant_path", False)) != bool(want_sequential_quant_path):
-        return None
-    if bool(prev.get("affine_gptq", False)) != bool(want_affine_gptq):
-        return None
-    if bool(prev.get("polish_scales", False)) != bool(want_polish_scales):
-        return None
-    if want_cs_svh:
-        if want_fisher_digest is not None and prev.get("fisher_digest") != want_fisher_digest:
-            return None
-        if want_cs_eps is not None:
-            prev_eps = prev.get("cs_eps")
-            if prev_eps is None or abs(float(prev_eps) - float(want_cs_eps)) > 1e-12:
-                return None
-        if want_cs_mode is not None and prev.get("cs_mode", "block128") != str(want_cs_mode):
-            return None
-        if want_cs_max_block_rms is not None and str(want_cs_mode) == "global_capped":
-            prev_mbr = prev.get("cs_max_block_rms")
-            if prev_mbr is None or abs(float(prev_mbr) - float(want_cs_max_block_rms)) > 1e-12:
-                return None
-    if want_sequential_quant_path:
-        if want_stage_a_sig is not None and prev.get("stage_a_sig") != want_stage_a_sig:
-            return None
-        if want_upstream_sig is not None and prev.get("upstream_sig") != want_upstream_sig:
-            return None
-    exp_sel = want_calib_selector or CALIB_SELECTOR_VERSION
-    if want_calib_seqs is not None and int(want_calib_seqs) > 0:
-        if prev.get("calib_seqs") != int(want_calib_seqs) or prev.get("calib_selector") != exp_sel:
-            return None
-        if want_calib_digest is not None and prev.get("calib_digest") != want_calib_digest:
-            return None
-    if not _verify_stage_b_sidecar(
-        stage_b_dir / f".resume_stage_b_L{layer_idx:02d}.json",
-        st_p,
-        mk_p,
-        want_bf16_sig,
-        want_codec_sig,
-    ):
-        return None
-    return prev
+    return _validate_stage_b_entry(
+        (
+            stage_b_dir / f"dense_L{layer_idx:02d}.safetensors",
+            stage_b_dir / f"done_L{layer_idx:02d}.json",
+            stage_b_dir / f".resume_stage_b_L{layer_idx:02d}.json",
+        ),
+        ("perm_sha256", perm_sha256),
+        source_norms_already_folded,
+        "calibrated",
+        (want_calibrated, want_calib_seqs, want_calib_selector, want_calib_digest),
+        (want_cs_svh, want_fisher_digest, want_cs_eps, want_cs_mode, want_cs_max_block_rms),
+        (want_sequential_quant_path, want_affine_gptq, want_polish_scales),
+        ("stage_a_sig", want_stage_a_sig, want_upstream_sig),
+        (want_bf16_sig, want_codec_sig),
+    )
 
 
 def _is_stage_b_root_valid(
@@ -658,60 +682,21 @@ def _is_stage_b_root_valid(
     want_bf16_sig: str | None = None,
     want_codec_sig: str | None = None,
 ) -> dict[str, Any] | None:
-    st_p = stage_b_dir / "root.safetensors"
-    mk_p = stage_b_dir / "done_root.json"
-    if not st_p.is_file():
-        return None
-    prev = _read_json_if_valid(mk_p)
-    if prev is None:
-        return None
-    if prev.get("embed_bits") != int(embed_bits):
-        return None
-    if "source_norms_already_folded" not in prev or bool(
-        prev["source_norms_already_folded"]
-    ) != bool(source_norms_already_folded):
-        return None
-    if want_calibrated is not None and bool(prev.get("lm_head_calibrated")) != bool(
-        want_calibrated
-    ):
-        return None
-    if bool(prev.get("cs_svh_enabled", False)) != bool(want_cs_svh):
-        return None
-    if bool(prev.get("sequential_quant_path", False)) != bool(want_sequential_quant_path):
-        return None
-    if bool(prev.get("affine_gptq", False)) != bool(want_affine_gptq):
-        return None
-    if bool(prev.get("polish_scales", False)) != bool(want_polish_scales):
-        return None
-    if want_cs_svh:
-        if want_fisher_digest is not None and prev.get("fisher_digest") != want_fisher_digest:
-            return None
-        if want_cs_eps is not None:
-            prev_eps = prev.get("cs_eps")
-            if prev_eps is None or abs(float(prev_eps) - float(want_cs_eps)) > 1e-12:
-                return None
-        if want_cs_mode is not None and prev.get("cs_mode", "block128") != str(want_cs_mode):
-            return None
-        if want_cs_max_block_rms is not None and str(want_cs_mode) == "global_capped":
-            prev_mbr = prev.get("cs_max_block_rms")
-            if prev_mbr is None or abs(float(prev_mbr) - float(want_cs_max_block_rms)) > 1e-12:
-                return None
-    if want_sequential_quant_path:
-        if want_stage_a_all_sig is not None and prev.get("stage_a_all_sig") != want_stage_a_all_sig:
-            return None
-        if want_upstream_sig is not None and prev.get("upstream_sig") != want_upstream_sig:
-            return None
-    exp_sel = want_calib_selector or CALIB_SELECTOR_VERSION
-    if want_calib_seqs is not None and int(want_calib_seqs) > 0:
-        if prev.get("calib_seqs") != int(want_calib_seqs) or prev.get("calib_selector") != exp_sel:
-            return None
-        if want_calib_digest is not None and prev.get("calib_digest") != want_calib_digest:
-            return None
-    if not _verify_stage_b_sidecar(
-        stage_b_dir / ".resume_stage_b_root.json", st_p, mk_p, want_bf16_sig, want_codec_sig
-    ):
-        return None
-    return prev
+    return _validate_stage_b_entry(
+        (
+            stage_b_dir / "root.safetensors",
+            stage_b_dir / "done_root.json",
+            stage_b_dir / ".resume_stage_b_root.json",
+        ),
+        ("embed_bits", int(embed_bits)),
+        source_norms_already_folded,
+        "lm_head_calibrated",
+        (want_calibrated, want_calib_seqs, want_calib_selector, want_calib_digest),
+        (want_cs_svh, want_fisher_digest, want_cs_eps, want_cs_mode, want_cs_max_block_rms),
+        (want_sequential_quant_path, want_affine_gptq, want_polish_scales),
+        ("stage_a_all_sig", want_stage_a_all_sig, want_upstream_sig),
+        (want_bf16_sig, want_codec_sig),
+    )
 
 
 def _is_stage_b_mtp_valid(

@@ -1,4 +1,4 @@
-"""Contiguous helper blocks extracted from `quantize_layer_experts_wave3` (exact FP order)."""
+"""Fisher-prior builders, empirical Gram matrices, LDL selection, and rate quantization helpers preserving exact FP evaluation order."""
 
 from __future__ import annotations
 

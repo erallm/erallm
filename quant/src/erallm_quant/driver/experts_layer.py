@@ -4,14 +4,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from erallm_quant import capture, experts, mckp, mckp_adapters, seq, yaqa
-from erallm_quant.config import check_write_path_strict
+from erallm_quant import (
+    capture,
+    experts,
+    hessian,
+    hin,
+    kernels,
+    mckp,
+    mckp_adapters,
+    seq,
+    trellis,
+    yaqa,
+)
+from erallm_quant.config import RecipeConfig, check_write_path_strict
 
 from .env_lock import _atomic_savez, _atomic_write_json, _sha256_file
 from .experts_stage import POOL_FORMAT, _pack_verify_save_wave3_layer, _save_cross_layer_stage
@@ -523,3 +535,55 @@ def _build_layer_resume_fingerprints(
         json.dumps(strict_fp_payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:20]
     return layer_resume_fp, strict_resume_fp
+
+
+def _prepare_experts_device(
+    cfg: RecipeConfig,
+    dev: Any,
+    *,
+    impl: str,
+    viterbi_backend: str | None,
+    run_cuda_gate0: bool,
+) -> tuple[dict[str, Any], str]:
+    """Resolve fast knobs, Viterbi backend, and run CUDA Gate-0 and extension warm-up."""
+    fast_knobs: dict[str, Any] = {}
+    if impl == "fast":
+        fast_knobs = {
+            "ldl16_fp32": bool(hessian.ldl16_fp32_enabled()),
+            "sy_final_fp32": bool(yaqa.sy_final_fp32_enabled()),
+            "polish_refine": int(trellis.polish_refine_steps()),
+            "polish_kappa": float(trellis.POLISH_KAPPA_MULT),
+            "w64_tau_tie_rel": float(hin.W64_TAU_TIE_REL),
+            "w64_lev_min": float(hin.W64_LEV_MIN),
+        }
+
+    eff_vit_backend = (
+        viterbi_backend
+        if viterbi_backend is not None
+        else ("cuda" if dev.type == "cuda" else "oracle")
+    )
+    eff_vit_backend = kernels.select_viterbi_backend(device=dev, requested=eff_vit_backend)
+    if dev.type == "cuda":
+        if run_cuda_gate0:
+            trellis.verify_fastvit_and_pack_gate(
+                dev,
+                n_tiles=256,
+                backend=eff_vit_backend,
+                rates=trellis.RATES_ALL,
+                allowed_cache_roots=cfg.site_allowed_cache_roots,
+            )
+        for env_key, kernel_name, label in (
+            ("W3_FAST_NO_FWHT_EXT", "fwht128", "CUDA"),
+            ("W3_FAST_QP_NO_EXT", "simplex_qp", "C++"),
+        ):
+            if impl == "fast" and os.environ.get(env_key, "0") != "1":
+                mod = kernels.load_kernel(
+                    kernel_name,
+                    allowed_cache_roots=cfg.site_allowed_cache_roots,
+                    raise_on_error=True,
+                )
+                if mod is None:
+                    raise RuntimeError(
+                        f"{kernel_name} {label} extension unavailable: {kernels.last_kernel_error(kernel_name)}"
+                    )
+    return fast_knobs, eff_vit_backend

@@ -19,13 +19,11 @@ from erallm_quant import (
     calib,
     capture,
     hessian,
-    hin,
     kernels,
     mckp,
     mckp_adapters,
     seq,
     trellis,
-    yaqa,
 )
 from erallm_quant._deps import require_torch
 from erallm_quant.config import (
@@ -33,7 +31,6 @@ from erallm_quant.config import (
     check_not_tmp,
     check_read_path,
     check_write_path_strict,
-    validate_safe_component,
 )
 
 from .calib_wiring import load_expert_calib_bundle
@@ -43,6 +40,7 @@ from .env_lock import (
     _compute_bf16_content_sig,
     _compute_bf16_source_sig,
     _file_stat_sig,
+    _resolve_checked_arm_layout,
     _scoped_inproc_env,
     _sha256_file,
     acquire_site_lock,
@@ -50,6 +48,7 @@ from .env_lock import (
 from .experts_layer import (
     _advance_seq_quant_layer,
     _build_layer_resume_fingerprints,
+    _prepare_experts_device,
     _quantize_and_record_expert_layer,
 )
 from .experts_stage import (
@@ -95,38 +94,13 @@ def run_experts(
         raise ValueError(f"save_pool must be a bool, got {save_pool!r}")
     ood_per_dom = mckp._require_strict_int(ood_per_dom, "ood_per_dom", min_val=1)
 
-    eff_arm = validate_safe_component(arm_name if arm_name is not None else cfg.name, "name")
+    eff_arm, out_p, arm_dir, pool_dir = _resolve_checked_arm_layout(
+        cfg, out_dir=out_dir, arm_name=arm_name, include_pool=save_pool
+    )
     forbidden = cfg.forbidden_write_roots()
     allowed_w = cfg.site_allowed_write_roots
     allowed_r = cfg.site_allowed_read_roots
     cand_root = cfg.launch.candidate_root
-    out_p = check_write_path_strict(
-        out_dir,
-        candidate_root=cand_root,
-        allowed_write_roots=allowed_w,
-        forbidden_roots=forbidden,
-        field_name="out_dir",
-    )
-    arm_dir = check_write_path_strict(
-        out_p / "arms" / eff_arm,
-        candidate_root=cand_root,
-        allowed_write_roots=allowed_w,
-        forbidden_roots=forbidden,
-        field_name="arm_dir",
-    )
-    # Fail closed before opening/creating any subdir if codes/, marks/, mckp_costs/, or pool/ escapes roots.
-    sub_names = (
-        ("codes", "marks", "mckp_costs", "pool") if save_pool else ("codes", "marks", "mckp_costs")
-    )
-    for sub_nm in sub_names:
-        check_write_path_strict(
-            arm_dir / sub_nm,
-            candidate_root=cand_root,
-            allowed_write_roots=allowed_w,
-            forbidden_roots=forbidden,
-            field_name=f"arm_dir/{sub_nm}",
-        )
-    pool_dir: Path | None = (arm_dir / "pool") if save_pool else None
 
     with contextlib.ExitStack() as _run_stack:
         if acquire_lock:
@@ -266,55 +240,16 @@ def run_experts(
 
         t0 = time.perf_counter()
         impl = str(cfg.impl)
-        fast_knobs: dict[str, Any] = {}
-        if impl == "fast":
-            fast_knobs = {
-                "ldl16_fp32": bool(hessian.ldl16_fp32_enabled()),
-                "sy_final_fp32": bool(yaqa.sy_final_fp32_enabled()),
-                "polish_refine": int(trellis.polish_refine_steps()),
-                "polish_kappa": float(trellis.POLISH_KAPPA_MULT),
-                "w64_tau_tie_rel": float(hin.W64_TAU_TIE_REL),
-                "w64_lev_min": float(hin.W64_LEV_MIN),
-            }
-
-        eff_vit_backend = (
-            viterbi_backend
-            if viterbi_backend is not None
-            else ("cuda" if dev.type == "cuda" else "oracle")
+        fast_knobs, eff_vit_backend = _prepare_experts_device(
+            cfg,
+            dev,
+            impl=impl,
+            viterbi_backend=viterbi_backend,
+            run_cuda_gate0=run_cuda_gate0,
         )
-        eff_vit_backend = kernels.select_viterbi_backend(device=dev, requested=eff_vit_backend)
-        needed_rates = tuple(sorted(set(rates_gu) | set(rates_dn)))
-        if dev.type == "cuda":
-            if run_cuda_gate0:
-                trellis.verify_fastvit_and_pack_gate(
-                    dev,
-                    n_tiles=256,
-                    backend=eff_vit_backend,
-                    rates=trellis.RATES_ALL,
-                    allowed_cache_roots=cfg.site_allowed_cache_roots,
-                )
-            if impl == "fast" and os.environ.get("W3_FAST_NO_FWHT_EXT", "0") != "1":
-                fwht_mod = kernels.load_kernel(
-                    "fwht128",
-                    allowed_cache_roots=cfg.site_allowed_cache_roots,
-                    raise_on_error=True,
-                )
-                if fwht_mod is None:
-                    raise RuntimeError(
-                        f"fwht128 CUDA extension unavailable: {kernels.last_kernel_error('fwht128')}"
-                    )
-            if impl == "fast" and os.environ.get("W3_FAST_QP_NO_EXT", "0") != "1":
-                qp_mod = kernels.load_kernel(
-                    "simplex_qp",
-                    allowed_cache_roots=cfg.site_allowed_cache_roots,
-                    raise_on_error=True,
-                )
-                if qp_mod is None:
-                    raise RuntimeError(
-                        f"simplex_qp C++ extension unavailable: {kernels.last_kernel_error('simplex_qp')}"
-                    )
         # Snapshot backend usage counters AFTER Gate-0 so Gate-0 never masks real quant backend execution.
         be_before = kernels.get_backend_usage()
+        needed_rates = tuple(sorted(set(rates_gu) | set(rates_dn)))
         quants_w15 = trellis.build_quants_w15_wave1(
             dev,
             backend=eff_vit_backend,
