@@ -137,6 +137,8 @@ Run on Linux NVIDIA CUDA (requires the `--features cuda` build from Step 1):
 ./target/release/erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend cuda --prompt "Explain trellis-coded quantization."
 ```
 
+**Opt-in probit routing (Metal and CUDA):** calibrated probit soft-boundary MoE routing is off by default on both backends (bit-exact legacy Metal shaders and identical CUDA hard-router kernels). To opt in on `run`, `serve`, or `bench` for STQ MoE checkpoints with BF16 routers, pass repeatable `--backend-opt` options: `--backend-opt probit_sigma=<f>` (linear depth ramp) or `--backend-opt probit_sigmas=<csv>` (mutually exclusive; one value per trunk layer), plus optional `--backend-opt probit_tau=<f>` (default `1.5`, requires a sigma option). Environment variables `ERALLM_PROBIT_SIGMA`, `ERALLM_PROBIT_SIGMAS`, and `ERALLM_PROBIT_TAU` act only as fallback when no `probit_*` `--backend-opt` is set and emit `warning: unstable dev knob ... is set` on stderr.
+
 Not what you got?
 - If `erallm` reports that backend `cuda` is unavailable, rebuild with `cargo build --locked --release -p erallm --features cuda`.
 - If a 32 GB Mac runs low on memory with `4.2bpw`, download and run `erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw` instead.
@@ -147,6 +149,7 @@ Steps 1 to 4 verified that your local `erallm` binary enforces the `erallm-check
 
 ## Next steps
 
-- Read the checkpoint format contract: [format/FORMAT.md](../format/FORMAT.md)
+- Read the checkpoint format and `Q4PLES1` container contracts: [format/FORMAT.md](../format/FORMAT.md) and [format/containers/q4ples1/CONTAINER.md](../format/containers/q4ples1/CONTAINER.md)
+- Review the unified quantization policy (`3.3`, `4.2`, `5.1`, `6.1` bpw), preflight guards, and calibration bundle contract: [quant/README.md](../quant/README.md)
 - Run the full 0-GPU contributor verification suite (`./scripts/check.sh full`): [CONTRIBUTING.md](../CONTRIBUTING.md)
 - Review hardware measurements and reproduction boundaries: [README.md](../README.md#pick-a-checkpoint) and [erallm.dev](https://erallm.dev/#results)
