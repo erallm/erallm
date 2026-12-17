@@ -86,10 +86,10 @@ def _require_cross_layer_all_layers(sel_layers: list[int], n_layers: int) -> Non
         raise ValueError("allocation.cross_layer requires all layers (omit --layers or pass all)")
 
 
-def _resolve_optional_costs_dir(cfg: RecipeConfig, costs_dir: str | Path | None) -> Path | None:
+def _resolve_inline_costs_dir(cfg: RecipeConfig, costs_dir: str | Path | None) -> Path:
     eff_costs = costs_dir if costs_dir is not None else cfg.allocation.costs_dir
-    if eff_costs is None:
-        return None
+    if eff_costs is None or (isinstance(eff_costs, str) and not eff_costs.strip()):
+        raise ValueError("inline --stage allocate requires --costs-dir or allocation.costs_dir")
     costs_p = check_not_tmp(eff_costs)
     check_read_path(costs_p, cfg.site_allowed_read_roots, "costs_dir")
     return costs_p
@@ -195,9 +195,7 @@ def run_inline_allocate(
         raise ValueError(
             f"run_inline_allocate requires allocation.mode='inline', got {cfg.allocation.mode!r}"
         )
-    costs_p = _resolve_optional_costs_dir(cfg, costs_dir)
-    if costs_p is None:
-        raise ValueError("inline --stage allocate requires --costs-dir or allocation.costs_dir")
+    costs_p = _resolve_inline_costs_dir(cfg, costs_dir)
 
     forbidden = cfg.forbidden_write_roots()
     allowed_w = cfg.site_allowed_write_roots

@@ -19,8 +19,8 @@ from erallm_quant.cli_alloc import (
     _public_bpw_dry_run_spec,
     _raw_dense_paths,
     _require_cross_layer_all_layers,
+    _resolve_inline_costs_dir,
     _resolve_inline_fisher_path,
-    _resolve_optional_costs_dir,
     _run_all_first_stage,
     _select_layers,
     _uses_atomic_export,
@@ -232,33 +232,32 @@ def build_launch_spec(
         inproc_stages.append("export")
 
     if stage == "allocate" and cfg.allocation.mode == "inline":
-        costs_p = _resolve_optional_costs_dir(cfg, costs_dir)
-        if costs_p is not None:
-            plan_path = check_write_dest(
-                out_p / "alloc_plan.json",
-                cfg.launch.candidate_root,
-                forbidden_roots=forbidden,
-                allowed_write_roots=allowed_w,
-            )
-            sel_layers = _select_layers(layers, cfg.n_layers)
-            env_cfg = cfg.allocation.envelope
-            inl_info: dict[str, Any] = {
-                "costs_dir": str(costs_p),
-                "layers": sel_layers,
-                "alloc_plan_path": str(plan_path),
-                "cost": cfg.to_dict()["allocation"]["cost"],
-                "envelope": (
-                    env_cfg.to_dict() if isinstance(env_cfg, AllocationEnvelopeConfig) else env_cfg
-                ),
-            }
-            fisher_p = _resolve_inline_fisher_path(cfg, sel_layers, fisher_summary_json)
-            if fisher_p is not None:
-                assert cfg.allocation.cross_layer is not None
-                cl_dict = cfg.allocation.cross_layer.to_dict()
-                cl_dict["fisher_summary_json"] = str(fisher_p)
-                inl_info["cross_layer"] = cl_dict
-            spec["inprocess_allocate"] = inl_info
-            inproc_stages.append("allocate")
+        costs_p = _resolve_inline_costs_dir(cfg, costs_dir)
+        plan_path = check_write_dest(
+            out_p / "alloc_plan.json",
+            cfg.launch.candidate_root,
+            forbidden_roots=forbidden,
+            allowed_write_roots=allowed_w,
+        )
+        sel_layers = _select_layers(layers, cfg.n_layers)
+        env_cfg = cfg.allocation.envelope
+        inl_info: dict[str, Any] = {
+            "costs_dir": str(costs_p),
+            "layers": sel_layers,
+            "alloc_plan_path": str(plan_path),
+            "cost": cfg.to_dict()["allocation"]["cost"],
+            "envelope": (
+                env_cfg.to_dict() if isinstance(env_cfg, AllocationEnvelopeConfig) else env_cfg
+            ),
+        }
+        fisher_p = _resolve_inline_fisher_path(cfg, sel_layers, fisher_summary_json)
+        if fisher_p is not None:
+            assert cfg.allocation.cross_layer is not None
+            cl_dict = cfg.allocation.cross_layer.to_dict()
+            cl_dict["fisher_summary_json"] = str(fisher_p)
+            inl_info["cross_layer"] = cl_dict
+        spec["inprocess_allocate"] = inl_info
+        inproc_stages.append("allocate")
 
     spec["inprocess_stages"] = inproc_stages
     return spec

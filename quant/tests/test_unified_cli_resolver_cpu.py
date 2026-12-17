@@ -594,24 +594,25 @@ def test_unified_inline_allocate_missing_costs_and_ple_maps(
 
     site_p, sv = _make_site(tmp_path, name="alloc_missing_costs")
     out_dir = Path(sv["candidate_root"]) / "alloc_out"
-    base_argv = [
-        "run",
-        "--bpw",
-        "4.2",
-        "--unified",
-        "--site",
-        str(site_p),
-        "--out-dir",
-        str(out_dir),
-        "--stage",
-        "allocate",
-    ]
-    assert cli.main([*base_argv, "--dry-run"]) == 0
-    assert json.loads(capsys.readouterr().out)["inprocess_stages"] == []
-    with pytest.raises(
-        ValueError, match=r"inline --stage allocate requires --costs-dir or allocation\.costs_dir"
-    ):
-        cli.main(base_argv)
+    err_re = r"inline --stage allocate requires --costs-dir or allocation\.costs_dir"
+
+    for rate in ("3.3", "4.2", "5.1", "6.1"):
+        base_argv = [
+            "run",
+            "--bpw",
+            rate,
+            "--unified",
+            "--site",
+            str(site_p),
+            "--out-dir",
+            str(out_dir),
+            "--stage",
+            "allocate",
+        ]
+        with pytest.raises(ValueError, match=err_re):
+            cli.main([*base_argv, "--dry-run"])
+        with pytest.raises(ValueError, match=err_re):
+            cli.main(base_argv)
 
     raw_none = build_unified_recipe_dict(resolve_recipe(4.2))
     raw_none["allocation"]["envelope"] = "none"
@@ -620,3 +621,172 @@ def test_unified_inline_allocate_missing_costs_and_ple_maps(
     raw_null["allocation"]["envelope"] = None
     assert _build_cost_envelope_specs(config.parse_config(raw_none, site=site_p))[1] == "none"
     assert _build_cost_envelope_specs(config.parse_config(raw_null, site=site_p))[1] is None
+    assert capsys.readouterr().out == ""
+
+
+def test_inline_allocate_dry_run_costs_resolution_and_sibling_stages(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    site_p, sv = _make_site(tmp_path, name="alloc_costs_cases")
+    research = Path(sv["research_root"])
+    out_dir = Path(sv["candidate_root"]) / "alloc_out"
+    costs_cli = research / "mckp_costs_cli"
+    costs_cfg = research / "mckp_costs_cfg"
+    costs_cli.mkdir(parents=True, exist_ok=True)
+    costs_cfg.mkdir(parents=True, exist_ok=True)
+    err_re = r"inline --stage allocate requires --costs-dir or allocation\.costs_dir"
+
+    # Inline --config without costs fails closed in both dry-run and live execution.
+    raw_inline = build_unified_recipe_dict(resolve_recipe(3.3))
+    cfg_no_costs = tmp_path / "inline_no_costs.json"
+    cfg_no_costs.write_text(json.dumps(raw_inline), encoding="utf-8")
+    cfg_argv = [
+        "run",
+        "--config",
+        str(cfg_no_costs),
+        "--site",
+        str(site_p),
+        "--out-dir",
+        str(out_dir),
+        "--stage",
+        "allocate",
+    ]
+    with pytest.raises(ValueError, match=err_re):
+        cli.main([*cfg_argv, "--dry-run"])
+    with pytest.raises(ValueError, match=err_re):
+        cli.main(cfg_argv)
+
+    # Empty/whitespace --costs-dir fails closed; symlink escaping read roots fails closed.
+    for empty_val in ("", "   "):
+        with pytest.raises(ValueError, match=err_re):
+            cli.main([*cfg_argv, "--costs-dir", empty_val, "--dry-run"])
+    outside = tmp_path / "outside_costs"
+    outside.mkdir(parents=True, exist_ok=True)
+    sym_escape = research / "sym_outside_costs"
+    sym_escape.symlink_to(outside)
+    with pytest.raises(ValueError, match=r"costs_dir.*outside site allowed_read_roots"):
+        cli.main([*cfg_argv, "--costs-dir", str(sym_escape), "--dry-run"])
+
+    # Unified --bpw 3.3 --stage allocate --costs-dir <valid_dir> --dry-run succeeds cleanly.
+    rc = cli.main(
+        [
+            "run",
+            "--bpw",
+            "3.3",
+            "--unified",
+            "--site",
+            str(site_p),
+            "--out-dir",
+            str(out_dir),
+            "--stage",
+            "allocate",
+            "--costs-dir",
+            str(costs_cli),
+            "--dry-run",
+        ]
+    )
+    assert rc == 0
+    raw_out = capsys.readouterr().out
+    assert config.find_forbidden_public_terms(raw_out) == []
+    spec = json.loads(raw_out)
+    assert spec["inprocess_stages"] == ["allocate"]
+    assert spec["inprocess_allocate"]["costs_dir"] == str(costs_cli.resolve())
+    assert spec["inprocess_allocate"]["layers"] == list(range(40))
+    assert spec["inprocess_allocate"]["alloc_plan_path"] == str(
+        (out_dir / "alloc_plan.json").resolve()
+    )
+    assert spec["inprocess_allocate"]["cross_layer"]["u_ref"] == 2384
+
+    # Config allocation.costs_dir succeeds without --costs-dir and is overridden by --costs-dir.
+    raw_with_costs = build_unified_recipe_dict(resolve_recipe(3.3))
+    raw_with_costs["allocation"]["costs_dir"] = str(costs_cfg)
+    cfg_with_costs = tmp_path / "inline_with_costs.json"
+    cfg_with_costs.write_text(json.dumps(raw_with_costs), encoding="utf-8")
+    base_with_costs = [
+        "run",
+        "--config",
+        str(cfg_with_costs),
+        "--site",
+        str(site_p),
+        "--out-dir",
+        str(out_dir),
+        "--stage",
+        "allocate",
+        "--dry-run",
+    ]
+    assert cli.main(base_with_costs) == 0
+    spec_cfg = json.loads(capsys.readouterr().out)
+    assert spec_cfg["inprocess_stages"] == ["allocate"]
+    assert spec_cfg["inprocess_allocate"]["costs_dir"] == str(costs_cfg.resolve())
+
+    assert cli.main([*base_with_costs, "--costs-dir", str(costs_cli)]) == 0
+    spec_ovr = json.loads(capsys.readouterr().out)
+    assert spec_ovr["inprocess_stages"] == ["allocate"]
+    assert spec_ovr["inprocess_allocate"]["costs_dir"] == str(costs_cli.resolve())
+
+    # Empty CLI --costs-dir overrides config and fails closed instead of resolving cwd.
+    with pytest.raises(ValueError, match=err_re):
+        cli.main([*base_with_costs, "--costs-dir", ""])
+
+    # Repack mode --stage allocate --dry-run keeps reading allocation.source without --costs-dir.
+    pool_src = research / "repack_pool"
+    pool_src.mkdir(parents=True, exist_ok=True)
+    raw_repack = build_unified_recipe_dict(resolve_recipe(3.3))
+    raw_repack["allocation"] = {
+        "mode": "repack",
+        "source": str(pool_src),
+        "pool_mask": True,
+        "cost": {"cost_mode": "orig"},
+    }
+    cfg_repack = tmp_path / "repack_alloc.json"
+    cfg_repack.write_text(json.dumps(raw_repack), encoding="utf-8")
+    assert (
+        cli.main(
+            [
+                "run",
+                "--config",
+                str(cfg_repack),
+                "--site",
+                str(site_p),
+                "--out-dir",
+                str(out_dir),
+                "--stage",
+                "allocate",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    spec_rep = json.loads(capsys.readouterr().out)
+    assert spec_rep["inprocess_stages"] == ["allocate"]
+    assert spec_rep["inprocess_repack"]["costs_dir"] == f"{pool_src}/mckp_costs"
+
+    # Sibling stages without costs still succeed cleanly.
+    exp_dir = research / "experts_dir"
+    exp_dir.mkdir(parents=True, exist_ok=True)
+    for stg, extra, exp_stages in (
+        ("all", [], ["experts", "export"]),
+        ("experts", [], ["experts"]),
+        ("dense", [], ["dense"]),
+        ("export", ["--experts-dir", str(exp_dir)], ["export"]),
+    ):
+        assert (
+            cli.main(
+                [
+                    "run",
+                    "--bpw",
+                    "3.3",
+                    "--unified",
+                    "--site",
+                    str(site_p),
+                    "--out-dir",
+                    str(out_dir),
+                    "--stage",
+                    stg,
+                    *extra,
+                    "--dry-run",
+                ]
+            )
+            == 0
+        )
+        assert json.loads(capsys.readouterr().out)["inprocess_stages"] == exp_stages
