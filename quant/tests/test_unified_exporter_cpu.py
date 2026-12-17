@@ -5,8 +5,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import struct
-import zlib
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -14,14 +12,8 @@ from unittest import mock
 
 import numpy as np
 import pytest
+from _fixtures import write_minimal_q4ples1
 
-from erallm_format import (
-    CODEBOOK_DIGEST_U32,
-    Q4PLES1_HEADER_FMT,
-    Q4PLES1_MAGIC,
-    Q4PLES1_VERSION,
-    trellis_w15_pair,
-)
 from erallm_quant import capture, cli, export, mckp_adapters, seq
 from erallm_quant.calib import DOC_LEN
 from erallm_quant.calib_bundle import CALIB_BUNDLE_SCHEMA_VERSION
@@ -84,44 +76,6 @@ def _synthetic_text_cfg() -> dict[str, Any]:
         "output_gate_type": "sigmoid",
         "rope_parameters": {"partial_rotary_factor": 0.25, "rope_theta": 1000000.0},
     }
-
-
-def _write_minimal_q4ples1(path: Path, *, code_bits: int, total_rows: int = 16) -> None:
-    """Write a structurally valid `Q4PLES1` file (including 6-bit 768b/96B) for 0-GPU verify."""
-    n_heads, head_dim = 16, 128
-    code_bytes = code_bits // 8
-    pair = trellis_w15_pair(96)
-    assert pair is not None
-    pairs = np.tile(np.array([[pair[0], pair[1]]], dtype="<u4"), (n_heads, 1))
-    shared_meta = (
-        pairs.tobytes()
-        + np.zeros((n_heads, head_dim), dtype=np.uint8).tobytes()
-        + np.ones((n_heads,), dtype="<f4").tobytes()
-        + np.tile(np.array([[0.0, 0.01]], dtype="<f4"), (n_heads, 1)).tobytes()
-    )
-    meta_crc = zlib.crc32(shared_meta) & 0xFFFFFFFF
-    codes_off = 64 + len(shared_meta)
-    scales_off = codes_off + total_rows * code_bytes
-    hdr = struct.pack(
-        Q4PLES1_HEADER_FMT,
-        Q4PLES1_MAGIC,
-        Q4PLES1_VERSION,
-        n_heads,
-        head_dim,
-        15,
-        code_bits,
-        code_bytes,
-        8,
-        7,
-        total_rows,
-        codes_off,
-        scales_off,
-        CODEBOOK_DIGEST_U32,
-        0,
-        meta_crc,
-        0,
-    )
-    path.write_bytes(hdr + shared_meta + bytes(total_rows * code_bytes) + bytes(total_rows))
 
 
 def _add_trellis(dst: dict[str, Any], base: str, out_d: int, in_d: int) -> None:
@@ -354,7 +308,7 @@ def _build_synthetic_checkpoint(
     write_safetensors_atomic(
         out_dir / "model-00001-of-00001.safetensors", tensors, allowed_write_roots=(out_dir.parent,)
     )
-    _write_minimal_q4ples1(out_dir / "ple_table.bin", code_bits=ple_code_bits)
+    write_minimal_q4ples1(out_dir / "ple_table.bin", code_bits=ple_code_bits)
     topo = export.build_architecture_topology(tc, norm_convention=policy.norm_convention)
     aff_specs = export.expected_affine_specs(
         tc,

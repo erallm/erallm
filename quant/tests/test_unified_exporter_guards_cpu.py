@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import struct
-import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,14 +11,8 @@ from unittest import mock
 
 import numpy as np
 import pytest
+from _fixtures import write_minimal_q4ples1
 
-from erallm_format import (
-    CODEBOOK_DIGEST_U32,
-    Q4PLES1_HEADER_FMT,
-    Q4PLES1_MAGIC,
-    Q4PLES1_VERSION,
-    trellis_w15_pair,
-)
 from erallm_quant.calib import DOC_LEN
 from erallm_quant.calib_bundle import CALIB_BUNDLE_SCHEMA_VERSION
 from erallm_quant.config import PRESETS_DIR, UNIFIED_SCHEMA_VERSION, parse_config
@@ -32,43 +24,6 @@ from erallm_quant.dense import (
 from erallm_quant.driver.calib_wiring import load_expert_calib_bundle
 from erallm_quant.driver.experts_layer import _build_layer_resume_fingerprints
 from erallm_quant.seq.state import resolve_norm_delta, resolve_override_norm_delta
-
-
-def _write_q4ples1(path: Path, *, code_bits: int, total_rows: int = 16) -> None:
-    n_heads, head_dim = 16, 128
-    code_bytes = code_bits // 8
-    pair = trellis_w15_pair(96)
-    assert pair is not None
-    pairs = np.tile(np.array([[pair[0], pair[1]]], dtype="<u4"), (n_heads, 1))
-    shared_meta = (
-        pairs.tobytes()
-        + np.zeros((n_heads, head_dim), dtype=np.uint8).tobytes()
-        + np.ones((n_heads,), dtype="<f4").tobytes()
-        + np.tile(np.array([[0.0, 0.01]], dtype="<f4"), (n_heads, 1)).tobytes()
-    )
-    meta_crc = zlib.crc32(shared_meta) & 0xFFFFFFFF
-    codes_off = 64 + len(shared_meta)
-    scales_off = codes_off + total_rows * code_bytes
-    hdr = struct.pack(
-        Q4PLES1_HEADER_FMT,
-        Q4PLES1_MAGIC,
-        Q4PLES1_VERSION,
-        n_heads,
-        head_dim,
-        15,
-        code_bits,
-        code_bytes,
-        8,
-        7,
-        total_rows,
-        codes_off,
-        scales_off,
-        CODEBOOK_DIGEST_U32,
-        0,
-        meta_crc,
-        0,
-    )
-    path.write_bytes(hdr + shared_meta + bytes(total_rows * code_bytes) + bytes(total_rows))
 
 
 def test_seq_state_norm_delta_and_override_marker_resolution(tmp_path: Path) -> None:
@@ -238,7 +193,7 @@ def test_expert_resume_fingerprint_tracks_bundle_domain_ordered_digest(tmp_path:
 def test_upfront_ple_width_validation_blocks_before_stage_a_and_stage_b(tmp_path: Path) -> None:
     """Mismatched ple_bin_path / reuse_ple_bin width fails before calibration or Stage A/B GPU work."""
     ple_4b = tmp_path / "ple_4b.bin"
-    _write_q4ples1(ple_4b, code_bits=512)
+    write_minimal_q4ples1(ple_4b, code_bits=512)
     pol_6b = DenseExportPolicy(norm_convention="zero_centred", ple_bits=6)
 
     # 1. Standalone run_stage_b_trunk_and_assembly rejects 4-bit PLE for ple_bits=6 before reading bf16/calib.

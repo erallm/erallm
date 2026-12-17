@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _fixtures import make_site_profile
 
 from erallm_quant import config, experts, export, mckp
 from erallm_quant.config import (
@@ -25,41 +26,7 @@ _VAR_TMP = "/" + "var/" + "tmp"
 
 
 def _make_site(scratch: Path) -> tuple[SiteProfile, Path]:
-    cand = scratch / "cand_root"
-    cache = scratch / "cache_root"
-    research = scratch / "research"
-    calib_dir = scratch / "calib"
-    lock_p = scratch / "locks" / "gpu.lock"
-    for d in (cand, cache, research, calib_dir, lock_p.parent):
-        d.mkdir(parents=True, exist_ok=True)
-    site_obj = {
-        "schema_version": 1,
-        "name": "cfg_schema_site",
-        "vars": {
-            "research_root": str(research),
-            "calib_root": str(calib_dir),
-            "cache_root": str(cache),
-            "candidate_root": str(cand),
-            "lock_path": str(lock_p),
-        },
-        "allowed_read_roots": [str(research), str(calib_dir)],
-        "allowed_write_roots": [str(cand)],
-        "allowed_cache_roots": [str(cache)],
-        "allowed_lock_paths": [str(lock_p)],
-        "forbidden_write_roots": [str(research), str(calib_dir)],
-    }
-    site_p = scratch / "site.json"
-    site_p.write_text(json.dumps(site_obj, indent=2), encoding="utf-8")
-    prof = SiteProfile(
-        name=site_obj["name"],
-        vars=tuple(sorted(site_obj["vars"].items())),
-        allowed_read_roots=tuple(site_obj["allowed_read_roots"]),
-        allowed_write_roots=tuple(site_obj["allowed_write_roots"]),
-        allowed_cache_roots=tuple(site_obj["allowed_cache_roots"]),
-        allowed_lock_paths=tuple(site_obj["allowed_lock_paths"]),
-        forbidden_write_roots=tuple(site_obj["forbidden_write_roots"]),
-    )
-    return prof, site_p
+    return make_site_profile(scratch, name="cfg_schema_site")
 
 
 def _resolved_preset(name: str, site: SiteProfile) -> dict[str, Any]:
