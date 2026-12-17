@@ -75,6 +75,30 @@ pub(crate) fn validate_raw_bf16_parts(
     Ok((n, k))
 }
 
+/// Validates every quantized (affine or FRT) part's resolved `(N, K)` against its exact expected
+/// `[N, K]` shape before row-concatenating parts into one arena buffer.
+pub(crate) fn validate_shaped_part_dims(
+    kind: &str,
+    parts: &[(&str, usize, usize)],
+    expected: &[(usize, usize)],
+) -> Result<(), String> {
+    if parts.is_empty() || parts.len() != expected.len() {
+        return Err(format!(
+            "{kind}: {} parts vs {} expected [N, K] shapes",
+            parts.len(),
+            expected.len()
+        ));
+    }
+    for (&(name, n, k), &(en, ek)) in parts.iter().zip(expected) {
+        if (n, k) != (en, ek) {
+            return Err(format!(
+                "{name}: {kind} shape [{n}, {k}], expected exactly [{en}, {ek}]"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Reject conflicting tensor families (e.g. simultaneous `.trellis`/`.suh`/`.svh` and `.weight`/`.scales`/`.biases`,
 /// incomplete affine pairs `.scales` without `.biases` or `.biases` without `.scales`, or orphan affine aux without `.weight`).
 pub(crate) fn check_tensor_family_conflict(
@@ -179,9 +203,8 @@ impl<'a> Loader<'a> {
             fr: false,
         }
     }
-    /// [`Self::mat`] for sites that may hold raw BF16 parts: raw parts load row-major through [`Self::raw_bf16_mat`]
-    /// with each part's exact `[N, K]` in `shapes` (the BF16 kernels read K-sliced activations directly, so `kslice`
-    /// only checks `K % 1024 == 0`); affine parts take [`Self::mat`] unchanged.
+    /// [`Self::mat`] for sites with known per-part `[N, K]` shapes: validates exact per-part `[N, K]`
+    /// for both raw BF16 parts (via [`Self::raw_bf16_mat`]) and affine parts (before [`Self::mat`]).
     pub(crate) fn mat_shaped(
         &self,
         a: &mut Arena,
@@ -193,6 +216,14 @@ impl<'a> Loader<'a> {
             self.assert_single_tensor_family(p);
         }
         if !parts.iter().any(|p| self.is_raw_dense(p)) {
+            let actual: Vec<(&str, usize, usize)> = parts
+                .iter()
+                .map(|p| {
+                    let (n, k, _, _) = self.meta(p, false);
+                    (p.as_str(), n, k)
+                })
+                .collect();
+            validate_shaped_part_dims("affine", &actual, shapes).unwrap_or_else(|e| panic!("{e}"));
             return self.mat(a, parts, false, kslice);
         }
         assert!(
@@ -208,7 +239,8 @@ impl<'a> Loader<'a> {
         }
         self.raw_bf16_mat(a, parts, shapes)
     }
-    /// [`Self::mat_any`] (3-bit route A first) with raw BF16 parts routed through [`Self::mat_shaped`].
+    /// [`Self::mat_any`] (3-bit route A first) with exact per-part `[N, K]` checks for raw BF16,
+    /// FRT route-A overlays, and affine parts alike.
     pub(crate) fn mat_any_shaped(
         &self,
         a: &mut Arena,
@@ -222,7 +254,35 @@ impl<'a> Loader<'a> {
         if parts.iter().any(|p| self.is_raw_dense(p)) {
             return self.mat_shaped(a, parts, shapes, kslice);
         }
-        self.mat_any(a, parts, kslice)
+        if !parts.is_empty() && parts.iter().all(|p| self.has3(p)) {
+            let ov = &self.ov3.as_ref().unwrap().0;
+            let pn = if ov.t.contains_key(&format!("{}.p4", parts[0])) {
+                "p4"
+            } else {
+                "p3"
+            };
+            let actual: Vec<(&str, usize, usize)> = parts
+                .iter()
+                .map(|p| {
+                    let ps = &self.info(&format!("{p}.{pn}")).shape;
+                    assert!(
+                        ps.len() == 3,
+                        "{p}.{pn}: expected rank-3 FRT plane, got {ps:?}"
+                    );
+                    let k = ps[1]
+                        .checked_mul(32)
+                        .unwrap_or_else(|| panic!("{p}.{pn}: FRT K overflow"));
+                    (p.as_str(), ps[2], k)
+                })
+                .collect();
+            validate_shaped_part_dims("FRT", &actual, shapes).unwrap_or_else(|e| panic!("{e}"));
+            return self.mat3(a, parts);
+        }
+        assert!(
+            !parts.iter().any(|p| self.has3(p)),
+            "{parts:?}: mixed 3-bit / 8-bit parts"
+        );
+        self.mat_shaped(a, parts, shapes, kslice)
     }
 }
 
@@ -326,5 +386,30 @@ mod tests {
         // Orphan affine aux without .weight must fail closed
         assert!(check_tensor_family_conflict("m", false, true, true, false).is_err());
         assert!(check_tensor_family_conflict("m", false, false, true, false).is_err());
+    }
+
+    #[test]
+    fn shaped_part_dims_reject_misplaced_ple_row_split_with_same_total() {
+        let expected = [(8192, 2048), (2048, 2048)];
+        assert!(validate_shaped_part_dims(
+            "affine",
+            &[("ple.key_proj", 8192, 2048), ("ple.value_proj", 2048, 2048)],
+            &expected,
+        )
+        .is_ok());
+        for kind in ["affine", "FRT"] {
+            let err = validate_shaped_part_dims(
+                kind,
+                &[("ple.key_proj", 8128, 2048), ("ple.value_proj", 2112, 2048)],
+                &expected,
+            )
+            .unwrap_err();
+            assert!(err.contains("expected exactly [8192, 2048]"), "{err}");
+        }
+        assert!(validate_shaped_part_dims("affine", &[], &expected).is_err());
+        assert!(
+            validate_shaped_part_dims("affine", &[("ple.key_proj", 8192, 2048)], &expected)
+                .is_err()
+        );
     }
 }

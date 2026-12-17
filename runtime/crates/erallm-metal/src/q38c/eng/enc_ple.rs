@@ -134,7 +134,7 @@ impl<'a> Enc<'a> {
             } else {
                 self.a8_mma_pf(a, &p.kv, (&s.emb, 0), d, (&s.proj, 0), ple_kv_n, 0, mt);
             }
-        } else if p.kv.gs == 128 {
+        } else if !p.kv.fr && p.kv.bits == 8 && p.kv.gs == 128 {
             self.a8_g128(a, &p.kv, (&s.emb, 0), d, (&s.proj, 0), ple_kv_n, 0, ctl, mt);
         } else if !self.w6h_ple_kv(s, a, &p.kv, ctl, mt) {
             self.dense(s, "k_plekv", mt, a, &p.kv, &s.emb, &s.proj);

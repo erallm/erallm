@@ -20,28 +20,6 @@ pub(crate) const EMBED_WEIGHT_KEY: &str = "language_model.model.embed_tokens.wei
 pub(crate) const EMBED_SCALES_KEY: &str = "language_model.model.embed_tokens.scales";
 pub(crate) const EMBED_BIASES_KEY: &str = "language_model.model.embed_tokens.biases";
 pub(crate) const METAL_EMBED_GROUP_SIZE: usize = 64;
-const PLE_FRT_SUFFIXES: [&str; 7] = ["p3", "d3", "p4", "s4", "p5", "s4p", "sc"];
-const PLE_ALL_SUFFIXES: [&str; 13] = [
-    "weight", "scales", "biases", "trellis", "suh", "svh", "p3", "d3", "p4", "s4", "p5", "s4p",
-    "sc",
-];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PleProjFamily {
-    Affine {
-        k: usize,
-        bits: usize,
-        gs: usize,
-    },
-    AffineFrt {
-        np: usize,
-        nc: usize,
-        ng: usize,
-        origin: usize,
-    },
-    RawBf16,
-    Trellis,
-}
 
 /// Store origin of an effective tensor resolved via `Q38_DENSE4` -> `ov3` -> base precedence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +29,7 @@ pub(crate) enum TensorOrigin {
 }
 
 impl TensorOrigin {
-    fn label(self) -> String {
+    pub(crate) fn label(self) -> String {
         match self {
             Self::Overlay(idx) => format!("overlay[{idx}]"),
             Self::Base => "base".into(),
@@ -134,29 +112,32 @@ pub(crate) fn open_mix_overlay_store(mix: &ParsedMoeMix) -> Result<crate::st::St
 
 pub(crate) fn open_overlay_stores_from_lookup<F>(
     get_env: F,
-) -> Result<(OverlayPlan, Vec<crate::st::Store>)>
+) -> Result<(OverlayPlan, Vec<crate::st::Store>, Option<usize>)>
 where
     F: Fn(&str) -> Option<String>,
 {
     let plan =
         resolve_overlay_plan_from_lookup(&get_env, |p| std::fs::read(p), dir_contains_suffix)?;
     let mut overlays = Vec::new();
+    let mut frt_overlay_idx = None;
     if let Some(d4) = &plan.dense4_dir {
         overlays.push(crate::st::Store::try_open_staged(d4).map_err(RuntimeError::Format)?);
     }
     if let Some(mix) = &plan.moe_mix {
+        frt_overlay_idx = Some(overlays.len());
         overlays.push(open_mix_overlay_store(mix)?);
     } else if let Some(d3) = &plan.dense3_dir {
         let st3 = crate::st::Store::try_open_staged(d3).map_err(RuntimeError::Format)?;
         if st3.t.keys().any(|k| k.ends_with(".s4p")) {
             validate_s4d_as_env(&get_env)?;
         }
+        frt_overlay_idx = Some(overlays.len());
         overlays.push(st3);
     }
-    Ok((plan, overlays))
+    Ok((plan, overlays, frt_overlay_idx))
 }
 
-pub(crate) fn open_overlay_stores() -> Result<(OverlayPlan, Vec<crate::st::Store>)> {
+pub(crate) fn open_overlay_stores() -> Result<(OverlayPlan, Vec<crate::st::Store>, Option<usize>)> {
     open_overlay_stores_from_lookup(|k| std::env::var(k).ok())
 }
 
@@ -360,352 +341,6 @@ pub(crate) fn validate_effective_embed_tokens<'a, M>(
     Ok(bits)
 }
 
-fn resolve_layer_tensor_with_origin<'a, M>(
-    name: &str,
-    overlays: &[&'a M],
-    base: &'a M,
-    ov_ok: impl Fn(&str) -> bool,
-    get: impl Fn(&'a M, &str) -> Option<TensorShapeDesc<'a>>,
-) -> Option<(TensorOrigin, TensorShapeDesc<'a>)> {
-    if ov_ok(name) {
-        for (idx, &ov) in overlays.iter().enumerate() {
-            if let Some(desc) = get(ov, name) {
-                return Some((TensorOrigin::Overlay(idx), desc));
-            }
-        }
-    }
-    get(base, name).map(|desc| (TensorOrigin::Base, desc))
-}
-
-fn classify_effective_ple_proj<'a, M>(
-    base_name: &str,
-    overlays: &[&'a M],
-    base: &'a M,
-    label: &str,
-    ov_ok: impl Fn(&str) -> bool + Copy,
-    get: impl Fn(&'a M, &str) -> Option<TensorShapeDesc<'a>> + Copy,
-    gs_hint: impl Fn(TensorOrigin, &str) -> Option<usize> + Copy,
-) -> Result<Option<PleProjFamily>> {
-    let fetch = |suffix: &str| {
-        resolve_layer_tensor_with_origin(
-            &format!("{base_name}.{suffix}"),
-            overlays,
-            base,
-            ov_ok,
-            get,
-        )
-    };
-    let (w, s, b) = (fetch("weight"), fetch("scales"), fetch("biases"));
-    let (tr, su, sv) = (fetch("trellis"), fetch("suh"), fetch("svh"));
-    let has_stq_any = tr.is_some() || su.is_some() || sv.is_some();
-    let has_frt_any = PLE_FRT_SUFFIXES.iter().any(|suf| fetch(suf).is_some());
-
-    if let Err(msg) = crate::eng::check_tensor_family_conflict(
-        base_name,
-        w.is_some(),
-        s.is_some(),
-        b.is_some(),
-        has_stq_any,
-    ) {
-        return Err(RuntimeError::Format(format!("{label}: {msg}")));
-    }
-    if has_stq_any {
-        if has_frt_any {
-            return Err(RuntimeError::Format(format!(
-                "{label}: {base_name}: conflicting tensor families (STQ .trellis/.suh/.svh present alongside FRT overlay planes)"
-            )));
-        }
-        let (Some((tr_o, _)), Some((su_o, _)), Some((sv_o, _))) = (tr, su, sv) else {
-            return Err(RuntimeError::Format(format!(
-                "{label}: {base_name}: incomplete STQ trellis PLE projection (trellis={}, suh={}, svh={})",
-                tr.is_some(),
-                su.is_some(),
-                sv.is_some()
-            )));
-        };
-        if tr_o != TensorOrigin::Base || su_o != TensorOrigin::Base || sv_o != TensorOrigin::Base {
-            return Err(RuntimeError::Format(format!(
-                "{label}: {base_name}: STQ trellis PLE projection must reside in base store (trellis={}, suh={}, svh={})",
-                tr_o.label(),
-                su_o.label(),
-                sv_o.label()
-            )));
-        }
-        return Ok(Some(PleProjFamily::Trellis));
-    }
-    if let Some((w_o, w_d)) = w {
-        if let (Some((s_o, s_d)), Some((b_o, b_d))) = (s, b) {
-            if w_o != s_o || w_o != b_o {
-                return Err(RuntimeError::Format(format!(
-                    "{label}: {base_name}: mixed-origin affine PLE projection (weight={}, scales={}, biases={})",
-                    w_o.label(),
-                    s_o.label(),
-                    b_o.label()
-                )));
-            }
-            if w_d.dtype != "U32" || s_d.dtype != "BF16" || b_d.dtype != "BF16" {
-                return Err(RuntimeError::Format(format!(
-                    "{label}: {base_name}: invalid affine PLE projection dtypes (weight={}, scales={}, biases={}; expected U32/BF16/BF16)",
-                    w_d.dtype, s_d.dtype, b_d.dtype
-                )));
-            }
-            if has_frt_any {
-                return validate_ple_frt_planes(base_name, label, &fetch).map(Some);
-            }
-            if w_d.shape.len() != 2
-                || s_d.shape.len() != 2
-                || b_d.shape.len() != 2
-                || w_d.shape[0] != s_d.shape[0]
-                || s_d.shape != b_d.shape
-            {
-                return Err(RuntimeError::Format(format!(
-                    "{label}: {base_name}: invalid affine PLE shapes (weight={:?}, scales={:?}, biases={:?})",
-                    w_d.shape, s_d.shape, b_d.shape
-                )));
-            }
-            let (wc, ng) = (w_d.shape[1], s_d.shape[1]);
-            let hint = gs_hint(w_o, base_name);
-            let Some((gs, bits)) = crate::st::infer_affine_gs_bits(wc, ng, hint) else {
-                return Err(RuntimeError::Format(format!(
-                    "{label}: {base_name}: cannot infer affine (gs, bits) from wc={wc}, ng={ng}, hint={hint:?}"
-                )));
-            };
-            let k = ng.checked_mul(gs).ok_or_else(|| {
-                RuntimeError::Format(format!(
-                    "{label}: {base_name}: affine input dimension overflow (ng={ng}, gs={gs})"
-                ))
-            })?;
-            return Ok(Some(PleProjFamily::Affine { k, bits, gs }));
-        }
-        if has_frt_any {
-            return Err(RuntimeError::Format(format!(
-                "{label}: {base_name}: conflicting tensor families (raw .weight without affine scales/biases alongside FRT overlay planes)"
-            )));
-        }
-        if w_d.dtype != "BF16" || w_d.shape.len() != 2 {
-            return Err(RuntimeError::Format(format!(
-                "{label}: {base_name}: PLE .weight dtype '{}' rank {} without affine .scales/.biases (expected rank-2 BF16 raw dense or U32 affine triplet)",
-                w_d.dtype,
-                w_d.shape.len()
-            )));
-        }
-        return Ok(Some(PleProjFamily::RawBf16));
-    }
-    if has_frt_any {
-        return Err(RuntimeError::Format(format!(
-            "{label}: {base_name}: orphan FRT overlay planes without effective PLE projection"
-        )));
-    }
-    Ok(None)
-}
-
-fn validate_ple_frt_planes<'a>(
-    base_name: &str,
-    label: &str,
-    fetch: &impl Fn(&str) -> Option<(TensorOrigin, TensorShapeDesc<'a>)>,
-) -> Result<PleProjFamily> {
-    let (pn, dn, np) = if fetch("p4").is_some() {
-        ("p4", "s4", 4usize)
-    } else if fetch("p3").is_some() {
-        ("p3", "d3", 3usize)
-    } else {
-        return Err(RuntimeError::Format(format!(
-            "{label}: {base_name}: incomplete FRT PLE overlay (expected .{pn} + .{dn} or .p4 + .s4)",
-            pn = "p3",
-            dn = "d3"
-        )));
-    };
-    let (Some((p_o, p_d)), Some((d_o, d_d))) = (fetch(pn), fetch(dn)) else {
-        return Err(RuntimeError::Format(format!(
-            "{label}: {base_name}: incomplete FRT PLE overlay (.{pn} present without .{dn})"
-        )));
-    };
-    if let Some(extra) = PLE_FRT_SUFFIXES
-        .into_iter()
-        .find(|&suf| suf != pn && suf != dn && fetch(suf).is_some())
-    {
-        return Err(RuntimeError::Format(format!(
-            "{label}: {base_name}: conflicting FRT plane '.{extra}' alongside '.{pn}'/'.{dn}'"
-        )));
-    }
-    let TensorOrigin::Overlay(origin) = p_o else {
-        return Err(RuntimeError::Format(format!(
-            "{label}: {base_name}: FRT plane .{pn} must reside in an overlay store"
-        )));
-    };
-    if d_o != TensorOrigin::Overlay(origin) {
-        return Err(RuntimeError::Format(format!(
-            "{label}: {base_name}: mixed-origin FRT PLE overlay (.{pn}={}, .{dn}={})",
-            p_o.label(),
-            d_o.label()
-        )));
-    }
-    if p_d.shape.len() != 3
-        || d_d.shape.len() != 2
-        || p_d.shape[0] != np
-        || p_d.shape[1] == 0
-        || p_d.shape[2] == 0
-        || d_d.shape[0] == 0
-        || d_d.shape[1] != p_d.shape[2]
-    {
-        return Err(RuntimeError::Format(format!(
-            "{label}: {base_name}: invalid FRT PLE shapes (.{pn}={:?}, .{dn}={:?})",
-            p_d.shape, d_d.shape
-        )));
-    }
-    Ok(PleProjFamily::AffineFrt {
-        np,
-        nc: p_d.shape[1],
-        ng: d_d.shape[0],
-        origin,
-    })
-}
-
-/// Verify that every trunk layer `0..layer_has_ple.len()` has PLE `key_proj`/`value_proj`
-/// projections in the effective store (overlays respecting `ov_ok` and precedence, then base) on
-/// exactly the layers where `layer_has_ple[layer]` is `true`. Keeps `language_model.mtp.*` separate.
-#[cfg(test)]
-pub(crate) fn validate_effective_ple_membership_with<'a, M>(
-    base: &'a M,
-    overlays: &[&'a M],
-    layer_has_ple: &[bool],
-    label: &str,
-    ov_ok: impl Fn(&str) -> bool + Copy,
-    get: impl Fn(&'a M, &str) -> Option<TensorShapeDesc<'a>> + Copy,
-) -> Result<()> {
-    validate_effective_ple_membership_with_hints(
-        base,
-        overlays,
-        layer_has_ple,
-        label,
-        ov_ok,
-        get,
-        |_, _| None,
-    )
-}
-
-pub(crate) fn validate_effective_ple_membership_with_hints<'a, M>(
-    base: &'a M,
-    overlays: &[&'a M],
-    layer_has_ple: &[bool],
-    label: &str,
-    ov_ok: impl Fn(&str) -> bool + Copy,
-    get: impl Fn(&'a M, &str) -> Option<TensorShapeDesc<'a>> + Copy,
-    gs_hint: impl Fn(TensorOrigin, &str) -> Option<usize> + Copy,
-) -> Result<()> {
-    for (layer, &expected) in layer_has_ple.iter().enumerate() {
-        let pfx = format!("language_model.model.layers.{layer}.ple");
-        let k_base = format!("{pfx}.key_proj");
-        let v_base = format!("{pfx}.value_proj");
-        if !expected {
-            let found: Vec<String> = [(&k_base, "key_proj"), (&v_base, "value_proj")]
-                .into_iter()
-                .filter_map(|(b, kind)| {
-                    PLE_ALL_SUFFIXES
-                        .into_iter()
-                        .find(|suf| {
-                            resolve_layer_tensor_with_origin(
-                                &format!("{b}.{suf}"),
-                                overlays,
-                                base,
-                                ov_ok,
-                                get,
-                            )
-                            .is_some()
-                        })
-                        .map(|suf| format!("{kind}.{suf}"))
-                })
-                .collect();
-            if !found.is_empty() {
-                return Err(RuntimeError::Format(format!(
-                    "{label}: undeclared PLE projection on layer {layer} ({pfx}, found {}); layer {} is not in ple_layer_ids",
-                    found.join(", "),
-                    layer + 1
-                )));
-            }
-            continue;
-        }
-        let k_fam =
-            classify_effective_ple_proj(&k_base, overlays, base, label, ov_ok, get, gs_hint)?;
-        let v_fam =
-            classify_effective_ple_proj(&v_base, overlays, base, label, ov_ok, get, gs_hint)?;
-        match (k_fam, v_fam) {
-            (Some(kf), Some(vf)) if kf == vf => {}
-            (Some(kf), Some(vf)) => {
-                return Err(RuntimeError::Format(format!(
-                    "{label}: {pfx}: PLE key_proj ({kf:?}) and value_proj ({vf:?}) mix projection families or quantization"
-                )));
-            }
-            (None, None) => {
-                return Err(RuntimeError::Format(format!(
-                    "{label}: missing declared PLE projections (key_proj, value_proj) on layer {layer} ({pfx}; ple_layer_id={})",
-                    layer + 1
-                )));
-            }
-            (Some(_), None) | (None, Some(_)) => {
-                let missing = if k_fam.is_none() {
-                    "key_proj"
-                } else {
-                    "value_proj"
-                };
-                return Err(RuntimeError::Format(format!(
-                    "{label}: missing declared PLE projection '{missing}' on layer {layer} ({pfx}; ple_layer_id={})",
-                    layer + 1
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Validate effective trunk PLE projection membership against `layer_has_ple` using `ov_layer_ok`.
-pub(crate) fn validate_effective_ple_membership(
-    store: &crate::st::Store,
-    overlays: &[crate::st::Store],
-    layer_has_ple: &[bool],
-    checkpoint_dir: &Path,
-) -> Result<()> {
-    let ov_refs: Vec<&crate::st::Store> = overlays.iter().collect();
-    let label = checkpoint_dir.display().to_string();
-    validate_effective_ple_membership_with_hints(
-        store,
-        &ov_refs,
-        layer_has_ple,
-        &label,
-        crate::eng::ov_layer_ok,
-        store_tensor_desc,
-        |origin, base_name| match origin {
-            TensorOrigin::Base => store.affine_gs_hint(base_name),
-            TensorOrigin::Overlay(idx) => {
-                overlays.get(idx).and_then(|o| o.affine_gs_hint(base_name))
-            }
-        },
-    )
-}
-
-/// Verify that the actual loaded per-layer PLE mask matches `checkpoint.layer_has_ple()` per index.
-pub(crate) fn validate_loaded_ple_mask(expected: &[bool], actual: &[bool]) -> Result<()> {
-    if expected == actual {
-        return Ok(());
-    }
-    if expected.len() != actual.len() {
-        return Err(RuntimeError::Config(format!(
-            "loaded PLE mask length {} != expected {}",
-            actual.len(),
-            expected.len()
-        )));
-    }
-    let missing: Vec<usize> = (0..expected.len())
-        .filter(|&l| expected[l] && !actual[l])
-        .collect();
-    let unexpected: Vec<usize> = (0..expected.len())
-        .filter(|&l| !expected[l] && actual[l])
-        .collect();
-    Err(RuntimeError::Config(format!(
-        "loaded PLE layer mask mismatches checkpoint ple_layer_ids (missing_layers={missing:?}, unexpected_layers={unexpected:?})"
-    )))
-}
-
 fn has_effective_recipe_b_raw_dense(
     store: &crate::st::Store,
     overlays: &[crate::st::Store],
@@ -765,6 +400,7 @@ pub(crate) fn validate_store_tensors_with_overlays(
 pub(crate) struct StorePreflight {
     pub overlay_plan: OverlayPlan,
     pub overlays: Vec<crate::st::Store>,
+    pub frt_overlay_idx: Option<usize>,
     pub has_raw_dense: bool,
     pub effective_emb_bits: usize,
 }
@@ -778,7 +414,7 @@ pub(crate) fn validate_store_tensors(
     // B1/M-B3b: Base store membership selects STQ vs affine (`Loader::has_stq`), while overlays
     // resolve individual head/embedding tensors (`Q38_DENSE4` -> `ov3` -> base) without mutating
     // process-wide `EMB_BITS`.
-    let (overlay_plan, overlays) = open_overlay_stores()?;
+    let (overlay_plan, overlays, frt_overlay_idx) = open_overlay_stores()?;
     let (has_raw_dense, effective_emb_bits) = validate_store_tensors_with_overlays(
         store,
         &overlays,
@@ -789,6 +425,7 @@ pub(crate) fn validate_store_tensors(
     Ok(StorePreflight {
         overlay_plan,
         overlays,
+        frt_overlay_idx,
         has_raw_dense,
         effective_emb_bits,
     })

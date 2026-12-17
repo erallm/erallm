@@ -13,13 +13,27 @@ use erallm_runtime::{BackendLoadSpec, CheckpointConfig, RuntimeError};
 use serde_json::{json, Value};
 
 use super::open_guards::{ProcessMetalLockState, TensorShapeDesc};
+use super::ple_preflight::{
+    validate_effective_ple_membership, validate_effective_ple_membership_with,
+    validate_loaded_ple_mask, PleProjDims,
+};
 use super::step_support::{load_metal_bundle_locked, locked_process_profile_snapshot};
 use super::store_preflight::{
-    validate_effective_ple_membership, validate_effective_ple_membership_with,
-    validate_loaded_ple_mask, EMBED_BIASES_KEY, EMBED_SCALES_KEY, EMBED_TOKENS_BASE,
-    EMBED_WEIGHT_KEY,
+    EMBED_BIASES_KEY, EMBED_SCALES_KEY, EMBED_TOKENS_BASE, EMBED_WEIGHT_KEY,
 };
 use crate::st::{EmbBitsTestGuard, Store, EMB_BITS};
+
+const FAKE_DIMS: PleProjDims = PleProjDims {
+    key_n: 128,
+    value_n: 128,
+    k: 128,
+};
+
+const REAL_DIMS: PleProjDims = PleProjDims {
+    key_n: 8192,
+    value_n: 2048,
+    k: 2048,
+};
 
 #[derive(Default)]
 struct FakeStore(HashMap<String, (String, Vec<usize>, usize)>);
@@ -40,19 +54,29 @@ impl FakeStore {
     }
 
     fn put_affine(&mut self, base: &str) {
-        self.put(&format!("{base}.weight"), "U32", &[64, 16], 4096);
-        self.put(&format!("{base}.scales"), "BF16", &[64, 1], 128);
-        self.put(&format!("{base}.biases"), "BF16", &[64, 1], 128);
+        self.put(&format!("{base}.weight"), "U32", &[128, 32], 128 * 32 * 4);
+        self.put(&format!("{base}.scales"), "BF16", &[128, 2], 128 * 2 * 2);
+        self.put(&format!("{base}.biases"), "BF16", &[128, 2], 128 * 2 * 2);
     }
 
     fn put_raw_bf16(&mut self, base: &str) {
-        self.put(&format!("{base}.weight"), "BF16", &[64, 64], 8192);
+        self.put(
+            &format!("{base}.weight"),
+            "BF16",
+            &[128, 128],
+            128 * 128 * 2,
+        );
     }
 
     fn put_trellis(&mut self, base: &str) {
-        self.put(&format!("{base}.trellis"), "U16", &[4, 4, 64], 2048);
-        self.put(&format!("{base}.suh"), "F16", &[64], 128);
-        self.put(&format!("{base}.svh"), "F16", &[64], 128);
+        self.put(
+            &format!("{base}.trellis"),
+            "U16",
+            &[8, 8, 96],
+            8 * 8 * 96 * 2,
+        );
+        self.put(&format!("{base}.suh"), "F16", &[128], 256);
+        self.put(&format!("{base}.svh"), "F16", &[128], 256);
     }
 }
 
@@ -99,45 +123,57 @@ fn push_ple_proj_pair(
     base_pfx: &str,
     kind: ProjKind,
 ) {
-    for proj in ["key_proj", "value_proj"] {
+    for (proj, rows) in [
+        ("key_proj", REAL_DIMS.key_n),
+        ("value_proj", REAL_DIMS.value_n),
+    ] {
         let base = format!("{base_pfx}.{proj}");
+        let k = REAL_DIMS.k;
         match kind {
             ProjKind::Affine => {
+                let wc = k / 4;
+                let ng = k / 64;
                 owned.push((
                     format!("{base}.weight"),
                     "U32",
-                    vec![64, 16],
-                    vec![0u8; 4096],
+                    vec![rows, wc],
+                    vec![0u8; rows * wc * 4],
                 ));
                 owned.push((
                     format!("{base}.scales"),
                     "BF16",
-                    vec![64, 1],
-                    vec![0u8; 128],
+                    vec![rows, ng],
+                    vec![0u8; rows * ng * 2],
                 ));
                 owned.push((
                     format!("{base}.biases"),
                     "BF16",
-                    vec![64, 1],
-                    vec![0u8; 128],
+                    vec![rows, ng],
+                    vec![0u8; rows * ng * 2],
                 ));
                 tensors.insert(
                     base,
-                    json!({"codec": "affine", "bits": 8, "group_size": 64, "shape": [64, 64], "shard": EMBED_SHARD}),
+                    json!({"codec": "affine", "bits": 8, "group_size": 64, "shape": [rows, k], "shard": EMBED_SHARD}),
                 );
             }
             ProjKind::Trellis => {
+                let (it, ot) = (k / 16, rows / 16);
                 owned.push((
                     format!("{base}.trellis"),
                     "U16",
-                    vec![8, 8, 64],
-                    vec![0u8; 8 * 8 * 64 * 2],
+                    vec![it, ot, 96],
+                    vec![0u8; it * ot * 96 * 2],
                 ));
-                owned.push((format!("{base}.suh"), "F16", vec![128], vec![0u8; 256]));
-                owned.push((format!("{base}.svh"), "F16", vec![128], vec![0u8; 256]));
+                owned.push((format!("{base}.suh"), "F16", vec![k], vec![0u8; k * 2]));
+                owned.push((
+                    format!("{base}.svh"),
+                    "F16",
+                    vec![rows],
+                    vec![0u8; rows * 2],
+                ));
                 tensors.insert(
                     base,
-                    json!({"codec": "trellis-w15", "rate_n": 64, "shape": [128, 128], "shard": EMBED_SHARD}),
+                    json!({"codec": "trellis-w15", "rate_n": 96, "shape": [rows, k], "shard": EMBED_SHARD}),
                 );
             }
         }
@@ -150,7 +186,16 @@ fn check_fake_ple(
     mask: &[bool],
     ov_ok: fn(&str) -> bool,
 ) -> erallm_runtime::Result<()> {
-    validate_effective_ple_membership_with(base, ovs, mask, "ckpt", ov_ok, FakeStore::desc)
+    validate_effective_ple_membership_with(
+        base,
+        ovs,
+        None,
+        mask,
+        FAKE_DIMS,
+        "ckpt",
+        ov_ok,
+        FakeStore::desc,
+    )
 }
 
 fn build_ple_checkpoint(
@@ -301,7 +346,10 @@ fn ple_membership_handles_affine_raw_trellis_and_mtp() {
         multi.put_affine(&ple_base(l, "key_proj"));
         multi.put_affine(&ple_base(l, "value_proj"));
     }
-    check(&multi, &[], &[false, true, false, true], all_ov).unwrap();
+    assert_config_err(
+        check(&multi, &[], &[false, true, false, true], all_ov),
+        &["at most 1 PLE layer", "2 and 4"],
+    );
     check(&FakeStore::default(), &[], &[false, false], all_ov).unwrap();
 
     // Missing declared PLE pair (and single side) fail closed; MTP cannot satisfy trunk layer 0.
@@ -518,7 +566,8 @@ fn load_metal_bundle_rejects_ple_membership_mismatch_before_global_mutation() {
     );
     let ckpt = Arc::new(CheckpointConfig::open(&ok_dir).unwrap());
     let store = Store::try_open_checkpoint(Arc::clone(&ckpt)).unwrap();
-    validate_effective_ple_membership(&store, &[], ckpt.layer_has_ple(), &ok_dir).unwrap();
+    validate_effective_ple_membership(&store, &[], None, ckpt.layer_has_ple(), REAL_DIMS, &ok_dir)
+        .unwrap();
     assert_eq!(EMB_BITS.load(Ordering::Relaxed), 8);
     cleanup(&ok_dir);
 
@@ -631,105 +680,74 @@ fn ple_membership_rejects_mixed_frt_overlay_and_mismatched_affine_quant() {
     let kb = ple_base(1, "key_proj");
     let vb = ple_base(1, "value_proj");
     let mut base = FakeStore::default();
-    base.put_affine(&kb); // 8-bit g64 (k=64)
-    base.put_affine(&vb); // 8-bit g64 (k=64)
+    base.put_affine(&kb); // 8-bit g64 (k=128)
+    base.put_affine(&vb); // 8-bit g64 (k=128)
+    let check_ov = |ov: &FakeStore, tag: &str| {
+        validate_effective_ple_membership_with(
+            &base,
+            &[ov],
+            Some(0),
+            &[false, true],
+            FAKE_DIMS,
+            tag,
+            |_| true,
+            FakeStore::desc,
+        )
+    };
 
     // 1. P1 #1a: overlay with only `key_proj.p3` (incomplete FRT) fails preflight.
     let mut ov_p3_only = FakeStore::default();
-    ov_p3_only.put(&format!("{kb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
+    ov_p3_only.put(&format!("{kb}.p3"), "U32", &[3, 4, 128], 3 * 4 * 128 * 4);
     assert_format_err(
-        validate_effective_ple_membership_with(
-            &base,
-            &[&ov_p3_only],
-            &[false, true],
-            "frt_p3_only",
-            |_| true,
-            FakeStore::desc,
-        ),
+        check_ov(&ov_p3_only, "frt_p3_only"),
         &["incomplete FRT PLE overlay", ".p3 present without .d3"],
     );
 
     // 2. P1 #1b: overlay with complete FRT on `key_proj` only (mixed 3-bit FRT / 8-bit affine) fails.
     let mut ov_half_frt = FakeStore::default();
-    ov_half_frt.put(&format!("{kb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
-    ov_half_frt.put(&format!("{kb}.d3"), "BF16", &[1, 64], 128);
+    ov_half_frt.put(&format!("{kb}.p3"), "U32", &[3, 4, 128], 3 * 4 * 128 * 4);
+    ov_half_frt.put(&format!("{kb}.d3"), "F16", &[1, 128], 128 * 2);
     assert_format_err(
-        validate_effective_ple_membership_with(
-            &base,
-            &[&ov_half_frt],
-            &[false, true],
-            "frt_half",
-            |_| true,
-            FakeStore::desc,
-        ),
+        check_ov(&ov_half_frt, "frt_half"),
         &["mix projection families or quantization", "AffineFrt"],
     );
 
     // 3. Control: matching complete FRT on both key_proj and value_proj passes cleanly.
     let mut ov_full_frt = ov_half_frt;
-    ov_full_frt.put(&format!("{vb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
-    ov_full_frt.put(&format!("{vb}.d3"), "BF16", &[1, 64], 128);
-    validate_effective_ple_membership_with(
-        &base,
-        &[&ov_full_frt],
-        &[false, true],
-        "frt_full",
-        |_| true,
-        FakeStore::desc,
-    )
-    .expect("matching FRT overlay pair passes");
+    ov_full_frt.put(&format!("{vb}.p3"), "U32", &[3, 4, 128], 3 * 4 * 128 * 4);
+    ov_full_frt.put(&format!("{vb}.d3"), "F16", &[1, 128], 128 * 2);
+    check_ov(&ov_full_frt, "frt_full").expect("matching FRT overlay pair passes");
 
     // 3b. Complete FRT pair must NOT mask stray/orphan sibling FRT planes (.p5/.s4p or mixed .p3 with .p4/.s4).
     let mut ov_p3_stray_p5 = FakeStore::default();
-    ov_p3_stray_p5.put(&format!("{kb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
-    ov_p3_stray_p5.put(&format!("{kb}.d3"), "BF16", &[1, 64], 128);
-    ov_p3_stray_p5.put(&format!("{kb}.p5"), "U32", &[5, 2, 64], 5 * 2 * 64 * 4);
-    ov_p3_stray_p5.put(&format!("{vb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
-    ov_p3_stray_p5.put(&format!("{vb}.d3"), "BF16", &[1, 64], 128);
+    for b in [&kb, &vb] {
+        ov_p3_stray_p5.put(&format!("{b}.p3"), "U32", &[3, 4, 128], 3 * 4 * 128 * 4);
+        ov_p3_stray_p5.put(&format!("{b}.d3"), "F16", &[1, 128], 128 * 2);
+    }
+    ov_p3_stray_p5.put(&format!("{kb}.p5"), "U32", &[5, 4, 128], 5 * 4 * 128 * 4);
     assert_format_err(
-        validate_effective_ple_membership_with(
-            &base,
-            &[&ov_p3_stray_p5],
-            &[false, true],
-            "frt_stray_p5",
-            |_| true,
-            FakeStore::desc,
-        ),
+        check_ov(&ov_p3_stray_p5, "frt_stray_p5"),
         &["conflicting FRT plane", ".p5"],
     );
 
     let mut ov_p4_stray_p3 = FakeStore::default();
     for b in [&kb, &vb] {
-        ov_p4_stray_p3.put(&format!("{b}.p4"), "U32", &[4, 2, 64], 4 * 2 * 64 * 4);
-        ov_p4_stray_p3.put(&format!("{b}.s4"), "U32", &[1, 64], 256);
+        ov_p4_stray_p3.put(&format!("{b}.p4"), "U32", &[4, 4, 128], 4 * 4 * 128 * 4);
+        ov_p4_stray_p3.put(&format!("{b}.s4"), "U32", &[2, 128], 2 * 128 * 4);
     }
-    ov_p4_stray_p3.put(&format!("{kb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
+    ov_p4_stray_p3.put(&format!("{kb}.p3"), "U32", &[3, 4, 128], 3 * 4 * 128 * 4);
     assert_format_err(
-        validate_effective_ple_membership_with(
-            &base,
-            &[&ov_p4_stray_p3],
-            &[false, true],
-            "frt_p4_stray_p3",
-            |_| true,
-            FakeStore::desc,
-        ),
+        check_ov(&ov_p4_stray_p3, "frt_p4_stray_p3"),
         &["conflicting FRT plane", ".p3"],
     );
 
     // 4. P1 #2: overlay replacing only `key_proj` with 4-bit g64 while base `value_proj` stays 8-bit g64 fails.
     let mut ov_k4 = FakeStore::default();
-    ov_k4.put(&format!("{kb}.weight"), "U32", &[64, 8], 2048);
-    ov_k4.put(&format!("{kb}.scales"), "BF16", &[64, 1], 128);
-    ov_k4.put(&format!("{kb}.biases"), "BF16", &[64, 1], 128);
+    ov_k4.put(&format!("{kb}.weight"), "U32", &[128, 16], 128 * 16 * 4);
+    ov_k4.put(&format!("{kb}.scales"), "BF16", &[128, 2], 128 * 2 * 2);
+    ov_k4.put(&format!("{kb}.biases"), "BF16", &[128, 2], 128 * 2 * 2);
     assert_format_err(
-        validate_effective_ple_membership_with(
-            &base,
-            &[&ov_k4],
-            &[false, true],
-            "mixed_4b_8b",
-            |_| true,
-            FakeStore::desc,
-        ),
+        check_ov(&ov_k4, "mixed_4b_8b"),
         &[
             "mix projection families or quantization",
             "bits: 4",
@@ -739,16 +757,8 @@ fn ple_membership_rejects_mixed_frt_overlay_and_mismatched_affine_quant() {
 
     // 5. Control: matching 4-bit g64 overlay on both key_proj and value_proj passes cleanly.
     let mut ov_both4 = ov_k4;
-    ov_both4.put(&format!("{vb}.weight"), "U32", &[64, 8], 2048);
-    ov_both4.put(&format!("{vb}.scales"), "BF16", &[64, 1], 128);
-    ov_both4.put(&format!("{vb}.biases"), "BF16", &[64, 1], 128);
-    validate_effective_ple_membership_with(
-        &base,
-        &[&ov_both4],
-        &[false, true],
-        "both_4b",
-        |_| true,
-        FakeStore::desc,
-    )
-    .expect("matching 4-bit affine overlay pair passes");
+    ov_both4.put(&format!("{vb}.weight"), "U32", &[128, 16], 128 * 16 * 4);
+    ov_both4.put(&format!("{vb}.scales"), "BF16", &[128, 2], 128 * 2 * 2);
+    ov_both4.put(&format!("{vb}.biases"), "BF16", &[128, 2], 128 * 2 * 2);
+    check_ov(&ov_both4, "both_4b").expect("matching 4-bit affine overlay pair passes");
 }
