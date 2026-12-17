@@ -311,6 +311,9 @@ def run_export_inprocess(
 ) -> dict[str, Any]:
     """Run full native `erallm-checkpoint` v1 export in process (Stages A, B, C, manifest, Stage D)."""
     torch = require_torch()
+    allowed_read_roots = tuple(allowed_read_roots)
+    allowed_write_roots = tuple(allowed_write_roots)
+    allowed_cache_roots = tuple(allowed_cache_roots)
 
     validate_safe_component(expert_arm, "expert_arm")
     validate_safe_component(ple_arm, "ple_arm")

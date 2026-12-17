@@ -371,3 +371,76 @@ def test_stage_b_calib_bundle_zero_seqs_and_read_root_isolation(tmp_path: Path) 
             calib_bundle=bundle_in_job,
             calib_read_roots=(site_ro,),
         )
+
+    # 3. Single-pass generator read roots are materialized at entry and not exhausted before bundle check.
+    with (
+        mock.patch("erallm_quant.dense.stage_b.compute_bf16_resume_sig", return_value="0" * 16),
+        pytest.raises(ValueError, match="outside site allowed_read_roots"),
+    ):
+        run_stage_b_trunk_and_assembly(
+            model_dir=bf16_dir,
+            out_dir=job_rw / "out",
+            job_dir=job_rw,
+            stage_a_dir=sa_dir,
+            cfg={"num_hidden_layers": 1},
+            src_cfg={},
+            expert_arm="exp",
+            ple_arm="u_4p10_f4",
+            embed_bits=8,
+            mtp_expert_bpw=4.0,
+            mtp_layer0_dense="stq_k6",
+            max_shard_gb=4.0,
+            torch_mod=fake_torch,
+            device="cpu",
+            calib_seqs=2,
+            public_kld_npz=pub_npz,
+            allowed_read_roots=(r for r in (site_ro, job_rw)),
+            allowed_write_roots=(r for r in (job_rw,)),
+            calib_bundle=bundle_in_job,
+            calib_read_roots=(r for r in (site_ro,)),
+        )
+
+    # 4. run_export_inprocess materializes generator allowed_read_roots before forwarding calib_read_roots.
+    fake_torch_ex = SimpleNamespace(
+        device=lambda d: SimpleNamespace(type="cpu"),
+        cuda=SimpleNamespace(is_available=lambda: False),
+        backends=SimpleNamespace(
+            cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=False)),
+            cudnn=SimpleNamespace(allow_tf32=False),
+        ),
+    )
+    (bf16_dir / "config.json").write_text(json.dumps({"text_config": {"num_hidden_layers": 1}}))
+    w3_dir = site_ro / "w3"
+    w3_dir.mkdir()
+    captured: dict[str, Any] = {}
+
+    def _capture_sb(**kwargs: Any) -> dict[str, Any]:
+        captured["calib_read_roots"] = kwargs["calib_read_roots"]
+        raise RuntimeError("stop_after_sb_capture")
+
+    with (
+        mock.patch("erallm_quant.dense.export_runner.require_torch", return_value=fake_torch_ex),
+        mock.patch("erallm_quant.dense.export_runner.run_stage_a_experts", return_value={}),
+        mock.patch(
+            "erallm_quant.dense.export_runner.run_stage_b_trunk_and_assembly",
+            side_effect=_capture_sb,
+        ),
+        pytest.raises(RuntimeError, match="stop_after_sb_capture"),
+    ):
+        from erallm_quant.dense.export_runner import run_export_inprocess
+
+        run_export_inprocess(
+            bf16_dir=bf16_dir,
+            infra_dir=site_ro,
+            wave3_experts_dir=w3_dir,
+            job_dir=job_rw / "job_gen",
+            out_dir=job_rw / "out_gen",
+            expert_arm="exp",
+            ple_arm="u_4p10_f4",
+            device="cpu",
+            validate_35b_geometry=False,
+            allowed_read_roots=(r for r in (site_ro,)),
+            allowed_write_roots=(r for r in (job_rw,)),
+            calib_bundle=bundle_in_job,
+        )
+    assert captured["calib_read_roots"] == (site_ro,)
