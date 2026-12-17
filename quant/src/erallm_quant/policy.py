@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from .config.guards import (
+    _ALL_PLE_ARM_BY_BITS,
+    _DENSE_GROUP_SIZE_FIELDS,
     GRID_4PAIR_GU5TO6_DN5TO6,
     GRID_5PAIR_GU4TO5_DN4TO6,
     GRID_9PAIR_GU2TO4_DN2TO4,
@@ -31,13 +33,7 @@ from .config.guards import (
 )
 
 # Canonical PLE table variant identifier for each supported uniform bit-width.
-PLE_ARM_BY_BITS: dict[int, str] = {
-    2: "u_2p10_f2",
-    3: "u_3p10_f3",
-    4: "u_4p10_f4",
-    5: "u_5p10_f5",
-    6: "u_6p10_f6",
-}
+PLE_ARM_BY_BITS: dict[int, str] = dict(_ALL_PLE_ARM_BY_BITS)
 
 _DEFAULT_UNIFIED_LAUNCH_ENV: dict[str, str] = {
     "TRITON_CACHE_DIR": "${cache_root}/_triton",
@@ -194,18 +190,12 @@ class ResolvedRecipe:
             f"invalid lm_head_codec={self.lm_head_codec!r}",
         )
         _req(self.aux_codec in VALID_AUX_CODECS, f"invalid aux_codec={self.aux_codec!r}")
-        _req(_is_int(self.trunk_group_size) and self.trunk_group_size > 0, "trunk_group_size > 0")
-        _req(
-            _is_int(self.lm_head_group_size) and self.lm_head_group_size > 0,
-            "lm_head_group_size > 0",
-        )
-        _req(_is_int(self.aux_group_size) and self.aux_group_size > 0, "aux_group_size > 0")
-        if self.trunk_codec == "affine":
-            _req(self.trunk_group_size == 64, "CUDA affine trunk requires group_size=64")
-        if self.lm_head_codec == "affine":
-            _req(self.lm_head_group_size == 64, "CUDA affine lm_head requires group_size=64")
-        if self.aux_codec == "affine":
-            _req(self.aux_group_size == 64, "CUDA affine aux requires group_size=64")
+        for _, nm, _ in _DENSE_GROUP_SIZE_FIELDS:
+            gs = getattr(self, nm)
+            _req(_is_int(gs) and gs > 0, f"{nm} > 0")
+        for role, nm, codec_nm in _DENSE_GROUP_SIZE_FIELDS:
+            if getattr(self, codec_nm) == "affine":
+                _req(getattr(self, nm) == 64, f"CUDA affine {role} requires group_size=64")
         _req(
             _is_int(self.bf16_prefix_layers) and 0 <= self.bf16_prefix_layers <= self.n_layers,
             f"bf16_prefix_layers must be in [0, {self.n_layers}]",

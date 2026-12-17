@@ -10,7 +10,7 @@ import tempfile
 from collections.abc import Iterable
 from dataclasses import fields
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 PKG_DIR = Path(__file__).resolve().parent.parent
 PRESETS_DIR = PKG_DIR / "presets"
@@ -77,19 +77,43 @@ VALID_NORM_CONVENTIONS: tuple[str, ...] = ("plus_one_bf16", "zero_centred")
 VALID_TRUNK_CODECS: tuple[str, ...] = ("trellis-w15", "affine", "raw")
 VALID_LM_HEAD_CODECS: tuple[str, ...] = ("trellis-w15", "affine", "raw")
 VALID_AUX_CODECS: tuple[str, ...] = ("affine", "raw")
+# Canonical PLE table variant identifier for each supported uniform bit-width (2-6).
+_ALL_PLE_ARM_BY_BITS: dict[int, str] = {
+    2: "u_2p10_f2",
+    3: "u_3p10_f3",
+    4: "u_4p10_f4",
+    5: "u_5p10_f5",
+    6: "u_6p10_f6",
+}
 VALID_PLE_BITS: tuple[int, ...] = (3, 4, 5, 6)
-_V2_ONLY_DENSE_KEYS: frozenset[str] = frozenset(
-    {
-        "norm_convention",
-        "trunk_codec",
-        "trunk_group_size",
-        "lm_head_codec",
-        "lm_head_group_size",
-        "bf16_prefix_layers",
-        "aux_codec",
-        "aux_group_size",
-        "ple_bits",
-    }
+
+
+class _LegacyDenseDefaults(NamedTuple):
+    norm_convention: str = "plus_one_bf16"
+    trunk_codec: str = "trellis-w15"
+    trunk_group_size: int = 64
+    lm_head_codec: str = "trellis-w15"
+    lm_head_group_size: int = 64
+    bf16_prefix_layers: int = 0
+    aux_codec: str = "affine"
+    aux_group_size: int = 64
+    ple_bits: int | None = None
+
+
+_LEGACY_DENSE = _LegacyDenseDefaults()
+_DENSE_POLICY_FIELDS: tuple[str, ...] = _LegacyDenseDefaults._fields
+_LEGACY_DENSE_POLICY_DEFAULTS: dict[str, str | int | None] = _LEGACY_DENSE._asdict()
+_V2_ONLY_DENSE_KEYS: frozenset[str] = frozenset(_DENSE_POLICY_FIELDS)
+_DENSE_ENUM_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("norm_convention", VALID_NORM_CONVENTIONS),
+    ("trunk_codec", VALID_TRUNK_CODECS),
+    ("lm_head_codec", VALID_LM_HEAD_CODECS),
+    ("aux_codec", VALID_AUX_CODECS),
+)
+_DENSE_GROUP_SIZE_FIELDS: tuple[tuple[str, str, str], ...] = (
+    ("trunk", "trunk_group_size", "trunk_codec"),
+    ("lm_head", "lm_head_group_size", "lm_head_codec"),
+    ("aux", "aux_group_size", "aux_codec"),
 )
 _V2_ONLY_CALIB_KEYS: frozenset[str] = frozenset({"expert_calib_bundle", "dense_calib_bundle"})
 DEFAULT_REPACK_N_FLOOR = 512.0
@@ -218,6 +242,46 @@ def _check_nonneg(obj: Any, ctx: str, names: tuple[str, ...]) -> None:
         v = getattr(obj, nm)
         _req(
             _is_finite_num(v) and float(v) >= 0.0, f"{ctx}.{nm} must be finite and >= 0, got {v!r}"
+        )
+
+
+def _is_legacy_dense_policy(obj: Any) -> bool:
+    """Return True when every unified dense option equals its legacy schema_version=1 default."""
+    return all(getattr(obj, k) == v for k, v in _LEGACY_DENSE_POLICY_DEFAULTS.items())
+
+
+def _validate_dense_group_sizes(obj: Any, *, prefix: str = "") -> None:
+    for _, nm, codec_nm in _DENSE_GROUP_SIZE_FIELDS:
+        gs = getattr(obj, nm)
+        _req(_is_int(gs) and gs > 0, f"{prefix}{nm} must be a positive int, got {gs!r}")
+        if getattr(obj, codec_nm) == "affine":
+            _req(gs == 64, f"{prefix}{nm} must be 64 for affine codec, got {gs!r}")
+
+
+def _validate_dense_policy_fields(
+    obj: Any, *, prefix: str = "", schema_messages: bool = False
+) -> None:
+    for nm, allowed in _DENSE_ENUM_FIELDS:
+        val = getattr(obj, nm)
+        msg = (
+            f"{prefix}{nm}={val!r} not in {allowed}"
+            if schema_messages
+            else f"invalid {prefix}{nm}={val!r}"
+        )
+        _req(val in allowed, msg)
+    _validate_dense_group_sizes(obj, prefix=prefix)
+    pref = obj.bf16_prefix_layers
+    int_label = "an integer " if schema_messages else ""
+    _req(
+        _is_int(pref) and pref >= 0,
+        f"{prefix}bf16_prefix_layers must be {int_label}>= 0, got {pref!r}",
+    )
+    ple = obj.ple_bits
+    if ple is not None:
+        null_label = "null" if schema_messages else "None"
+        _req(
+            _is_int(ple) and ple in VALID_PLE_BITS,
+            f"{prefix}ple_bits must be in {VALID_PLE_BITS} or {null_label}, got {ple!r}",
         )
 
 

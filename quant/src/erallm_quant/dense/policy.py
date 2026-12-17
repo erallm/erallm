@@ -12,13 +12,13 @@ import numpy as np
 
 from erallm_quant import capture
 from erallm_quant.config.guards import (
-    VALID_AUX_CODECS,
-    VALID_LM_HEAD_CODECS,
-    VALID_NORM_CONVENTIONS,
+    _ALL_PLE_ARM_BY_BITS,
+    _DENSE_POLICY_FIELDS,
+    _LEGACY_DENSE,
     VALID_PLE_BITS,
-    VALID_TRUNK_CODECS,
     _is_int,
-    _req,
+    _is_legacy_dense_policy,
+    _validate_dense_policy_fields,
 )
 from erallm_quant.config.types import DenseConfig
 from erallm_quant.export import tensor_entry
@@ -26,57 +26,25 @@ from erallm_quant.export import tensor_entry
 from .quant_ops import quantize_matrix_stq_trellis
 from .resume_io import _pack_affine_dict, _pack_stq_dict
 
-PLE_ARM_BY_BITS: dict[int, str] = {
-    3: "u_3p10_f3",
-    4: "u_4p10_f4",
-    5: "u_5p10_f5",
-    6: "u_6p10_f6",
-}
+PLE_ARM_BY_BITS: dict[int, str] = {b: _ALL_PLE_ARM_BY_BITS[b] for b in VALID_PLE_BITS}
 
 
 @dataclass(frozen=True)
 class DenseExportPolicy:
     """Typed codec, norm-convention, BF16-prefix, and PLE-bit policy for Stage B / export."""
 
-    norm_convention: str = "plus_one_bf16"
-    trunk_codec: str = "trellis-w15"
-    trunk_group_size: int = 64
-    lm_head_codec: str = "trellis-w15"
-    lm_head_group_size: int = 64
-    bf16_prefix_layers: int = 0
-    aux_codec: str = "affine"
-    aux_group_size: int = 64
-    ple_bits: int | None = None
+    norm_convention: str = _LEGACY_DENSE.norm_convention
+    trunk_codec: str = _LEGACY_DENSE.trunk_codec
+    trunk_group_size: int = _LEGACY_DENSE.trunk_group_size
+    lm_head_codec: str = _LEGACY_DENSE.lm_head_codec
+    lm_head_group_size: int = _LEGACY_DENSE.lm_head_group_size
+    bf16_prefix_layers: int = _LEGACY_DENSE.bf16_prefix_layers
+    aux_codec: str = _LEGACY_DENSE.aux_codec
+    aux_group_size: int = _LEGACY_DENSE.aux_group_size
+    ple_bits: int | None = _LEGACY_DENSE.ple_bits
 
     def __post_init__(self) -> None:
-        _req(
-            self.norm_convention in VALID_NORM_CONVENTIONS,
-            f"invalid norm_convention={self.norm_convention!r}",
-        )
-        _req(self.trunk_codec in VALID_TRUNK_CODECS, f"invalid trunk_codec={self.trunk_codec!r}")
-        _req(
-            self.lm_head_codec in VALID_LM_HEAD_CODECS,
-            f"invalid lm_head_codec={self.lm_head_codec!r}",
-        )
-        _req(self.aux_codec in VALID_AUX_CODECS, f"invalid aux_codec={self.aux_codec!r}")
-        for nm, codec in (
-            ("trunk_group_size", self.trunk_codec),
-            ("lm_head_group_size", self.lm_head_codec),
-            ("aux_group_size", self.aux_codec),
-        ):
-            gs = getattr(self, nm)
-            _req(_is_int(gs) and gs > 0, f"{nm} must be a positive int, got {gs!r}")
-            if codec == "affine":
-                _req(gs == 64, f"{nm} must be 64 for affine codec, got {gs!r}")
-        _req(
-            _is_int(self.bf16_prefix_layers) and self.bf16_prefix_layers >= 0,
-            f"bf16_prefix_layers must be >= 0, got {self.bf16_prefix_layers!r}",
-        )
-        if self.ple_bits is not None:
-            _req(
-                _is_int(self.ple_bits) and self.ple_bits in VALID_PLE_BITS,
-                f"ple_bits must be in {VALID_PLE_BITS} or None, got {self.ple_bits!r}",
-            )
+        _validate_dense_policy_fields(self)
 
     @property
     def norm_delta(self) -> bool:
@@ -90,17 +58,7 @@ class DenseExportPolicy:
         return "raw" if int(layer_idx) < self.bf16_prefix_layers else self.aux_codec
 
     def is_legacy_v1(self) -> bool:
-        return (
-            self.norm_convention == "plus_one_bf16"
-            and self.trunk_codec == "trellis-w15"
-            and self.trunk_group_size == 64
-            and self.lm_head_codec == "trellis-w15"
-            and self.lm_head_group_size == 64
-            and self.bf16_prefix_layers == 0
-            and self.aux_codec == "affine"
-            and self.aux_group_size == 64
-            and self.ple_bits is None
-        )
+        return _is_legacy_dense_policy(self)
 
     def _sig_of(self, payload: dict[str, Any]) -> str:
         return hashlib.sha256(
@@ -139,17 +97,7 @@ class DenseExportPolicy:
         return self._sig_of({"norm_convention": self.norm_convention})
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "norm_convention": self.norm_convention,
-            "trunk_codec": self.trunk_codec,
-            "trunk_group_size": self.trunk_group_size,
-            "lm_head_codec": self.lm_head_codec,
-            "lm_head_group_size": self.lm_head_group_size,
-            "bf16_prefix_layers": self.bf16_prefix_layers,
-            "aux_codec": self.aux_codec,
-            "aux_group_size": self.aux_group_size,
-            "ple_bits": self.ple_bits,
-        }
+        return {k: getattr(self, k) for k in _DENSE_POLICY_FIELDS}
 
     @classmethod
     def from_dense_config(cls, d_cfg: DenseConfig) -> DenseExportPolicy:

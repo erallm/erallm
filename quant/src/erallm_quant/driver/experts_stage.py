@@ -17,6 +17,7 @@ import numpy as np
 
 from erallm_quant import capture, experts, kernels, mckp, seq
 from erallm_quant.config import (
+    AllocationCrossLayerConfig,
     AllocationEnvelopeConfig,
     RecipeConfig,
     check_write_path_strict,
@@ -232,9 +233,9 @@ def _load_cross_layer_stage(
     return words_l, suh_store, svh_store, ck_gu_by_k, ck_dn_by_k
 
 
-def _build_allocation_specs(
+def _build_cost_envelope_specs(
     cfg: RecipeConfig,
-) -> tuple[mckp.CostSpec, mckp.EnvelopeSpec | str | None, mckp.CrossLayerSpec | None]:
+) -> tuple[mckp.CostSpec, mckp.EnvelopeSpec | str | None]:
     c = cfg.allocation.cost
     cost_spec = mckp.CostSpec(
         cost_mode=c.cost_mode,
@@ -258,22 +259,36 @@ def _build_allocation_specs(
         env_spec = "none"
     else:
         env_spec = None
+    return cost_spec, env_spec
 
+
+def _build_cross_layer_spec(
+    cl_cfg: AllocationCrossLayerConfig, fisher_summary_json: Path
+) -> mckp.CrossLayerSpec:
+    return mckp.CrossLayerSpec(
+        kind=cl_cfg.kind,
+        fisher_summary_json=fisher_summary_json,
+        u_ref=int(cl_cfg.u_ref),
+        total_units=cl_cfg.total_units,
+        u_step=int(cl_cfg.u_step),
+        headroom_frac=float(cl_cfg.headroom_frac),
+        curv_transform=cl_cfg.curv_transform,
+        u_min=cl_cfg.u_min,
+        u_max=cl_cfg.u_max,
+        max_layer_2b_share=cl_cfg.max_layer_2b_share,
+    )
+
+
+def _build_allocation_specs(
+    cfg: RecipeConfig,
+) -> tuple[mckp.CostSpec, mckp.EnvelopeSpec | str | None, mckp.CrossLayerSpec | None]:
+    cost_spec, env_spec = _build_cost_envelope_specs(cfg)
     cl_cfg = cfg.allocation.cross_layer
-    cl_spec: mckp.CrossLayerSpec | None = None
-    if cl_cfg is not None:
-        cl_spec = mckp.CrossLayerSpec(
-            kind=cl_cfg.kind,
-            fisher_summary_json=Path(cl_cfg.fisher_summary_json),
-            u_ref=int(cl_cfg.u_ref),
-            total_units=cl_cfg.total_units,
-            u_step=int(cl_cfg.u_step),
-            headroom_frac=float(cl_cfg.headroom_frac),
-            curv_transform=cl_cfg.curv_transform,
-            u_min=cl_cfg.u_min,
-            u_max=cl_cfg.u_max,
-            max_layer_2b_share=cl_cfg.max_layer_2b_share,
-        )
+    cl_spec = (
+        _build_cross_layer_spec(cl_cfg, Path(cl_cfg.fisher_summary_json))
+        if cl_cfg is not None
+        else None
+    )
     return cost_spec, env_spec, cl_spec
 
 

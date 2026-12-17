@@ -27,6 +27,7 @@ from erallm_quant.config import (
     find_forbidden_public_terms,
     validate_safe_component,
 )
+from erallm_quant.driver.experts_stage import _build_cost_envelope_specs, _build_cross_layer_spec
 from erallm_quant.policy import ResolvedRecipe
 
 
@@ -76,6 +77,111 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
+def _select_layers(layers: str | None, n_layers: int) -> list[int]:
+    return mckp.parse_layers(layers, n_layers) or list(range(n_layers))
+
+
+def _require_cross_layer_all_layers(sel_layers: list[int], n_layers: int) -> None:
+    if len(sel_layers) != n_layers:
+        raise ValueError("allocation.cross_layer requires all layers (omit --layers or pass all)")
+
+
+def _resolve_optional_costs_dir(cfg: RecipeConfig, costs_dir: str | Path | None) -> Path | None:
+    eff_costs = costs_dir if costs_dir is not None else cfg.allocation.costs_dir
+    if eff_costs is None:
+        return None
+    costs_p = check_not_tmp(eff_costs)
+    check_read_path(costs_p, cfg.site_allowed_read_roots, "costs_dir")
+    return costs_p
+
+
+def _resolve_inline_fisher_path(
+    cfg: RecipeConfig,
+    sel_layers: list[int],
+    fisher_summary_json: str | Path | None,
+) -> Path | None:
+    cl_cfg = cfg.allocation.cross_layer
+    if cl_cfg is None:
+        return None
+    _require_cross_layer_all_layers(sel_layers, cfg.n_layers)
+    eff_fisher = (
+        fisher_summary_json if fisher_summary_json is not None else cl_cfg.fisher_summary_json
+    )
+    fisher_p = check_not_tmp(eff_fisher)
+    check_read_path(fisher_p, cfg.site_allowed_read_roots, "fisher_summary_json")
+    return fisher_p
+
+
+def _uses_atomic_export(cfg: RecipeConfig, stage: str = "all") -> bool:
+    """Return True when `stage == 'all'` routes to unified atomic export instead of legacy dense."""
+    return (
+        stage == "all"
+        and cfg.schema_version == UNIFIED_SCHEMA_VERSION
+        and not cfg.dense.no_assemble
+    )
+
+
+def _default_out_dir(cfg: RecipeConfig, out_dir: str | Path | None) -> str | Path:
+    if out_dir is not None:
+        return out_dir
+    return cfg.out_dir if cfg.out_dir is not None else Path(cfg.launch.candidate_root) / cfg.name
+
+
+def _raw_dense_paths(out_dir: str | Path, job_dir: str | Path | None) -> tuple[Path, Path]:
+    """Return un-resolved `(job_dir, out_dir)` for legacy dense, preserving lexical paths."""
+    raw_out_p = Path(out_dir).expanduser()
+    raw_sb_job = Path(job_dir).expanduser() if job_dir is not None else (raw_out_p / "stage_b_job")
+    return raw_sb_job, (raw_out_p if job_dir is not None else (raw_sb_job / "out"))
+
+
+def _build_stage_success_payload(
+    cfg: RecipeConfig,
+    stages: list[str],
+    out_dir: str,
+    **extras: Any,
+) -> dict[str, Any]:
+    """Build an ordered CLI stage success payload with caller-ordered trailing fields."""
+    return {
+        "ok": True,
+        "fingerprint": cfg.fingerprint(),
+        "allocation_mode": cfg.allocation.mode,
+        "stages": stages,
+        "out_dir": out_dir,
+        **extras,
+    }
+
+
+def _run_all_first_stage(
+    cfg: RecipeConfig,
+    *,
+    out_dir: str | Path,
+    layers: str | None,
+    force: bool,
+    driver_mod: Any,
+    arm_name: str | None = None,
+) -> tuple[str, dict[str, int]]:
+    """Run the expert-producing first stage of `--stage all` under a caller-held site lock."""
+    arm_kw: dict[str, Any] = {"arm_name": arm_name} if arm_name is not None else {}
+    if cfg.allocation.mode == "inline":
+        res = driver_mod.run_experts(
+            cfg,
+            out_dir=out_dir,
+            layers=layers,
+            force=force,
+            acquire_lock=False,
+            **arm_kw,
+        )
+        return "experts", _merge_backends({}, res["backends"])
+    res = driver_mod.run_repack(
+        cfg,
+        out_dir=out_dir,
+        layers=layers,
+        acquire_lock=False,
+        **arm_kw,
+    )
+    return "allocate", _merge_backends({}, res["backends"])
+
+
 def run_inline_allocate(
     cfg: RecipeConfig,
     *,
@@ -89,11 +195,9 @@ def run_inline_allocate(
         raise ValueError(
             f"run_inline_allocate requires allocation.mode='inline', got {cfg.allocation.mode!r}"
         )
-    eff_costs = costs_dir if costs_dir is not None else cfg.allocation.costs_dir
-    if eff_costs is None:
+    costs_p = _resolve_optional_costs_dir(cfg, costs_dir)
+    if costs_p is None:
         raise ValueError("inline --stage allocate requires --costs-dir or allocation.costs_dir")
-    costs_p = check_not_tmp(eff_costs)
-    check_read_path(costs_p, cfg.site_allowed_read_roots, "costs_dir")
 
     forbidden = cfg.forbidden_write_roots()
     allowed_w = cfg.site_allowed_write_roots
@@ -114,57 +218,18 @@ def run_inline_allocate(
 
     alloc_grid = cfg.effective_allocation_pair_grid()
     pairs = mckp.pair_grid_def(alloc_grid)[0]
-    sel_layers = mckp.parse_layers(layers, cfg.n_layers) or list(range(cfg.n_layers))
+    sel_layers = _select_layers(layers, cfg.n_layers)
 
-    c = cfg.allocation.cost
-    cost_spec = mckp.CostSpec(
-        cost_mode=c.cost_mode,
-        gamma=float(c.gamma),
-        lam_rob=float(c.lam_rob),
-        pen2=float(c.pen2),
-        n_floor=float(c.n_floor),
-        winsor_q=(float(c.winsor_q) if c.winsor_q is not None else None),
-        lam_ood=float(cfg.experts.lam_ood),
-    )
     env_cfg = cfg.allocation.envelope
-    env_spec: mckp.EnvelopeSpec | str | None
-    if isinstance(env_cfg, AllocationEnvelopeConfig):
-        env_spec = mckp.EnvelopeSpec(
-            pool_u_range=env_cfg.pool_u_range,
-            units_run=env_cfg.units_run,
-            lam_ood=float(env_cfg.lam_ood),
-            max_groups=int(cfg.experts.max_groups),
-        )
-    elif env_cfg == "none":
-        env_spec = "none"
-    else:
-        env_spec = None
+    cost_spec, env_spec = _build_cost_envelope_specs(cfg)
 
     cl_cfg = cfg.allocation.cross_layer
     cl_payload: dict[str, Any] | None = None
     if cl_cfg is not None:
-        if len(sel_layers) != cfg.n_layers:
-            raise ValueError(
-                "allocation.cross_layer requires all layers (omit --layers or pass all)"
-            )
-        eff_fisher = (
-            fisher_summary_json if fisher_summary_json is not None else cl_cfg.fisher_summary_json
-        )
-        fisher_p = check_not_tmp(eff_fisher)
-        check_read_path(fisher_p, cfg.site_allowed_read_roots, "fisher_summary_json")
+        fisher_p = _resolve_inline_fisher_path(cfg, sel_layers, fisher_summary_json)
+        assert fisher_p is not None
         cl_read_roots = cfg.site_allowed_read_roots or (str(costs_p), str(fisher_p))
-        cl_spec = mckp.CrossLayerSpec(
-            kind=cl_cfg.kind,
-            fisher_summary_json=fisher_p,
-            u_ref=int(cl_cfg.u_ref),
-            total_units=cl_cfg.total_units,
-            u_step=int(cl_cfg.u_step),
-            headroom_frac=float(cl_cfg.headroom_frac),
-            curv_transform=cl_cfg.curv_transform,
-            u_min=cl_cfg.u_min,
-            u_max=cl_cfg.u_max,
-            max_layer_2b_share=cl_cfg.max_layer_2b_share,
-        )
+        cl_spec = _build_cross_layer_spec(cl_cfg, fisher_p)
         cl_plan = mckp.allocate_cross_layer_qe02b(
             costs_p,
             cfg.n_layers,
@@ -243,20 +308,22 @@ def run_inline_allocate(
     if cl_payload is not None:
         payload["cross_layer"] = cl_payload
     _atomic_write_json(plan_path, payload)
-    out_summary: dict[str, Any] = {
-        "ok": True,
-        "fingerprint": cfg.fingerprint(),
-        "allocation_mode": cfg.allocation.mode,
-        "stages": ["allocate"],
-        "out_dir": str(out_p),
-        "alloc_plan_path": str(plan_path),
-        "n_layers": len(sel_layers),
-        "total_units": total_units,
-    }
-    if cl_payload is not None:
-        out_summary["dp_objective_exact"] = cl_payload["dp_objective_exact"]
-        out_summary["units_by_layer"] = cl_payload["units_by_layer"]
-    return out_summary
+    return _build_stage_success_payload(
+        cfg,
+        ["allocate"],
+        str(out_p),
+        alloc_plan_path=str(plan_path),
+        n_layers=len(sel_layers),
+        total_units=total_units,
+        **(
+            {
+                "dp_objective_exact": cl_payload["dp_objective_exact"],
+                "units_by_layer": cl_payload["units_by_layer"],
+            }
+            if cl_payload is not None
+            else {}
+        ),
+    )
 
 
 def _reject_export_job_inside_out(exp_job: Path, out_p: Path) -> None:
@@ -529,18 +596,13 @@ def build_plan(
     e = cfg.experts
     forbidden = cfg.forbidden_write_roots()
     allowed_w = cfg.site_allowed_write_roots
-    raw_out = (
-        out_dir
-        if out_dir is not None
-        else (
-            cfg.out_dir if cfg.out_dir is not None else Path(cfg.launch.candidate_root) / cfg.name
-        )
-    )
     qe_out = check_write_dest(
-        raw_out, cfg.launch.candidate_root, forbidden_roots=forbidden, allowed_write_roots=allowed_w
+        _default_out_dir(cfg, out_dir),
+        cfg.launch.candidate_root,
+        forbidden_roots=forbidden,
+        allowed_write_roots=allowed_w,
     )
-    v2_atomic = cfg.schema_version == UNIFIED_SCHEMA_VERSION and not cfg.dense.no_assemble
-    second_stage = "export" if v2_atomic else "dense"
+    second_stage = "export" if _uses_atomic_export(cfg) else "dense"
     stages = (
         ["allocate", second_stage] if cfg.allocation.mode == "repack" else ["experts", second_stage]
     )
@@ -661,30 +723,15 @@ def run_v2_atomic_all(
     ex_info = spec["inprocess_export"]
     exp_dir = Path(ex_info["experts_dir"])
     exp_job = Path(ex_info["job_dir"])
-    ran_inproc: list[str] = []
-    backends_all: dict[str, int] = {}
     with driver_mod.acquire_site_lock(cfg):
-        if cfg.allocation.mode == "inline":
-            res_e = driver_mod.run_experts(
-                cfg,
-                out_dir=exp_dir,
-                layers=layers,
-                arm_name=cfg.dense.expert_arm,
-                force=force,
-                acquire_lock=False,
-            )
-            ran_inproc.append("experts")
-            backends_all = _merge_backends(backends_all, res_e["backends"])
-        else:
-            res_r = driver_mod.run_repack(
-                cfg,
-                out_dir=exp_dir,
-                layers=layers,
-                arm_name=cfg.dense.expert_arm,
-                acquire_lock=False,
-            )
-            ran_inproc.append("allocate")
-            backends_all = _merge_backends(backends_all, res_r["backends"])
+        first_stage, backends_all = _run_all_first_stage(
+            cfg,
+            out_dir=exp_dir,
+            layers=layers,
+            force=force,
+            driver_mod=driver_mod,
+            arm_name=cfg.dense.expert_arm,
+        )
         res_ex = driver_mod.run_export(
             cfg,
             wave3_experts_dir=exp_dir,
@@ -693,14 +740,10 @@ def run_v2_atomic_all(
             acquire_lock=False,
             force=force,
         )
-        ran_inproc.append("export")
-        backends_all = _merge_backends(backends_all, res_ex["backends"])
-    return {
-        "ok": True,
-        "fingerprint": cfg.fingerprint(),
-        "allocation_mode": cfg.allocation.mode,
-        "stages": ran_inproc,
-        "out_dir": ex_info["out_dir"],
-        "verdict": res_ex["stage_d"]["verdict"],
-        "backends": backends_all,
-    }
+    return _build_stage_success_payload(
+        cfg,
+        [first_stage, "export"],
+        ex_info["out_dir"],
+        verdict=res_ex["stage_d"]["verdict"],
+        backends=_merge_backends(backends_all, res_ex["backends"]),
+    )
