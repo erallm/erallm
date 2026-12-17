@@ -95,8 +95,10 @@ UNITS=(
     wave6c_qsa_score
     wave5_hc_prefill
     prefill_misc_kernels
+    probit_router_kernels
     cuda_engine_load
     cuda_engine_dense
+    cuda_engine_probit
     cuda_engine_prefill
     cuda_engine_decode
     cuda_engine_verify

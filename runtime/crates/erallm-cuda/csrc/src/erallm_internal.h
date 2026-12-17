@@ -84,6 +84,11 @@ void write_c_err(char* err_buf, size_t err_cap, const char* msg) noexcept;
 void clear_c_err(char* err_buf, size_t err_cap) noexcept;
 
 void validate_cuda_bundle_view(const ErallmCudaBundleView* view);
+// `_v4` probit fields (`cuda_engine_probit.cu`): off = null / 0 / 0; on = per-layer sigmas + tau on a supported
+// geometry (top-8, norm_topk_prob, 9..=256 experts). Host-only; called by `validate_cuda_bundle_view`.
+void validate_probit_view(const ErallmCudaBundleView* view);
+// Config the engine runs with: `num_experts_per_tok + 1` routed slots when probit is on, else `view->config`.
+ErallmCudaModelConfig runtime_model_config(const ErallmCudaBundleView* view);
 
 void validate_bf16_tensor_1d(const ErallmCudaTensorView& tv, const char* key,
                              uint32_t expected_len);
@@ -363,6 +368,22 @@ cudaError_t launch_router_gemv_topk_shared_m(const uint16_t* x_bf16_m, const uin
                                              float* topk_wts_m, uint32_t M, uint32_t K, uint32_t ne,
                                              uint32_t topk, bool norm_topk_prob,
                                              cudaStream_t stream);
+// Hard router softmax + top-K + shared slot on precomputed logits (`k_router_topk_plus_shared` only).
+cudaError_t launch_router_topk_plus_shared_m(const float* rtr_logits_m, const float* sh_logit_m,
+                                             int32_t* topk_ids_m, float* topk_wts_m, uint32_t M,
+                                             uint32_t ne, uint32_t topk, bool norm_topk_prob,
+                                             cudaStream_t stream);
+// Opt-in probit router (`probit_router_kernels.cu`): `topk = K + 1`, ids / wts `[M, topk + 1]`, slot `topk - 1`
+// may hold the `-1` sentinel, slot `topk` = shared expert `ne`. `sigma_l == 0` = hard top-K + sentinel.
+cudaError_t launch_router_topk_plus_shared_probit_m(const float* rtr_logits_m,
+                                                    const float* sh_logit_m, int32_t* topk_ids_m,
+                                                    float* topk_wts_m, uint32_t M, uint32_t ne,
+                                                    uint32_t topk, float sigma_l, float tau,
+                                                    cudaStream_t stream);
+cudaError_t launch_router_gemv_topk_shared_probit_m(
+    const uint16_t* x_bf16_m, const uint16_t* w_rtr_bf16, const uint16_t* w_sg_bf16,
+    float* rtr_logits_m, float* sh_logit_m, int32_t* topk_ids_m, float* topk_wts_m, uint32_t M,
+    uint32_t K, uint32_t ne, uint32_t topk, float sigma_l, float tau, cudaStream_t stream);
 
 cudaError_t launch_gdn_decode_step(const float* qkv_in, const float* z_in, const float* a_in,
                                    const float* b_in, float* conv_state, const float* conv_w,
@@ -559,6 +580,19 @@ cudaError_t launch_swiglu_bf16_round_f32(const float* gate, const float* up, flo
 cudaError_t launch_moe_prefill_sum_shared(const float* y_moe_slots, const float* sh_g,
                                           const float* sd, float* bm_out, uint32_t T, uint32_t topk,
                                           uint32_t D, cudaStream_t stream);
+
+// Opt-in probit routing (`probit_router_kernels.cu`): prefill router with `topk = K + 1` rows (dead slot = id `-1`,
+// weight 0) and the combine that skips dead slots (`r_idx < 0 || r_idx >= ne`) instead of reading stale rows.
+cudaError_t launch_moe_prefill_router_topk_probit(const uint16_t* r_logits_bf16,
+                                                  const uint16_t* sh_logits_bf16,
+                                                  int32_t* r_idx_out, float* r_sc_out,
+                                                  float* sh_g_out, uint32_t T, uint32_t ne,
+                                                  uint32_t topk, float sigma_l, float tau,
+                                                  cudaStream_t stream);
+cudaError_t launch_moe_prefill_sum_shared_masked(const float* y_moe_slots, const int32_t* r_idx,
+                                                 const float* sh_g, const float* sd, float* bm_out,
+                                                 uint32_t T, uint32_t topk, uint32_t D, uint32_t ne,
+                                                 cudaStream_t stream);
 
 }  // namespace q4pre
 

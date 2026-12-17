@@ -376,10 +376,8 @@ bool ErallmCudaEngine::run_layer_verify_m(const LayerWeightsGpu& lw, uint32_t l_
 
   // 5. Router + Zero-Atomic Deduplicated Small-M STQ-MMA MoE
   // Router: the M = 1 decode kernels with one grid row per token (bit-identical per row to serial decode).
-  chk_cuda(q4dec::launch_router_gemv_topk_shared_m(
-               sp.hc_xa_bf16_m.ptr(), lw.w_rtr.ptr(), lw.w_sg.ptr(), sp.rtr_logits_m.ptr(),
-               sp.sh_logit_m.ptr(), sp.topk_ids_m.ptr(), sp.topk_wts_m.ptr(), M, d, ne, topk,
-               cfg.norm_topk_prob != 0, stream),
+  chk_cuda(launch_router_m(lw, sp.hc_xa_bf16_m.ptr(), sp.rtr_logits_m.ptr(), sp.sh_logit_m.ptr(),
+                           sp.topk_ids_m.ptr(), sp.topk_wts_m.ptr(), M, stream),
            "launch_router_gemv_topk_shared_m");
   W6M("router", stream);
   chk_cuda(vx::launch_vx_moe(sp.hc_xa_f32_m.ptr(), sp.topk_ids_m.ptr(), sp.topk_wts_m.ptr(),

@@ -7,22 +7,24 @@ use erallm_runtime::{MemoryStats, ModelConfig, RopeConfig};
 
 use super::*;
 
-/// The 248-byte `ErallmCudaBundleView` is ABI `_v3`: the header (and so the exported C++ definition and the
-/// `extern "C"` binding in `ffi.rs`) must name only `erallm_cuda_engine_create_v3`, never the 240-byte `_v2`.
+/// The 272-byte `ErallmCudaBundleView` is ABI `_v4` (probit fields appended): the header (and so the exported
+/// C++ definition and the `extern "C"` binding in `ffi.rs`) must name only `erallm_cuda_engine_create_v4`, never
+/// the 248-byte `_v3` or the 240-byte `_v2`.
 #[test]
-fn bundle_view_create_symbol_is_v3() {
+fn bundle_view_create_symbol_is_v4() {
     let header = include_str!("../csrc/include/erallm_cuda.h");
-    assert!(header.contains("ErallmCudaEngine* erallm_cuda_engine_create_v3("));
+    assert!(header.contains("ErallmCudaEngine* erallm_cuda_engine_create_v4("));
+    assert!(!header.contains("erallm_cuda_engine_create_v3("));
     assert!(!header.contains("erallm_cuda_engine_create_v2("));
-    assert_eq!(size_of::<ErallmCudaBundleView>(), 248);
+    assert_eq!(size_of::<ErallmCudaBundleView>(), 272);
     #[cfg(feature = "cuda")]
     {
-        type CreateV3 = unsafe extern "C" fn(
+        type CreateV4 = unsafe extern "C" fn(
             *const ErallmCudaBundleView,
             *mut c_char,
             usize,
         ) -> *mut ErallmCudaEngine;
-        let create: CreateV3 = ffi::erallm_cuda_engine_create_v3;
+        let create: CreateV4 = ffi::erallm_cuda_engine_create_v4;
         assert_ne!(create as usize, 0);
     }
 }
@@ -61,7 +63,7 @@ fn c_abi_struct_layouts_match_erallm_cuda_header() {
     assert_eq!(offset_of!(ErallmCudaModelConfig, norm_zero_centred), 136);
     assert_eq!(offset_of!(ErallmCudaModelConfig, reserved_cfg), 140);
 
-    assert_eq!(size_of::<ErallmCudaBundleView>(), 248);
+    assert_eq!(size_of::<ErallmCudaBundleView>(), 272);
     assert_eq!(align_of::<ErallmCudaBundleView>(), 8);
     assert_eq!(offset_of!(ErallmCudaBundleView, config), 0);
     assert_eq!(offset_of!(ErallmCudaBundleView, layer_is_linear), 144);
@@ -78,6 +80,10 @@ fn c_abi_struct_layouts_match_erallm_cuda_header() {
     assert_eq!(offset_of!(ErallmCudaBundleView, ple_step_batch_bf16), 232);
     assert_eq!(offset_of!(ErallmCudaBundleView, mtp_enabled), 240);
     assert_eq!(offset_of!(ErallmCudaBundleView, reserved_flags), 244);
+    assert_eq!(offset_of!(ErallmCudaBundleView, probit_sigmas), 248);
+    assert_eq!(offset_of!(ErallmCudaBundleView, probit_num_sigmas), 256);
+    assert_eq!(offset_of!(ErallmCudaBundleView, probit_tau), 264);
+    assert_eq!(offset_of!(ErallmCudaBundleView, reserved_probit), 268);
 
     assert_eq!(size_of::<ErallmCudaMemStats>(), 48);
     assert_eq!(align_of::<ErallmCudaMemStats>(), 8);

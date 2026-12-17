@@ -20,7 +20,7 @@ use crate::bundle::CheckpointBundle;
 
 use crate::ffi::{
     decode_c_err_buf, erallm_cuda_decode_step, erallm_cuda_decode_step_logits,
-    erallm_cuda_engine_create_v3, erallm_cuda_engine_destroy, erallm_cuda_engine_reset,
+    erallm_cuda_engine_create_v4, erallm_cuda_engine_destroy, erallm_cuda_engine_reset,
     erallm_cuda_has_mtp, erallm_cuda_memory_stats, erallm_cuda_mtp_draft_initial,
     erallm_cuda_mtp_max_drafts, erallm_cuda_prefill, erallm_cuda_prefill_logits,
     erallm_cuda_prefix_snapshot_bytes, erallm_cuda_prefix_snapshot_create,
@@ -34,7 +34,7 @@ use crate::spec_runtime::{
     has_mtp_from_native, mtp_max_drafts_from_native, vocab_size_from_native, CachedPrefixEntry,
     CUDA_MTP_MAX_DRAFTS_CAP,
 };
-use crate::{build_cuda_model_config, HostCallbackState, OwnedBundleViewBuffers};
+use crate::{build_cuda_model_config, probit, HostCallbackState, OwnedBundleViewBuffers};
 
 const ERR_BUF_CAP: usize = 1024;
 
@@ -48,7 +48,7 @@ impl Drop for RawEngineHandle {
     fn drop(&mut self) {
         self.1.bump();
         let _cg = self.1.begin_op();
-        // SAFETY: `self.0` was created by `erallm_cuda_engine_create_v3` and is destroyed once here.
+        // SAFETY: `self.0` was created by `erallm_cuda_engine_create_v4` and is destroyed once here.
         unsafe { erallm_cuda_engine_destroy(self.0.as_ptr()) };
     }
 }
@@ -609,10 +609,17 @@ impl CudaStepDevice {
     /// enforcing strict memory ordering: upload GPU weights -> `POSIX_FADV_DONTNEED` + drop
     /// safetensors mmaps -> synchronously prefault `Q4PLES1\0` host pages.
     pub fn open(spec: &BackendLoadSpec) -> Result<Self> {
-        spec.reject_unknown_extra("cuda", &[])?;
+        spec.reject_unknown_extra("cuda", &probit::EXTRA_KEYS)?;
+        // Opt-in probit routing: malformed options fail before any IO; unsupported checkpoints fail on host
+        // metadata below, before any CUDA call or GPU allocation.
+        let probit_req = probit::ProbitRequest::parse(&spec.extra, |k| std::env::var(k).ok())
+            .map_err(RuntimeError::InvalidInput)?;
         let bundle = CheckpointBundle::open_with_meta_gate(&spec.checkpoint_dir, |meta| {
             crate::validate_cuda_bundle_meta_limits(meta, spec.max_seq, spec.device_id)
         })?;
+        let probit_cfg = probit_req
+            .map(|req| probit::resolve_for_bundle(&req, &bundle))
+            .transpose()?;
         let config = bundle.config().clone();
         let layer_is_linear = bundle.layer_is_linear().to_vec();
         let ple_dilation = bundle.ngram_size();
@@ -650,7 +657,8 @@ impl CudaStepDevice {
         let host_ctx = host_state.as_ctx_ptr();
 
         let frt1_cache_path = spec.checkpoint_dir.join("stq_lmh_frt1_v2.bin");
-        let view_bufs = OwnedBundleViewBuffers::build(&bundle, cuda_cfg, Some(&frt1_cache_path))?;
+        let view_bufs =
+            OwnedBundleViewBuffers::build(&bundle, cuda_cfg, Some(&frt1_cache_path), probit_cfg)?;
         let mut spec_env = SpecEnvConfig::from_env(&CUDA_SPEC_ENV_NAMES)
             .expect("CUDA_SPEC_ENV_NAMES uses non-strict width parsing");
         if !spec.prefix_cache {
@@ -670,8 +678,8 @@ impl CudaStepDevice {
         let _create_cg = dev_contention.begin_op();
         let mut err_buf = [0 as c_char; ERR_BUF_CAP];
         // SAFETY: `view` borrows `borrowed_view`, `view_bufs`, `rope`, `bundle` mmaps, and
-        // `host_state` for the duration of `erallm_cuda_engine_create_v3`; `host_state` outlives `engine`.
-        let raw = unsafe { erallm_cuda_engine_create_v3(&view, err_buf.as_mut_ptr(), ERR_BUF_CAP) };
+        // `host_state` for the duration of `erallm_cuda_engine_create_v4`; `host_state` outlives `engine`.
+        let raw = unsafe { erallm_cuda_engine_create_v4(&view, err_buf.as_mut_ptr(), ERR_BUF_CAP) };
         drop(_create_cg);
 
         drop(borrowed_view);
@@ -683,7 +691,7 @@ impl CudaStepDevice {
         let Some(ptr) = NonNull::new(raw) else {
             let msg = decode_c_err_buf(&err_buf);
             return Err(RuntimeError::Ffi(if msg.is_empty() {
-                "erallm_cuda_engine_create_v3 returned null".into()
+                "erallm_cuda_engine_create_v4 returned null".into()
             } else {
                 msg
             }));

@@ -163,6 +163,48 @@ void validate_cuda_bundle_view(const ErallmCudaBundleView* view) {
     throw std::runtime_error(
         "ErallmCudaBundleView ple_step_batch_bf16 callback is null for PLE model");
   }
+  validate_probit_view(view);
+}
+
+void validate_probit_view(const ErallmCudaBundleView* view) {
+  if (view->reserved_probit != 0) throw std::runtime_error("reserved_probit must be 0");
+  if (view->probit_sigmas == nullptr) {
+    if (view->probit_num_sigmas != 0u || view->probit_tau != 0.0f) {
+      throw std::runtime_error("probit routing off requires probit_num_sigmas == 0 and tau == 0");
+    }
+    return;
+  }
+  const ErallmCudaModelConfig& c = view->config;
+  if (view->probit_num_sigmas != static_cast<size_t>(c.num_hidden_layers)) {
+    throw std::runtime_error("probit_sigmas has " + std::to_string(view->probit_num_sigmas) +
+                             " entries, expected one per layer (" +
+                             std::to_string(c.num_hidden_layers) + ")");
+  }
+  bool any_pos = false;
+  for (size_t l = 0u; l < view->probit_num_sigmas; ++l) {
+    const float s = view->probit_sigmas[l];
+    if (!std::isfinite(s) || s < 0.0f) {
+      throw std::runtime_error("probit_sigmas[" + std::to_string(l) + "] must be finite and >= 0");
+    }
+    any_pos = any_pos || s > 0.0f;
+  }
+  if (!any_pos) throw std::runtime_error("probit_sigmas needs at least one sigma > 0");
+  if (!std::isfinite(view->probit_tau) || view->probit_tau <= 0.0f) {
+    throw std::runtime_error("probit_tau must be finite and > 0");
+  }
+  if (c.num_experts_per_tok != 8 || c.norm_topk_prob != 1 || c.num_experts < 9 ||
+      static_cast<uint32_t>(c.num_experts) > MAX_CUDA_EXPERTS) {
+    throw std::runtime_error(
+        "probit routing requires top-k 8, norm_topk_prob, and 9..=256 experts (got top-k " +
+        std::to_string(c.num_experts_per_tok) + ", norm " + std::to_string(c.norm_topk_prob) +
+        ", experts " + std::to_string(c.num_experts) + ")");
+  }
+}
+
+ErallmCudaModelConfig runtime_model_config(const ErallmCudaBundleView* view) {
+  ErallmCudaModelConfig c = view->config;
+  if (view->probit_sigmas != nullptr) c.num_experts_per_tok += 1;  // K + 1 routed slots
+  return c;
 }
 
 void validate_bf16_tensor_1d(const ErallmCudaTensorView& tv, const char* key,
@@ -577,17 +619,17 @@ namespace erallm {
 void drain_deferred_engines_for_create() {
   g_deferred_drains.fetch_add(1u, std::memory_order_relaxed);
   (void)w6teardown::drain_or_throw<CudaDeviceApi>(deferred_engines(), teardown_engine,
-                                                  "erallm_cuda_engine_create_v3");
+                                                  "erallm_cuda_engine_create_v4");
 }
 
 void dispose_engine_on_unwind(ErallmCudaEngine* eng) noexcept {
   auto report = [](const char* what) noexcept {
-    std::fprintf(stderr, "erallm-cuda: erallm_cuda_engine_create_v3 (failed create): %s\n", what);
+    std::fprintf(stderr, "erallm-cuda: erallm_cuda_engine_create_v4 (failed create): %s\n", what);
   };
   auto teardown = [report](ErallmCudaEngine* e) noexcept {
     w6prof::EngineBind prof_bind(e->profiler.get());
     return w6teardown::delete_on_device<CudaDeviceApi>(
-        e, e->device_id, e->cuda_initialized, "erallm_cuda_engine_create_v3(unwind)", report);
+        e, e->device_id, e->cuda_initialized, "erallm_cuda_engine_create_v4(unwind)", report);
   };
   w6teardown::dispose_on_unwind(eng, deferred_engines(), teardown, report);
 }

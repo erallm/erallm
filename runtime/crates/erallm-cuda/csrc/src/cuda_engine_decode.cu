@@ -421,10 +421,8 @@ bool ErallmCudaEngine::run_layer_decode(uint32_t l_idx, bool pre_normed,
                         hc_inj_bf16.ptr(), hc_xa_f32.ptr(), hc_xa_bf16.ptr(), true, stream);
   W6M("hc", stream);
 
-  chk_cuda(q4dec::launch_router_gemv_topk_shared(hc_xa_bf16.ptr(), lw.w_rtr.ptr(), lw.w_sg.ptr(),
-                                                 rtr_logits_buf.ptr(), sh_logit_buf.ptr(),
-                                                 topk_ids_buf.ptr(), topk_wts_buf.ptr(), d, ne,
-                                                 topk, cfg.norm_topk_prob != 0, stream),
+  chk_cuda(launch_router_m(lw, hc_xa_bf16.ptr(), rtr_logits_buf.ptr(), sh_logit_buf.ptr(),
+                           topk_ids_buf.ptr(), topk_wts_buf.ptr(), 1u, stream),
            "launch_router_gemv_topk_shared");
   W6M("router", stream);
 

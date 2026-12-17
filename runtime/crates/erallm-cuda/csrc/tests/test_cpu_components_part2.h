@@ -61,7 +61,7 @@ static void test_cabi_contract_and_0gpu_security() {
   static_assert(sizeof(ErallmCudaTensorView) == 64u, "TensorView size");
   static_assert(sizeof(ErallmCudaQuantHint) == 16u, "QuantHint size");
   static_assert(sizeof(ErallmCudaModelConfig) == 144u, "ModelConfig size");
-  static_assert(sizeof(ErallmCudaBundleView) == 248u, "BundleView size");
+  static_assert(sizeof(ErallmCudaBundleView) == 272u, "BundleView size");
   static_assert(sizeof(ErallmCudaMemStats) == 48u, "MemStats size");
 
   static_assert(offsetof(ErallmCudaModelConfig, rms_norm_eps) == 32u, "rms_norm_eps offset");
@@ -73,6 +73,8 @@ static void test_cabi_contract_and_0gpu_security() {
   static_assert(offsetof(ErallmCudaBundleView, host_ctx) == 216u, "host_ctx offset");
   static_assert(offsetof(ErallmCudaBundleView, ple_step_batch_bf16) == 232u, "ple_cb offset");
   static_assert(offsetof(ErallmCudaBundleView, mtp_enabled) == 240u, "mtp_enabled offset");
+  static_assert(offsetof(ErallmCudaBundleView, probit_sigmas) == 248u, "probit_sigmas offset");
+  static_assert(offsetof(ErallmCudaBundleView, probit_tau) == 264u, "probit_tau offset");
 
   // Compile-time exact signature verification for all 9 C-ABI symbols
   using CreateFn = ErallmCudaEngine* (*)(const ErallmCudaBundleView*, char*, size_t);
@@ -88,7 +90,7 @@ static void test_cabi_contract_and_0gpu_security() {
   using VocabFn = int32_t (*)(const ErallmCudaEngine*);
 
 #if defined(ERALLM_TEST_LINK_CABI)
-  CreateFn p_create = &erallm_cuda_engine_create_v3;
+  CreateFn p_create = &erallm_cuda_engine_create_v4;
   DestroyFn p_destroy = &erallm_cuda_engine_destroy;
   ResetFn p_reset = &erallm_cuda_engine_reset;
   PrefillFn p_prefill = &erallm_cuda_prefill;
