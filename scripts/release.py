@@ -19,12 +19,11 @@ import json
 import re
 import subprocess
 import sys
-import tempfile
 import tomllib
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from _release_selftest import run_self_test
 from commit_check import ALLOWED_SCOPES, BOT_AUTHORS, scan_privacy
 
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
@@ -308,10 +307,27 @@ def compute_next_version(current: SemVer, changesets: list[Changeset]) -> SemVer
 
 
 def _replace_once(text: str, pattern: str, repl: str, label: str) -> str:
-    updated, n = re.subn(pattern, repl, text, flags=re.MULTILINE)
+    rx = re.compile(pattern, flags=re.MULTILINE)
+    m = rx.search(text)
+    if m is None:
+        raise ValueError(f"{label}: expected 1 match for pattern `{pattern}`, found 0")
+    pos, n = m.start() + 1, 1
+    while pos <= len(text) and (nxt := rx.search(text, pos)) is not None:
+        n += 1
+        pos = nxt.start() + 1
     if n != 1:
         raise ValueError(f"{label}: expected 1 match for pattern `{pattern}`, found {n}")
-    return updated
+    return text[: m.start()] + m.expand(repl) + text[m.end() :]
+
+
+def _replace_toml_section_once(text: str, section: str, pattern: str, repl: str, label: str) -> str:
+    hdrs = list(re.finditer(rf"^\[{re.escape(section)}\](?:\s*(?:#.*)?)?$", text, re.MULTILINE))
+    if len(hdrs) != 1:
+        raise ValueError(f"{label}: expected 1 `[{section}]` section, found {len(hdrs)}")
+    start = hdrs[0].end()
+    nxt = re.search(r"^\[", text[start:], re.MULTILINE)
+    end = start + nxt.start() if nxt else len(text)
+    return text[:start] + _replace_once(text[start:end], pattern, repl, label) + text[end:]
 
 
 def _plan_file_edits(path: Path, edits: list[tuple[str, str, str]]) -> str:
@@ -333,10 +349,20 @@ def _plan_manifest_edits(root: Path, new_ver: SemVer, release_date: str) -> dict
         )
     planned = {root / "Cargo.toml": _plan_file_edits(root / "Cargo.toml", cargo_edits)}
     for rel, pins in PYPROJECT_PIN_SPECS:
-        pp_edits = [(r'^(version\s*=\s*")[^"]+(")', v_repl, rel)]
+        pp_txt = _replace_toml_section_once(
+            (root / rel).read_text(encoding="utf-8"),
+            "project",
+            r'^(version\s*=\s*")[^"]+(")',
+            v_repl,
+            f"{rel} [project].version",
+        )
         for _extra, pkg in pins:
-            pp_edits.append((rf'("{re.escape(pkg)}>=)[^"]+(",)', p_repl, f"{rel} {pkg} pin"))
-        planned[root / rel] = _plan_file_edits(root / rel, pp_edits)
+            pp_txt = _replace_once(
+                pp_txt, rf'("{re.escape(pkg)}>=)[^"]+(",)', p_repl, f"{rel} {pkg} pin"
+            )
+        if tomllib.loads(pp_txt).get("project", {}).get("version") != ver_s:
+            raise ValueError(f"{rel}: planned [project].version does not match {ver_s}")
+        planned[root / rel] = pp_txt
     for init_rel in INIT_VERSION_FILES:
         if (init_path := root / init_rel).is_file():
             planned[init_path] = _plan_file_edits(
@@ -390,6 +416,8 @@ def _plan_changelog_edit(
         raise ValueError(
             f"CHANGELOG.md: expected 1 `## [Unreleased]` heading, found {len(matches)}"
         )
+    if re.search(rf"^## \[{re.escape(str(new_ver))}\](?:\s|$)", txt, re.MULTILINE):
+        raise ValueError(f"CHANGELOG.md: heading `## [{new_ver}]` already exists")
     m = matches[0]
     after_unrel = txt[m.end() :]
     next_sec = re.search(r"^## \[", after_unrel, re.MULTILINE)
@@ -610,122 +638,7 @@ def _write_text(path: Path, text: str) -> None:
 
 
 def cmd_self_test(_: argparse.Namespace) -> int:
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
-        (root / ".changesets").mkdir(parents=True)
-        deps = "\n".join(f'{c} = {{ version = "0.1.0", path = "x" }}' for c in INTERNAL_CRATES)
-        meta_orig = (
-            '[project]\nname = "erallm"\nversion = "0.1.0"\ndependencies = [\n'
-            '    "erallm-format>=0.1.0,<0.2.0",\n    "erallm-quant>=0.1.0,<0.2.0",\n]\n'
-            '[project.optional-dependencies]\ntorch = [\n    "erallm-quant[torch]>=0.1.0,<0.2.0",\n]\n'
-            'eval = [\n    "erallm-eval>=0.1.0,<0.2.0",\n]\n'
-        )
-        seed_files = {
-            "Cargo.toml": f'[workspace.package]\nversion = "0.1.0"\n\n[workspace.dependencies]\n{deps}\n',
-            "pyproject.toml": '[project]\nname = "w"\nversion = "0.1.0"\n',
-            "format/python/pyproject.toml": '[project]\nname = "erallm-format"\nversion = "0.1.0"\n',
-            "quant/pyproject.toml": '[project]\nname = "erallm-quant"\nversion = "0.1.0"\ndependencies = [\n    "erallm-format>=0.1.0,<0.2.0",\n]\n',
-            "eval/pyproject.toml": '[project]\nname = "erallm-eval"\nversion = "0.1.0"\ndependencies = [\n    "erallm-format>=0.1.0,<0.2.0",\n]\n',
-            "python/erallm/pyproject.toml": meta_orig,
-            "CITATION.cff": 'cff-version: 1.2.0\nversion: "0.1.0"\ndate-released: "2026-12-09"\n',
-            "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-09\n\n### Added\n- Initial.\n",
-            **{init_rel: '__version__ = "0.1.0"\n' for init_rel in INIT_VERSION_FILES},
-        }
-        for rel, body in seed_files.items():
-            _write_text(root / rel, body)
-
-        def _expect_val_err(fn: Callable[[], object], needle: str) -> None:
-            try:
-                fn()
-            except ValueError as exc:
-                assert needle in str(exc), exc
-            else:
-                raise AssertionError(f"expected ValueError ({needle})")
-
-        res = check_repo(root)
-        assert len(res) == 2 and res == (SemVer(0, 1, 0), []), res
-        pat, rep = r'^(version\s*=\s*")[^"]+(")', r"\g<1>0.1.1\g<2>"
-        dup_v = 'version = "0.1.0"\nversion = "0.1.0"\n'
-        _expect_val_err(lambda: _replace_once(dup_v, pat, rep, "p"), "found 2")
-        _expect_val_err(lambda: _replace_once("x\n", pat, rep, "p"), "found 0")
-
-        meta_pp = root / "python/erallm/pyproject.toml"
-        for old, new in (
-            ("erallm-eval>=0.1.0,<0.2.0", "erallm-eval>=0.0.1,<0.1.0"),
-            ("erallm-quant[torch]>=0.1.0,<0.2.0", "erallm-quant[torch]>=0.0.1,<0.1.0"),
-        ):
-            meta_pp.write_text(meta_orig.replace(old, new), encoding="utf-8")
-            assert check_repo(root)[1], f"expected optional-dep drift failure for {old}"
-        meta_pp.write_text(meta_orig, encoding="utf-8")
-
-        def _pr(files: list[str], labels: str = "") -> int:
-            argv = ["check-pr", "--repo", str(root), "--labels", labels, "--author", "alice"]
-            for f in files:
-                argv.extend(["--changed-file", f])
-            return main(argv)
-
-        def _new(slug: str, scope: str, summary: str) -> int:
-            base = ["new", "--repo", str(root), "--bump", "patch", "--category", "fixed"]
-            return main([*base, "--slug", slug, "--scope", scope, "--summary", summary])
-
-        for files, lbl, exp in (
-            (["website/pages/index.tsx"], "", 0),
-            (["runtime/crates/erallm/src/main.rs"], "", 1),
-            (["python/erallm/pyproject.toml"], "", 1),
-            (["runtime/crates/erallm/src/main.rs"], "skip-changelog", 0),
-            (["format/rust/src/lib.rs", ".changesets/BAD_SLUG.md"], "", 1),
-            (["format/rust/src/lib.rs", ".changesets/missing-entry.md"], "", 1),
-        ):
-            assert _pr(files, lbl) == exp
-
-        nested_cs = root / ".changesets/sub/nested-entry.md"
-        _write_text(nested_cs, "---\nbump: patch\ncategory: fixed\n---\n\nNested.\n")
-        assert _pr(["format/rust/src/lib.rs", ".changesets/sub/nested-entry.md"]) == 1
-        nested_cs.unlink()
-        nested_cs.parent.rmdir()
-
-        assert _new("bad-scope", "nonexistent", "Should fail before write.") == 1
-        assert not (root / ".changesets/bad-scope.md").exists()
-
-        for fname, body in (
-            ("broken-entry.md", "---\nbump: nope\ncategory: fixed\n---\n\nBad.\n"),
-            ("unknown-key.md", "---\nbump: patch\narea: format\ncategory: fixed\n---\n\nBad.\n"),
-        ):
-            bad_cs = root / ".changesets" / fname
-            _write_text(bad_cs, body)
-            assert _pr(["format/rust/src/lib.rs", f".changesets/{fname}"]) == 1
-            bad_cs.unlink()
-
-        assert _new("fix-header-check", "format", "Validate empty shard headers cleanly.") == 0
-        assert _pr(["format/rust/src/lib.rs", ".changesets/fix-header-check.md"]) == 0
-        insp_ver, insp_cs, insp_errs = _inspect_repo(root)
-        assert insp_ver == SemVer(0, 1, 0) and len(insp_cs) == 1 and not insp_errs
-        for bad_args in (
-            ["--version", "bad-ver"],
-            ["--date", "2026-02-30"],
-            ["--date", "20261210"],
-        ):
-            assert main(["prepare", "--repo", str(root), *bad_args, "--dry-run"]) == 2
-        tracked = [*seed_files, ".changesets/fix-header-check.md"]
-        prep_argv = ["prepare", "--repo", str(root), "--date", "2026-12-10", "--no-lock"]
-        for mut_rel, extra_line in (
-            ("CITATION.cff", 'version: "0.1.0"\n'),
-            ("CHANGELOG.md", "\n## [Unreleased]\n"),
-        ):
-            mut_path = root / mut_rel
-            orig = mut_path.read_text(encoding="utf-8")
-            mut_path.write_text(orig + extra_line, encoding="utf-8")
-            snap = {rel: (root / rel).read_bytes() for rel in tracked}
-            _expect_val_err(lambda: main(prep_argv), "found 2")
-            for rel, raw in snap.items():
-                assert (root / rel).read_bytes() == raw, f"partial mutation in {rel}"
-            mut_path.write_text(orig, encoding="utf-8")
-        assert main(prep_argv) == 0
-        ver2, errs2 = check_repo(root, expect_tag="v0.1.1")
-        assert ver2 == SemVer(0, 1, 1) and not errs2, errs2
-        assert "## [0.1.1] - 2026-12-10" in (root / "CHANGELOG.md").read_text(encoding="utf-8")
-    print("[release-self-test] ok: lockstep, optional-deps, PR gate, and prepare verified")
-    return 0
+    return run_self_test(sys.modules[__name__])
 
 
 def build_parser() -> argparse.ArgumentParser:
