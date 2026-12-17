@@ -7,8 +7,9 @@ use std::ops::Deref;
 use std::path::Path;
 
 use erallm_assets::{
-    EmbedHostTable, PleHostEngine, PleSequenceHasher, PleTokenHasher, Q4Ples1Header,
-    SafetensorsStore, DEFAULT_PLE_HEAD_OFFSETS, DEFAULT_PLE_HEAD_SIZES, DEFAULT_PLE_MULTS,
+    validate_ple_row_intervals, EmbedHostTable, PleHostEngine, PleSequenceHasher, PleTokenHasher,
+    Q4Ples1Header, SafetensorsStore, DEFAULT_PLE_HEAD_OFFSETS, DEFAULT_PLE_HEAD_SIZES,
+    DEFAULT_PLE_MULTS,
 };
 use erallm_runtime::{
     CheckpointConfig, CheckpointMeta, ModelConfig, QuantHint, Result, RopeTable, RuntimeError,
@@ -153,9 +154,13 @@ impl CheckpointBundle {
         let mut vsizes = DEFAULT_PLE_HEAD_SIZES;
         let mut offs = DEFAULT_PLE_HEAD_OFFSETS;
         let mut weight_scale = self.ple_header.as_ref().map_or(1.0f32, |h| h.weight_scale);
+        let has_ple = self.cfg.layer_has_ple().iter().any(|&b| b);
+        if has_ple {
+            crate::validate_cuda_ple_hash_geometry(self.cfg.config(), self.cfg.ngram_size())?;
+        }
 
-        for (l_idx, &has_ple) in self.cfg.layer_has_ple().iter().enumerate() {
-            if !has_ple {
+        for (l_idx, &layer_ple) in self.cfg.layer_has_ple().iter().enumerate() {
+            if !layer_ple {
                 continue;
             }
             let prefix = format!("language_model.model.layers.{l_idx}.ple.ple_embedding");
@@ -174,6 +179,18 @@ impl CheckpointBundle {
                 offs.copy_from_slice(&o);
             }
             break;
+        }
+        if has_ple {
+            let total_rows = self
+                .ple_header
+                .as_ref()
+                .ok_or_else(|| {
+                    RuntimeError::Format(
+                        "checkpoint enables PLE layers but declares no Q4PLES1 PLE table".into(),
+                    )
+                })?
+                .total_rows;
+            validate_ple_row_intervals(&vsizes, &offs, total_rows)?;
         }
         // One PLE scale authority across every enabled PLE layer (any `ple_layer_ids` order).
         let store = &self.store;

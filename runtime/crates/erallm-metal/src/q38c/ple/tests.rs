@@ -661,3 +661,55 @@ fn q4ples1_code_bits_768_gpu_kernel_matches_cpu_decoder() {
         }
     }
 }
+
+#[test]
+fn q4ples1_runtime_code_bytes_gate_3_to_4096_metal() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../target/ref_audit")
+        .join(format!("metal_ple_cb_gate_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let head_dim = 128usize;
+    let codes_off = Q4Ples1Header::codes_base_offset(head_dim);
+    let flags = Q4PLES1_FLAG_MEAN_FP8 | Q4PLES1_FLAG_VALIN_UNIT_NORM | Q4PLES1_FLAG_UNIFORM_F;
+    for (cb, expect_ok) in [(2usize, false), (3, true), (4096, true), (4097, false)] {
+        let p = dir.join(format!("ple_cb_{cb}.bin"));
+        let hdr = Q4Ples1Header {
+            path: p.clone(),
+            version: Q4PLES1_VERSION,
+            num_heads: 16,
+            head_dim,
+            window_l: Q4PLES1_WINDOW_L,
+            code_bits: cb * 8,
+            code_bytes: cb,
+            scale_bits: Q4PLES1_SCALE_BITS,
+            flags,
+            total_rows: 1,
+            codes_offset: codes_off,
+            scales_offset: codes_off + cb,
+            trellis_digest: Q4PLES1_DIGEST_U32,
+            weight_scale: 1.0,
+            meta_crc32: 0,
+            head_mult_mask: [crate::stq::TRELLIS_W15[0]; 16],
+            head_mean_fp8: vec![0u8; 16 * head_dim],
+            head_mean_scale: [0.01; 16],
+            head_scale_lo_step: [(-3.0, 0.02); 16],
+        };
+        let blob = hdr
+            .serialize_split_planes(&vec![0x5Au8; cb], &[64])
+            .unwrap();
+        assert_eq!(
+            Q4Ples1Header::parse_bytes(PathBuf::from("mem.bin"), &blob, blob.len() as u64).is_ok(),
+            expect_ok,
+            "parse_bytes cb={cb}"
+        );
+        assert_eq!(
+            Q4Ples1Header::parse_mmap(PathBuf::from("mem.bin"), &blob).is_ok(),
+            expect_ok,
+            "parse_mmap cb={cb}"
+        );
+        std::fs::write(&p, &blob).unwrap();
+        assert_eq!(Q4Ples1Table::open(&p).is_ok(), expect_ok, "open cb={cb}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

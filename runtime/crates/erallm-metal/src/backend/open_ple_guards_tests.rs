@@ -196,3 +196,30 @@ fn r14_b1_trellis_table_open_parses_single_mmap_and_rejects_truncated_planes() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn validate_ple_row_coverage_preserves_boundaries_and_overflow_guards() {
+    let offs: [i64; 16] = std::array::from_fn(|i| i as i64);
+    assert!(validate_ple_row_coverage(&[1; 16], &offs, 16, "Q4PLES1").is_ok());
+    let over = validate_ple_row_coverage(&[17; 16], &[0; 16], 16, "Q4PLES1").unwrap_err();
+    assert!(
+        over.to_string()
+            .contains("PLE Q4PLES1: head 0 reachable rows [0..17) exceed table_rows=16"),
+        "{over}"
+    );
+    assert!(validate_ple_row_coverage(&[1; 16], &[16; 16], 16, "Q4PLES1").is_err());
+    assert!(validate_ple_row_coverage(&[1; 16], &[-1; 16], 16, "Q4PLES1").is_err());
+    let mut big = [0i64; 16];
+    big[4] = i64::MAX;
+    assert!(validate_ple_row_coverage(&[2; 16], &big, 16, "Q4PLES1").is_err());
+    assert!(validate_ple_row_coverage(&[i64::MAX; 16], &big, usize::MAX, "Q4PLES1").is_err());
+    #[cfg(target_pointer_width = "64")]
+    assert!(validate_ple_row_coverage(&[1; 16], &big, (i64::MAX as usize) + 1, "Q4PLES1").is_ok());
+    assert!(validate_ple_row_coverage(
+        &erallm_assets::DEFAULT_PLE_HEAD_SIZES,
+        &erallm_assets::DEFAULT_PLE_HEAD_OFFSETS,
+        16,
+        "Q4PLES1"
+    )
+    .is_err());
+}

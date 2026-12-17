@@ -6,8 +6,8 @@ use erallm_format::{FormatError, Result};
 use rayon::prelude::*;
 
 use crate::ple::{
-    f32_to_bf16_u16, fp8_e4m3fn_to_f32, PleTokenHasher, Q4Ples1Header, Q4Ples1Table,
-    Q4PLES1_FLAG_MEAN_FP8, Q4PLES1_FLAG_VALIN_UNIT_NORM,
+    f32_to_bf16_u16, fp8_e4m3fn_to_f32, validate_runtime_q4ples1_code_bytes, PleTokenHasher,
+    Q4Ples1Header, Q4Ples1Table, Q4PLES1_FLAG_MEAN_FP8, Q4PLES1_FLAG_VALIN_UNIT_NORM,
 };
 use crate::trellis::{bf16_to_f32, decode_hash_mask_w15, f16_to_f32};
 
@@ -192,12 +192,7 @@ impl PleHostEngine {
         let hd = hdr.head_dim;
         let code_bits = hdr.code_bits as u64;
         let hd_u64 = hd as u64;
-        if hdr.code_bytes < 3 || hdr.code_bytes > 4096 {
-            return Err(FormatError::Contract(format!(
-                "PleHostEngine unsupported code_bytes={} (expected 3..=4096)",
-                hdr.code_bytes
-            )));
-        }
+        validate_runtime_q4ples1_code_bytes(hdr.code_bytes)?;
 
         let mut ring_byte_idx = Vec::with_capacity(hd);
         let mut ring_shift = Vec::with_capacity(hd);
