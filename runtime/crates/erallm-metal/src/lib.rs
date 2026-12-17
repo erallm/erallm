@@ -53,3 +53,6 @@ use q38c::*;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests_offline_metal;
