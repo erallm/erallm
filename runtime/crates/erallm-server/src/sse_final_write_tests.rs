@@ -170,15 +170,16 @@ fn weather_tools() -> Value {
 
 fn parse_sse_json_frames(body: &str) -> (Vec<Value>, bool) {
     let mut frames = Vec::new();
-    let mut saw_done = false;
+    let mut done_count = 0usize;
     for data in body.lines().filter_map(|l| l.strip_prefix("data: ")) {
+        assert_eq!(done_count, 0, "no SSE frame may follow [DONE]: {body}");
         if data == "[DONE]" {
-            saw_done = true;
+            done_count += 1;
         } else {
             frames.push(serde_json::from_str(data).expect("valid SSE json frame"));
         }
     }
-    (frames, saw_done)
+    (frames, done_count == 1)
 }
 
 fn assert_no_terminal_frames(body: &str) {
