@@ -45,34 +45,7 @@ fn quant_gs(ckpt: Option<&CheckpointConfig>) -> (usize, HashMap<String, usize>) 
 
 /// Infer `(gs, bits)` for an MLX affine-quantized matrix from `weight.shape[-1]` (`wc` u32 words),
 /// `scales.shape[-1]` (`ng` groups), and optional manifest `group_size` hint (`64` or `128`).
-pub fn infer_affine_gs_bits(wc: usize, ng: usize, cfg_gs: Option<usize>) -> Option<(usize, usize)> {
-    if ng == 0 {
-        return None;
-    }
-    let try_gs = |gs: usize| -> Option<(usize, usize)> {
-        let k = ng.checked_mul(gs)?;
-        let total_bits = wc.checked_mul(32)?;
-        if k == 0 || total_bits % k != 0 {
-            return None;
-        }
-        let bits = total_bits / k;
-        (bits == 4 || bits == 8).then_some((gs, bits))
-    };
-    if let Some(gs) = cfg_gs {
-        if let Some(res) = try_gs(gs) {
-            return Some(res);
-        }
-    }
-    for gs in [64usize, 128, 32] {
-        if Some(gs) == cfg_gs {
-            continue;
-        }
-        if let Some(res) = try_gs(gs) {
-            return Some(res);
-        }
-    }
-    None
-}
+pub use erallm_assets::safetensors::infer_affine_gs_bits;
 
 pub(crate) fn checked_tensor_range(
     file_len: usize,
@@ -80,36 +53,12 @@ pub(crate) fn checked_tensor_range(
     o0: u64,
     o1: u64,
 ) -> Result<(usize, usize), String> {
-    if file_len < 8 {
-        return Err(format!("file len {file_len} < 8-byte safetensors header"));
-    }
-    let n = usize::try_from(header_len)
-        .map_err(|_| format!("header len {header_len} overflows usize"))?;
-    let data_base = 8usize
-        .checked_add(n)
-        .ok_or_else(|| format!("header end 8 + {n} overflows usize"))?;
-    if data_base > file_len {
-        return Err(format!(
-            "header end {data_base} exceeds file len {file_len}"
-        ));
-    }
-    if o1 < o0 {
-        return Err(format!("inverted data_offsets [{o0}, {o1}]"));
-    }
-    let off0 = usize::try_from(o0).map_err(|_| format!("o0 {o0} overflows usize"))?;
-    let off1 = usize::try_from(o1).map_err(|_| format!("o1 {o1} overflows usize"))?;
-    let start = data_base
-        .checked_add(off0)
-        .ok_or_else(|| format!("start offset {data_base} + {off0} overflows usize"))?;
-    let end = data_base
-        .checked_add(off1)
-        .ok_or_else(|| format!("end offset {data_base} + {off1} overflows usize"))?;
-    if end > file_len {
-        return Err(format!(
-            "byte range [{start}..{end}] exceeds file len {file_len}"
-        ));
-    }
-    Ok((start, end))
+    erallm_assets::safetensors::checked_tensor_range(file_len, header_len, o0, o1).map_err(|e| {
+        match e {
+            erallm_format::FormatError::Contract(msg) => msg,
+            other => other.to_string(),
+        }
+    })
 }
 
 impl Store {
@@ -378,12 +327,36 @@ mod tests {
     #[test]
     fn checked_tensor_range_rejects_wrapping_and_oob_offsets() {
         assert_eq!(checked_tensor_range(1024, 16, 0, 100).unwrap(), (24, 124));
-        assert!(checked_tensor_range(4, 0, 0, 0).is_err());
-        assert!(checked_tensor_range(1024, u64::MAX, 0, 0).is_err());
-        assert!(checked_tensor_range(1024, 16, u64::MAX - 8, u64::MAX).is_err());
-        assert!(checked_tensor_range(1024, 16, 0, u64::MAX - 8).is_err());
-        assert!(checked_tensor_range(1024, 16, 64, 32).is_err());
-        assert!(checked_tensor_range(1024, 16, 0, 1001).is_err());
+        // Short-but-in-bounds spans remain accepted by checked_tensor_range.
+        assert_eq!(checked_tensor_range(1024, 16, 0, 2).unwrap(), (24, 26));
+        assert_eq!(
+            checked_tensor_range(4, 0, 0, 0).unwrap_err(),
+            "file len 4 < 8-byte safetensors header"
+        );
+        assert_eq!(
+            checked_tensor_range(1024, u64::MAX, 0, 0).unwrap_err(),
+            format!("header end 8 + {} overflows usize", u64::MAX)
+        );
+        assert_eq!(
+            checked_tensor_range(1024, 2000, 0, 0).unwrap_err(),
+            "header end 2008 exceeds file len 1024"
+        );
+        assert_eq!(
+            checked_tensor_range(1024, 16, u64::MAX - 8, u64::MAX).unwrap_err(),
+            format!("start offset 24 + {} overflows usize", u64::MAX - 8)
+        );
+        assert_eq!(
+            checked_tensor_range(1024, 16, 0, u64::MAX - 8).unwrap_err(),
+            format!("end offset 24 + {} overflows usize", u64::MAX - 8)
+        );
+        assert_eq!(
+            checked_tensor_range(1024, 16, 64, 32).unwrap_err(),
+            "inverted data_offsets [64, 32]"
+        );
+        assert_eq!(
+            checked_tensor_range(1024, 16, 0, 1001).unwrap_err(),
+            "byte range [24..1025] exceeds file len 1024"
+        );
     }
 
     #[test]

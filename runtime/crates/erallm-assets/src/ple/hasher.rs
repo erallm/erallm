@@ -2,7 +2,10 @@
 
 use erallm_format::{FormatError, Result};
 
-use super::{Q4PLES1_FLAG_MEAN_FP8, Q4PLES1_FLAG_VALIN_UNIT_NORM};
+use super::{
+    Q4PLES1_FLAG_MEAN_FP8, Q4PLES1_FLAG_VALIN_UNIT_NORM, Q4PLES1_MAX_SHARDS,
+    Q4PLES1_MAX_SHARD_BYTES, Q4PLES1_PAGE_ALIGN,
+};
 use crate::trellis::{decode_hash_mask_w15, f16_to_f32};
 
 /// Standard IEEE 802.3 CRC32 (matches Python `zlib.crc32(data) & 0xFFFFFFFF`).
@@ -212,5 +215,126 @@ impl PleTokenHasher {
             }
         }
         Ok(r)
+    }
+}
+
+/// Typed planning failure for [`plan_code_shards_checked`], allowing callers to preserve
+/// backend-specific legacy error strings without duplicating shard geometry arithmetic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeShardPlanError {
+    /// `total_rows` exceeds `u32::MAX`.
+    RowIndexOverflow {
+        /// Requested row count.
+        total_rows: usize,
+    },
+    /// `total_rows * code_bytes` overflows `usize`.
+    TotalBytesOverflow,
+    /// `code_bytes` is too large to fit one page-aligned shard within [`Q4PLES1_MAX_SHARD_BYTES`].
+    CodeBytesTooLarge {
+        /// Row width in bytes.
+        code_bytes: usize,
+    },
+    /// Single shard byte extent (`shard_rows * code_bytes`) exceeds `u32::MAX`.
+    ShardExtentOverflow {
+        /// Planned rows per shard.
+        shard_rows: usize,
+        /// Row width in bytes.
+        code_bytes: usize,
+    },
+    /// Required shard count exceeds [`Q4PLES1_MAX_SHARDS`].
+    TooManyShards {
+        /// Planned shard count.
+        num_shards: usize,
+        /// Requested row count.
+        total_rows: usize,
+        /// Row width in bytes.
+        code_bytes: usize,
+    },
+}
+
+/// Compute `(shard_rows, num_shards)` for sharding a `codes` plane across `1..=8` `< 3.6 GB`
+/// shards, returning a typed [`CodeShardPlanError`] on failure.
+pub fn plan_code_shards_checked(
+    total_rows: usize,
+    code_bytes: usize,
+) -> std::result::Result<(usize, usize), CodeShardPlanError> {
+    if total_rows > u32::MAX as usize {
+        return Err(CodeShardPlanError::RowIndexOverflow { total_rows });
+    }
+    let total_codes = total_rows
+        .checked_mul(code_bytes)
+        .ok_or(CodeShardPlanError::TotalBytesOverflow)?;
+    let shard_rows = if total_codes <= Q4PLES1_MAX_SHARD_BYTES {
+        total_rows.max(1)
+    } else {
+        let raw = Q4PLES1_MAX_SHARD_BYTES / code_bytes;
+        let aligned = (raw / Q4PLES1_PAGE_ALIGN) * Q4PLES1_PAGE_ALIGN;
+        if aligned == 0 {
+            return Err(CodeShardPlanError::CodeBytesTooLarge { code_bytes });
+        }
+        aligned
+    };
+    if (shard_rows as u64).saturating_mul(code_bytes as u64) > u32::MAX as u64 {
+        return Err(CodeShardPlanError::ShardExtentOverflow {
+            shard_rows,
+            code_bytes,
+        });
+    }
+    let num_shards = total_rows.max(1).div_ceil(shard_rows);
+    if num_shards > Q4PLES1_MAX_SHARDS {
+        return Err(CodeShardPlanError::TooManyShards {
+            num_shards,
+            total_rows,
+            code_bytes,
+        });
+    }
+    Ok((shard_rows, num_shards))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::plan_code_shards;
+    use super::*;
+
+    #[test]
+    fn plan_code_shards_pin_boundaries_and_legacy_errors() {
+        assert_eq!(plan_code_shards(0, 64).unwrap(), (1, 1));
+        let exact_rows = Q4PLES1_MAX_SHARD_BYTES / 64;
+        assert_eq!(plan_code_shards(exact_rows, 64).unwrap(), (exact_rows, 1));
+        let (sr_over, ns_over) = plan_code_shards(exact_rows + 1, 64).unwrap();
+        assert_eq!(ns_over, 2);
+        assert_eq!(sr_over % Q4PLES1_PAGE_ALIGN, 0);
+
+        let (sr_8b, ns_8b) = plan_code_shards(160_003_086, 128).unwrap();
+        assert_eq!(ns_8b, 6);
+        assert_eq!(plan_code_shards(sr_8b * 8, 128).unwrap(), (sr_8b, 8));
+        assert_eq!(
+            plan_code_shards(sr_8b * 8 + 1, 128)
+                .unwrap_err()
+                .to_string(),
+            "format contract violation: Q4PLES1 requires 9 shards (> max 8)"
+        );
+        assert_eq!(
+            plan_code_shards(1 << 20, usize::MAX)
+                .unwrap_err()
+                .to_string(),
+            "format contract violation: plan_code_shards: total codes bytes overflow"
+        );
+        assert_eq!(
+            plan_code_shards(2, Q4PLES1_MAX_SHARD_BYTES)
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "format contract violation: code_bytes={Q4PLES1_MAX_SHARD_BYTES} too large for page-aligned shard"
+            )
+        );
+        let over_u32 = (u32::MAX as usize) + 1;
+        assert_eq!(
+            plan_code_shards(over_u32, 3).unwrap_err().to_string(),
+            format!(
+                "format contract violation: Q4PLES1 total_rows={over_u32} exceeds 32-bit row index limit {}",
+                u32::MAX
+            )
+        );
     }
 }

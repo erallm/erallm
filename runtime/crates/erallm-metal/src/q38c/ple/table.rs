@@ -1,69 +1,36 @@
 use super::*;
 
-/// Page-aligned zero-copy mmap sub-view descriptor for Metal `new_buffer_with_bytes_no_copy`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PleMmapView {
-    /// Page-aligned (`% 16384 == 0`) byte offset into the mmap file.
-    pub page_offset: usize,
-    /// Page-aligned (`% 16384 == 0`) length covering `[data_start .. data_end)` (`< 4 GiB`).
-    pub page_len: usize,
-    /// Byte delta (`data_start - page_offset == data_start % 16384`) passed to `set_buffer` or shader.
-    pub delta: usize,
-    /// Exact payload byte length of this plane/shard.
-    pub data_len: usize,
-}
-
-impl PleMmapView {
-    pub const fn from_range(off: usize, data_len: usize) -> Self {
-        let page_offset = off & !(Q4PLES1_PAGE_ALIGN - 1);
-        let delta = off - page_offset;
-        let end_page = (off + data_len).div_ceil(Q4PLES1_PAGE_ALIGN) * Q4PLES1_PAGE_ALIGN;
-        let page_len = end_page - page_offset;
-        Self {
-            page_offset,
-            page_len,
-            delta,
-            data_len,
-        }
-    }
-}
+pub use erallm_assets::ple::PleMmapView;
 
 /// Compute `(shard_rows, num_shards)` for sharding a `codes` plane (`total_rows * code_bytes`)
 /// across `1..=8` page-aligned Metal buffers (`< 3.60 GB` each, `shard_rows` multiple of `16384` when sharded).
 pub fn plan_code_shards(total_rows: usize, code_bytes: usize) -> Result<(usize, usize), String> {
-    if total_rows > u32::MAX as usize {
-        return Err(format!(
+    use erallm_assets::ple::CodeShardPlanError;
+    erallm_assets::ple::plan_code_shards_checked(total_rows, code_bytes).map_err(|err| match err {
+        CodeShardPlanError::RowIndexOverflow { total_rows } => format!(
             "Q4PLES1 total_rows={total_rows} exceeds 32-bit shader row index limit {}",
             u32::MAX
-        ));
-    }
-    let total_codes = total_rows
-        .checked_mul(code_bytes)
-        .ok_or("plan_code_shards: total codes bytes overflow")?;
-    let shard_rows = if total_codes <= Q4PLES1_MAX_SHARD_BYTES {
-        total_rows.max(1)
-    } else {
-        let raw = Q4PLES1_MAX_SHARD_BYTES / code_bytes;
-        let aligned = (raw / Q4PLES1_PAGE_ALIGN) * Q4PLES1_PAGE_ALIGN;
-        if aligned == 0 {
-            return Err(format!(
-                "code_bytes={code_bytes} too large for page-aligned shard"
-            ));
+        ),
+        CodeShardPlanError::TotalBytesOverflow => {
+            "plan_code_shards: total codes bytes overflow".into()
         }
-        aligned
-    };
-    if (shard_rows as u64).saturating_mul(code_bytes as u64) > u32::MAX as u64 {
-        return Err(format!(
+        CodeShardPlanError::CodeBytesTooLarge { code_bytes } => {
+            format!("code_bytes={code_bytes} too large for page-aligned shard")
+        }
+        CodeShardPlanError::ShardExtentOverflow {
+            shard_rows,
+            code_bytes,
+        } => format!(
             "Q4PLES1 shard byte extent ({shard_rows} * {code_bytes}) exceeds 32-bit shader byte offset"
-        ));
-    }
-    let num_shards = total_rows.max(1).div_ceil(shard_rows);
-    if num_shards > Q4PLES1_MAX_SHARDS {
-        return Err(format!(
+        ),
+        CodeShardPlanError::TooManyShards {
+            num_shards,
+            total_rows,
+            code_bytes,
+        } => format!(
             "Q4PLES1 requires {num_shards} shards (> max {Q4PLES1_MAX_SHARDS}) for total_rows={total_rows}, code_bytes={code_bytes}"
-        ));
-    }
-    Ok((shard_rows, num_shards))
+        ),
+    })
 }
 
 /// RAM-resident O(1) mmap loader for canonical split-plane trellis-w15 PLE (`Q4PLES1\0`).

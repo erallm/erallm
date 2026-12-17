@@ -426,8 +426,40 @@ fn q4ples1_python_golden_0ulp_exact_all_four_rates() {
             "scales plane should be ~160 MB"
         );
     }
+    // Zero rows, exact 3.6 GB, one row over 3.6 GB, 8/9 shards, and Metal legacy error strings.
+    assert_eq!(plan_code_shards(0, 64).unwrap(), (1, 1));
+    let exact_rows = Q4PLES1_MAX_SHARD_BYTES / 64;
+    assert_eq!(plan_code_shards(exact_rows, 64).unwrap(), (exact_rows, 1));
+    let (sr_over, ns_over) = plan_code_shards(exact_rows + 1, 64).unwrap();
+    assert_eq!(ns_over, 2);
+    assert_eq!(sr_over % Q4PLES1_PAGE_ALIGN, 0);
+
+    let (sr_8b, _) = plan_code_shards(total_rows_35b, 128).unwrap();
+    assert_eq!(plan_code_shards(sr_8b * 8, 128).unwrap(), (sr_8b, 8));
+    let nine_rows = sr_8b * 8 + 1;
+    assert_eq!(
+        plan_code_shards(nine_rows, 128).unwrap_err(),
+        format!(
+            "Q4PLES1 requires 9 shards (> max {Q4PLES1_MAX_SHARDS}) for total_rows={nine_rows}, code_bytes=128"
+        )
+    );
+    assert_eq!(
+        plan_code_shards(1 << 20, usize::MAX).unwrap_err(),
+        "plan_code_shards: total codes bytes overflow"
+    );
+    assert_eq!(
+        plan_code_shards(2, Q4PLES1_MAX_SHARD_BYTES).unwrap_err(),
+        format!("code_bytes={Q4PLES1_MAX_SHARD_BYTES} too large for page-aligned shard")
+    );
     // Row counts exceeding u32::MAX must fail closed before shader u32 indexing.
-    assert!(plan_code_shards((u32::MAX as usize) + 1, 3).is_err());
+    let over_u32 = (u32::MAX as usize) + 1;
+    assert_eq!(
+        plan_code_shards(over_u32, 3).unwrap_err(),
+        format!(
+            "Q4PLES1 total_rows={over_u32} exceeds 32-bit shader row index limit {}",
+            u32::MAX
+        )
+    );
 }
 
 /// Recipe B: Q4PLES1 6-bpp (code_bits=768 for 35B head_dim=128; code_bits=960 for 125B head_dim=160)
