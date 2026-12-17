@@ -215,10 +215,9 @@ def run_repack(
             f"driver.run_repack requires allocation.mode='repack' with source, got {cfg.allocation.mode!r}"
         )
 
-    eff_arm, out_p, arm_dir, _ = _resolve_checked_arm_layout(
+    eff_arm, out_p, arm_dir, _, forbidden = _resolve_checked_arm_layout(
         cfg, out_dir=out_dir, arm_name=arm_name, include_pool=False
     )
-    forbidden = cfg.forbidden_write_roots()
     allowed_w = cfg.site_allowed_write_roots
     allowed_r = cfg.site_allowed_read_roots
     cand_root = cfg.launch.candidate_root

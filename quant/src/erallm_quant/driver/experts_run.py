@@ -94,10 +94,9 @@ def run_experts(
         raise ValueError(f"save_pool must be a bool, got {save_pool!r}")
     ood_per_dom = mckp._require_strict_int(ood_per_dom, "ood_per_dom", min_val=1)
 
-    eff_arm, out_p, arm_dir, pool_dir = _resolve_checked_arm_layout(
+    eff_arm, out_p, arm_dir, pool_dir, forbidden = _resolve_checked_arm_layout(
         cfg, out_dir=out_dir, arm_name=arm_name, include_pool=save_pool
     )
-    forbidden = cfg.forbidden_write_roots()
     allowed_w = cfg.site_allowed_write_roots
     allowed_r = cfg.site_allowed_read_roots
     cand_root = cfg.launch.candidate_root

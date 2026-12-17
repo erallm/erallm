@@ -570,8 +570,11 @@ def _validate_stage_b_entry(
     if not st_p.is_file():
         return None
     prev = _read_json_if_valid(mk_p)
+    if prev is None:
+        return None
     id_key, id_val = identity
-    if prev is None or prev.get(id_key) != id_val:
+    want_id = int(id_val) if id_key == "embed_bits" else id_val
+    if prev.get(id_key) != want_id:
         return None
     if "source_norms_already_folded" not in prev or bool(
         prev["source_norms_already_folded"]
@@ -688,7 +691,7 @@ def _is_stage_b_root_valid(
             stage_b_dir / "done_root.json",
             stage_b_dir / ".resume_stage_b_root.json",
         ),
-        ("embed_bits", int(embed_bits)),
+        ("embed_bits", embed_bits),
         source_norms_already_folded,
         "lm_head_calibrated",
         (want_calibrated, want_calib_seqs, want_calib_selector, want_calib_digest),

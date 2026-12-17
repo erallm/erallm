@@ -35,7 +35,9 @@ from .solver import (
     envelope_mask,
 )
 
-sha256_file = file_sha256
+
+def sha256_file(path: str | Path) -> str:
+    return file_sha256(path)
 
 
 def resolve_units_vector(

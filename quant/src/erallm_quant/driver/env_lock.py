@@ -315,12 +315,12 @@ def _resolve_checked_arm_layout(
     out_dir: str | Path,
     arm_name: str | None = None,
     include_pool: bool = False,
-) -> tuple[str, Path, Path, Path | None]:
+) -> tuple[str, Path, Path, Path | None, tuple[Path, ...]]:
     """Validate arm name, output/arm dirs, and required subdirs before lock acquisition or mkdir."""
     eff_arm = validate_safe_component(arm_name if arm_name is not None else cfg.name, "name")
     cand_root = cfg.launch.candidate_root
     allowed_w = cfg.site_allowed_write_roots
-    forbidden = cfg.forbidden_write_roots()
+    forbidden = tuple(cfg.forbidden_write_roots())
 
     def _chk(p: str | Path, field: str) -> Path:
         return check_write_path_strict(
@@ -340,7 +340,7 @@ def _resolve_checked_arm_layout(
     )
     for sub_nm in sub_names:
         _chk(arm_dir / sub_nm, f"arm_dir/{sub_nm}")
-    return eff_arm, out_p, arm_dir, (arm_dir / "pool") if include_pool else None
+    return eff_arm, out_p, arm_dir, (arm_dir / "pool") if include_pool else None, forbidden
 
 
 def _atomic_write_json(
