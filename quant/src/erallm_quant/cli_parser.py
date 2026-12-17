@@ -1,0 +1,172 @@
+"""Argument parser builder for `erallm-quant` CLI subcommands."""
+
+from __future__ import annotations
+
+import argparse
+
+from erallm_quant.config import SITE_ENV
+
+
+def _add_site_args(
+    parser: argparse.ArgumentParser, *, site_dest: str = "site", set_dest: str = "set_vars"
+) -> None:
+    parser.add_argument(
+        "--site",
+        dest=site_dest,
+        default=None,
+        help=f"Path to site profile JSON (overrides {SITE_ENV})",
+    )
+    parser.add_argument(
+        "--set",
+        dest=set_dest,
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Override a site template variable (repeatable; highest precedence)",
+    )
+
+
+def _add_calib_bundle_args(parser: argparse.ArgumentParser, *, usage_note: str) -> None:
+    parser.add_argument(
+        "--expert-calib-bundle",
+        default=None,
+        help=f"Optional expert calibration bundle JSON path ({usage_note})",
+    )
+    parser.add_argument(
+        "--dense-calib-bundle",
+        default=None,
+        help=f"Optional dense calibration bundle JSON path ({usage_note})",
+    )
+
+
+def _build_cli_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="erallm-quant", description="EraLLM in-process quantization CLI"
+    )
+    ap.add_argument("--version", action="store_true", help="print package and format info")
+    _add_site_args(ap, site_dest="top_site", set_dest="top_set_vars")
+    sub = ap.add_subparsers(dest="cmd", required=False)
+
+    p_pre = sub.add_parser("presets", help="List available public bpw presets (CPU-only)")
+    p_pre.add_argument(
+        "--presets",
+        default=None,
+        help="Path to public bpw preset registry JSON (defaults to built-in registry)",
+    )
+    p_pre.add_argument(
+        "--unified",
+        action="store_true",
+        help="List all unified policy operating points (3.3, 4.2, 5.1, 6.1 bpw)",
+    )
+    p_pre.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit preset listing as machine-readable JSON",
+    )
+    _add_site_args(p_pre)
+
+    p_val = sub.add_parser("validate", help="Validate recipe config JSON and budget invariants")
+    val_src = p_val.add_mutually_exclusive_group(required=True)
+    val_src.add_argument("--config", default=None, help="Path to recipe config JSON")
+    val_src.add_argument(
+        "--bpw",
+        type=float,
+        default=None,
+        help="Target average bits per weight (<X.Y>); resolves via the unified policy table",
+    )
+    _add_calib_bundle_args(p_val, usage_note="used with --bpw")
+    _add_site_args(p_val)
+
+    p_pl = sub.add_parser("plan", help="Emit canonical execution plan (CPU-only)")
+    pl_src = p_pl.add_mutually_exclusive_group(required=True)
+    pl_src.add_argument("--config", default=None, help="Path to recipe config JSON")
+    pl_src.add_argument(
+        "--bpw",
+        type=float,
+        default=None,
+        help="Target average bits per weight (<X.Y>); resolves via the unified policy table",
+    )
+    _add_calib_bundle_args(p_pl, usage_note="used with --bpw")
+    p_pl.add_argument("--out-dir", default=None)
+    p_pl.add_argument("--layers", default=None)
+    _add_site_args(p_pl)
+
+    p_run = sub.add_parser("run", help="Run quantization stages in process under flock")
+    src_grp = p_run.add_mutually_exclusive_group(required=True)
+    src_grp.add_argument("--config", default=None, help="Path to recipe config JSON")
+    src_grp.add_argument(
+        "--bpw",
+        type=float,
+        default=None,
+        help="Target average bits per weight (<X.Y>bpw); resolves to a measured checkpoint preset within registry tolerance (or the unified policy table with --unified)",
+    )
+    p_run.add_argument(
+        "--unified",
+        action="store_true",
+        help="Resolve --bpw through the unified schema v2 policy table (3.3, 4.2, 5.1, 6.1 bpw)",
+    )
+    p_run.add_argument(
+        "--presets",
+        default=None,
+        help="Path to public bpw preset registry JSON (used with --bpw; defaults to built-in registry)",
+    )
+    _add_calib_bundle_args(p_run, usage_note="used with --bpw --unified")
+    p_run.add_argument("--out-dir", default=None)
+    p_run.add_argument(
+        "--layers", default=None, help='Subset of layers for experts/allocate, e.g. "0,1"'
+    )
+    p_run.add_argument(
+        "--stage", default=None, choices=("experts", "allocate", "dense", "all", "export")
+    )
+    p_run.add_argument(
+        "--costs-dir",
+        default=None,
+        help="Directory of mckp_costs_L*.npz for inline --stage allocate",
+    )
+    p_run.add_argument(
+        "--fisher-summary-json",
+        default=None,
+        help="Override fisher_summary.json path for inline --stage allocate with allocation.cross_layer",
+    )
+    p_run.add_argument(
+        "--experts-dir", default=None, help="Expert codes directory for --stage export"
+    )
+    p_run.add_argument(
+        "--job-dir", default=None, help="Job staging directory for --stage dense, all, or export"
+    )
+    p_run.add_argument(
+        "--packed-experts-dir",
+        default=None,
+        help="Override the packed experts directory (perm_L*.json, experts_L*.safetensors) "
+        "for --stage dense or all",
+    )
+    p_run.add_argument(
+        "--expert-variant", default=None, help="Override expert variant for --stage export"
+    )
+    p_run.add_argument(
+        "--ple-variant", default=None, help="Override PLE variant for --stage export"
+    )
+    p_run.add_argument(
+        "--reuse-ple-bin", default=None, help="Reuse verified PLE binary for --stage export"
+    )
+    p_run.add_argument(
+        "--no-reuse-ple-bin",
+        action="store_true",
+        help="Recompress the PLE table on --stage export instead of reusing an existing file",
+    )
+    p_run.add_argument(
+        "--dry-run", action="store_true", help="Print resolved execution spec and exit"
+    )
+    p_run.add_argument("--force", action="store_true")
+    p_run.add_argument(
+        "--stop-after",
+        default=None,
+        choices=("pass1",),
+        help="Stop in-process experts run after pass 1",
+    )
+    _add_site_args(p_run)
+    return ap
+
+
+__all__ = ["_build_cli_parser"]

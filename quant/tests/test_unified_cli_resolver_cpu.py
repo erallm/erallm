@@ -1,0 +1,497 @@
+"""0-GPU regression tests for PR 3.5: unified policy CLI resolver and preflight read-root guard."""
+
+from __future__ import annotations
+
+import json
+from contextlib import nullcontext
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import pytest
+
+from erallm_quant import cli, config
+from erallm_quant.config import (
+    GRID_4PAIR_GU5TO6_DN5TO6,
+    GRID_5PAIR_GU4TO5_DN4TO6,
+    GRID_9PAIR_GU2TO4_DN2TO4,
+    GRID_9PAIR_GU3TO5_DN4TO6,
+    UNIFIED_SCHEMA_VERSION,
+)
+from erallm_quant.policy import (
+    UNIFIED_POLICY_TABLE,
+    build_unified_recipe_dict,
+    resolve_recipe,
+    resolve_unified_config,
+)
+
+
+def _make_site(
+    tmp_path: Path,
+    *,
+    name: str = "unified_cli_site",
+    include_candidate_in_read_roots: bool = True,
+) -> tuple[Path, dict[str, str]]:
+    base = tmp_path / name
+    sv = {
+        "research_root": str(base / "res"),
+        "calib_root": str(base / "cal"),
+        "lock_path": str(base / "locks" / "quant.lock"),
+        "candidate_root": str(base / "out"),
+        "cache_root": str(base / "cache"),
+    }
+    for key in ("research_root", "calib_root", "candidate_root", "cache_root"):
+        Path(sv[key]).mkdir(parents=True, exist_ok=True)
+    Path(sv["lock_path"]).parent.mkdir(parents=True, exist_ok=True)
+    read_roots = [sv["research_root"], sv["calib_root"]]
+    if include_candidate_in_read_roots:
+        read_roots.append(sv["candidate_root"])
+    site_obj = {
+        "schema_version": 1,
+        "name": name,
+        "vars": sv,
+        "allowed_read_roots": read_roots,
+        "allowed_write_roots": [sv["candidate_root"], str(base / "locks")],
+        "allowed_cache_roots": [sv["cache_root"]],
+        "allowed_lock_paths": [sv["lock_path"]],
+    }
+    sp = tmp_path / f"{name}.json"
+    sp.write_text(json.dumps(site_obj), encoding="utf-8")
+    return sp, sv
+
+
+def test_presets_unified_cli_lists_all_four_operating_points_cleanly(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(config.SITE_ENV, raising=False)
+    assert cli.main(["presets", "--unified", "--json"]) == 0
+    raw = capsys.readouterr().out
+    assert config.find_forbidden_public_terms(raw) == []
+    data = json.loads(raw)
+    assert data["schema_version"] == UNIFIED_SCHEMA_VERSION
+    assert data["requires_site"] is True
+    pts = data["operating_points"]
+    assert [p["variant"] for p in pts] == ["3.3bpw", "4.2bpw", "5.1bpw", "6.1bpw"]
+    assert [p["ple_bits"] for p in pts] == [3, 4, 5, 6]
+    assert [p["u_ref"] for p in pts] == [2384, 3136, 3584, 4480]
+    assert [p["units_run"] for p in pts] == [2384, 3072, 3584, 4480]
+    for item, spec in zip(pts, UNIFIED_POLICY_TABLE, strict=True):
+        assert item["policy_fingerprint"] == spec.fingerprint()
+
+    assert cli.main(["presets", "--unified"]) == 0
+    txt = capsys.readouterr().out
+    assert config.find_forbidden_public_terms(txt) == []
+    for variant in ("3.3bpw", "4.2bpw", "5.1bpw", "6.1bpw"):
+        assert variant in txt
+    assert "3136" in txt and "3072" in txt
+
+
+@pytest.mark.parametrize(
+    (
+        "target_bpw",
+        "exp_variant",
+        "exp_pair_grid",
+        "exp_alloc_grid",
+        "exp_u_ref",
+        "exp_units_run",
+        "exp_ple_bits",
+        "exp_ple_arm",
+        "exp_trunk_codec",
+        "exp_aux_codec",
+        "exp_bf16_prefix",
+        "exp_mtp_bpw",
+    ),
+    [
+        (
+            3.3,
+            "3.3bpw",
+            GRID_9PAIR_GU2TO4_DN2TO4,
+            GRID_9PAIR_GU2TO4_DN2TO4,
+            2384,
+            2384,
+            3,
+            "u_3p10_f3",
+            "trellis-w15",
+            "affine",
+            0,
+            3.0,
+        ),
+        (
+            4.2,
+            "4.2bpw",
+            GRID_9PAIR_GU3TO5_DN4TO6,
+            GRID_5PAIR_GU4TO5_DN4TO6,
+            3136,
+            3072,
+            4,
+            "u_4p10_f4",
+            "trellis-w15",
+            "affine",
+            0,
+            4.0,
+        ),
+        (
+            5.1,
+            "5.1bpw",
+            GRID_9PAIR_GU3TO5_DN4TO6,
+            GRID_5PAIR_GU4TO5_DN4TO6,
+            3584,
+            3584,
+            5,
+            "u_5p10_f5",
+            "affine",
+            "raw",
+            6,
+            4.0,
+        ),
+        (
+            6.1,
+            "6.1bpw",
+            GRID_4PAIR_GU5TO6_DN5TO6,
+            GRID_4PAIR_GU5TO6_DN5TO6,
+            4480,
+            4480,
+            6,
+            "u_6p10_f6",
+            "affine",
+            "raw",
+            6,
+            5.0,
+        ),
+    ],
+)
+def test_unified_cli_validate_plan_and_dry_run_bind_all_four_operating_points(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    target_bpw: float,
+    exp_variant: str,
+    exp_pair_grid: str,
+    exp_alloc_grid: str,
+    exp_u_ref: int,
+    exp_units_run: int,
+    exp_ple_bits: int,
+    exp_ple_arm: str,
+    exp_trunk_codec: str,
+    exp_aux_codec: str,
+    exp_bf16_prefix: int,
+    exp_mtp_bpw: float,
+) -> None:
+    site_p, sv = _make_site(tmp_path)
+    resolved, cfg = resolve_unified_config(target_bpw, site=site_p)
+    assert resolved.variant == exp_variant
+    assert cfg.schema_version == UNIFIED_SCHEMA_VERSION
+    assert cfg.experts.pair_grid == exp_pair_grid
+    assert cfg.effective_allocation_pair_grid() == exp_alloc_grid
+    assert cfg.experts.units_per_layer == exp_units_run
+    assert cfg.allocation.cross_layer is not None
+    assert cfg.allocation.cross_layer.u_ref == exp_u_ref
+    assert cfg.dense.ple_bits == exp_ple_bits
+    assert cfg.dense.ple_arm == exp_ple_arm
+    assert cfg.dense.trunk_codec == exp_trunk_codec
+    assert cfg.dense.aux_codec == exp_aux_codec
+    assert cfg.dense.bf16_prefix_layers == exp_bf16_prefix
+    assert cfg.dense.mtp_expert_bpw == pytest.approx(exp_mtp_bpw)
+    assert cfg.dense.norm_convention == "zero_centred"
+    assert cfg.dense.no_assemble is False
+
+    # 1. `validate --bpw`
+    assert cli.main(["validate", "--bpw", str(target_bpw), "--site", str(site_p)]) == 0
+    val_out = json.loads(capsys.readouterr().out)
+    assert val_out["ok"] is True
+    assert val_out["fingerprint"] == cfg.fingerprint()
+    assert val_out["policy_fingerprint"] == resolved.fingerprint()
+    assert val_out["policy"]["ple_bits"] == exp_ple_bits
+    assert val_out["policy"]["trunk_codec"] == exp_trunk_codec
+    assert val_out["policy"]["bf16_prefix_layers"] == exp_bf16_prefix
+    assert val_out["unified_policy"]["experts"]["u_ref"] == exp_u_ref
+    assert val_out["unified_policy"]["experts"]["units_run"] == exp_units_run
+
+    # 2. `plan --bpw`
+    assert cli.main(["plan", "--bpw", str(target_bpw), "--site", str(site_p)]) == 0
+    plan_out = json.loads(capsys.readouterr().out)
+    assert plan_out["fingerprint"] == cfg.fingerprint()
+    assert plan_out["policy_fingerprint"] == resolved.fingerprint()
+    assert plan_out["stages"] == ["experts", "export"]
+    assert plan_out["units_total"] == exp_units_run * 40
+    assert plan_out["cross_layer_u_ref"] == exp_u_ref
+    assert plan_out["cross_layer_units_total"] == exp_u_ref * 40
+
+    # 3. `run --bpw <X.Y> --unified --stage all --dry-run` (redacted public payload)
+    out_ckpt = Path(sv["candidate_root"]) / f"ckpt_{exp_variant}"
+    assert (
+        cli.main(
+            [
+                "run",
+                "--bpw",
+                str(target_bpw),
+                "--unified",
+                "--site",
+                str(site_p),
+                "--out-dir",
+                str(out_ckpt),
+                "--stage",
+                "all",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    dry_raw = capsys.readouterr().out
+    assert config.find_forbidden_public_terms(dry_raw) == []
+    assert exp_ple_arm not in dry_raw
+    dry = json.loads(dry_raw)
+    assert dry["variant"] == exp_variant
+    assert dry["preset_id"] == exp_variant
+    assert dry["inprocess_stages"] == ["experts", "export"]
+    assert dry["fingerprint"] == cfg.fingerprint()
+    assert dry["policy_fingerprint"] == resolved.fingerprint()
+    assert "expert_variant" not in dry["inprocess_export"]
+    assert "ple_variant" not in dry["inprocess_export"]
+    assert dry["inprocess_export"]["policy"]["ple_bits"] == exp_ple_bits
+    assert dry["inprocess_export"]["policy"]["trunk_codec"] == exp_trunk_codec
+    assert dry["inprocess_export"]["policy"]["bf16_prefix_layers"] == exp_bf16_prefix
+    assert dry["inprocess_export"]["reuse_ple_configured"] is False
+
+
+def test_unified_cli_calib_bundles_and_determinism(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    site_p, sv = _make_site(tmp_path)
+    exp_b = Path(sv["calib_root"]) / "exp.bundle.json"
+    den_b = Path(sv["calib_root"]) / "den.bundle.json"
+    exp_b.write_text("{}", encoding="utf-8")
+    den_b.write_text("{}", encoding="utf-8")
+
+    # Deterministic dict & fingerprint across repeated calls.
+    pol = resolve_recipe(3.3)
+    d1 = build_unified_recipe_dict(
+        pol, expert_calib_bundle=str(exp_b), dense_calib_bundle=str(den_b)
+    )
+    d2 = build_unified_recipe_dict(
+        pol, expert_calib_bundle=str(exp_b), dense_calib_bundle=str(den_b)
+    )
+    assert d1 == d2
+
+    assert (
+        cli.main(
+            [
+                "validate",
+                "--bpw",
+                "3.3",
+                "--expert-calib-bundle",
+                str(exp_b),
+                "--dense-calib-bundle",
+                str(den_b),
+                "--site",
+                str(site_p),
+            ]
+        )
+        == 0
+    )
+    v1 = json.loads(capsys.readouterr().out)
+    assert (
+        cli.main(
+            [
+                "validate",
+                "--bpw",
+                "3.3",
+                "--site",
+                str(site_p),
+            ]
+        )
+        == 0
+    )
+    v2 = json.loads(capsys.readouterr().out)
+    assert v1["fingerprint"] != v2["fingerprint"]
+    assert v1["policy_fingerprint"] == v2["policy_fingerprint"]
+
+
+def test_v2_atomic_all_preflight_rejects_disallowed_experts_read_root(tmp_path: Path) -> None:
+    """Preflight fails in --dry-run / build_launch_spec before GPU work if candidate_root is not readable."""
+    site_no_read, sv = _make_site(
+        tmp_path, name="no_cand_read", include_candidate_in_read_roots=False
+    )
+    out_ckpt = Path(sv["candidate_root"]) / "ckpt_3p3_v2"
+    with pytest.raises(ValueError, match=r"experts_dir.*outside site allowed_read_roots"):
+        cli.main(
+            [
+                "run",
+                "--bpw",
+                "3.3",
+                "--unified",
+                "--site",
+                str(site_no_read),
+                "--out-dir",
+                str(out_ckpt),
+                "--stage",
+                "all",
+                "--dry-run",
+            ]
+        )
+
+
+def test_unified_cli_rejects_invalid_flag_combinations_and_unsupported_bpw(tmp_path: Path) -> None:
+    site_p, sv = _make_site(tmp_path)
+    cfg_p = tmp_path / "r.json"
+    cfg_p.write_text(json.dumps(build_unified_recipe_dict(resolve_recipe(3.3))), encoding="utf-8")
+
+    bad_invocations: list[list[str]] = [
+        ["presets", "--unified", "--presets", str(cfg_p)],
+        ["run", "--config", str(cfg_p), "--unified", "--site", str(site_p), "--dry-run"],
+        ["run", "--bpw", "3.3", "--unified", "--presets", str(cfg_p), "--site", str(site_p)],
+        [
+            "run",
+            "--config",
+            str(cfg_p),
+            "--expert-calib-bundle",
+            f"{sv['calib_root']}/b.json",
+            "--site",
+            str(site_p),
+            "--dry-run",
+        ],
+        [
+            "run",
+            "--bpw",
+            "4.2",
+            "--expert-calib-bundle",
+            f"{sv['calib_root']}/b.json",
+            "--site",
+            str(site_p),
+            "--dry-run",
+        ],
+        [
+            "validate",
+            "--config",
+            str(cfg_p),
+            "--dense-calib-bundle",
+            f"{sv['calib_root']}/b.json",
+            "--site",
+            str(site_p),
+        ],
+    ]
+    for argv in bad_invocations:
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main(argv)
+        assert exc_info.value.code == 2
+
+    with pytest.raises(ValueError, match="Unsupported target_bpw"):
+        cli.main(["validate", "--bpw", "3.75", "--site", str(site_p)])
+
+    # Bundle path outside site allowed_read_roots fails closed at config parse time.
+    outside_b = tmp_path / "outside.bundle.json"
+    outside_b.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="outside site allowed_read_roots"):
+        cli.main(
+            [
+                "validate",
+                "--bpw",
+                "3.3",
+                "--expert-calib-bundle",
+                str(outside_b),
+                "--site",
+                str(site_p),
+            ]
+        )
+
+
+def test_v2_atomic_all_rejects_out_dir_inside_job_dir_and_packed_experts_dir(
+    tmp_path: Path,
+) -> None:
+    site_p, sv = _make_site(tmp_path)
+    job_dir = Path(sv["candidate_root"]) / "shared_job"
+    out_inside = job_dir / "experts"
+    with pytest.raises(ValueError, match="must not be inside job_dir"):
+        cli.main(
+            [
+                "run",
+                "--bpw",
+                "4.2",
+                "--unified",
+                "--site",
+                str(site_p),
+                "--job-dir",
+                str(job_dir),
+                "--out-dir",
+                str(out_inside),
+                "--stage",
+                "all",
+                "--dry-run",
+            ]
+        )
+
+    out_ok = Path(sv["candidate_root"]) / "ckpt_42"
+    with pytest.raises(ValueError, match="--packed-experts-dir is unsupported with unified atomic"):
+        cli.main(
+            [
+                "run",
+                "--bpw",
+                "4.2",
+                "--unified",
+                "--site",
+                str(site_p),
+                "--out-dir",
+                str(out_ok),
+                "--packed-experts-dir",
+                f"{sv['research_root']}/stage_a_4.2bpw",
+                "--stage",
+                "all",
+                "--dry-run",
+            ]
+        )
+
+
+def test_unified_cli_run_dispatches_atomic_all_and_redacts_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    site_p, sv = _make_site(tmp_path)
+    resolved = resolve_recipe(4.2)
+    out_ckpt = Path(sv["candidate_root"]) / "u_4p10_f4_ckpt"
+    lock_calls = 0
+
+    def _fake_lock(_cfg: Any) -> Any:
+        nonlocal lock_calls
+        lock_calls += 1
+        return nullcontext()
+
+    with (
+        mock.patch.object(cli.driver, "acquire_site_lock", side_effect=_fake_lock),
+        mock.patch.object(
+            cli.driver, "run_experts", return_value={"backends": {"triton": 2}}
+        ) as m_exp,
+        mock.patch.object(
+            cli.driver,
+            "run_export",
+            return_value={"stage_d": {"verdict": "PASS"}, "backends": {"cuda": 1}},
+        ) as m_ex,
+    ):
+        rc = cli.main(
+            [
+                "run",
+                "--bpw",
+                "4.2",
+                "--unified",
+                "--site",
+                str(site_p),
+                "--out-dir",
+                str(out_ckpt),
+                "--stage",
+                "all",
+            ]
+        )
+    assert rc == 0
+    assert lock_calls == 1
+    assert m_exp.call_count == 1 and m_ex.call_count == 1
+    assert m_exp.call_args.kwargs["acquire_lock"] is False
+    assert m_ex.call_args.kwargs["acquire_lock"] is False
+    raw = capsys.readouterr().out
+    assert config.find_forbidden_public_terms(raw) == []
+    assert "u_4p10_f4" not in raw
+    res = json.loads(raw)
+    assert res["ok"] is True
+    assert res["variant"] == "4.2bpw"
+    assert res["preset_id"] == "4.2bpw"
+    assert res["policy_fingerprint"] == resolved.fingerprint()
+    assert res["stages"] == ["experts", "export"]
+    assert res["verdict"] == "PASS"
+    assert res["out_dir"] == "<redacted>"

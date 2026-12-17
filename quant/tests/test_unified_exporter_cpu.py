@@ -588,7 +588,7 @@ def test_calib_bundle_wiring_and_v2_atomic_all_cli_dispatch(
                 "schema_version": 1,
                 "name": "s2",
                 "vars": sv,
-                "allowed_read_roots": [sv["research_root"], sv["calib_root"]],
+                "allowed_read_roots": [sv["research_root"], sv["calib_root"], sv["candidate_root"]],
                 "allowed_write_roots": [sv["candidate_root"], str(base / "locks")],
                 "allowed_cache_roots": [sv["cache_root"]],
                 "allowed_lock_paths": [sv["lock_path"]],
