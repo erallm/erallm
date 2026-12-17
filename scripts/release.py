@@ -320,13 +320,73 @@ def _replace_once(text: str, pattern: str, repl: str, label: str) -> str:
     return text[: m.start()] + m.expand(repl) + text[m.end() :]
 
 
+def _toml_table_ranges(text: str) -> list[tuple[str, int, int]]:
+    """Return `(table_name, body_start, body_end)` for top-level TOML table headers."""
+    ranges: list[tuple[str, int, int]] = []
+    delim: str | None = None
+    depth = 0
+    cur_name: str | None = None
+    cur_start = 0
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        line_start = pos
+        pos += len(line)
+        if delim is None and depth == 0:
+            hm = re.match(r"^\s*(\[\[?)(.+?)(\]\]?)\s*(?:#.*)?$", line)
+            if hm and len(hm.group(1)) == len(hm.group(3)):
+                if cur_name is not None:
+                    ranges.append((cur_name, cur_start, line_start))
+                cur_name = hm.group(2).strip()
+                cur_start = pos
+                continue
+        i, n = 0, len(line)
+        while i < n:
+            ch = line[i]
+            if delim is not None:
+                if delim in ('"""', "'''"):
+                    if delim == '"""' and ch == "\\":
+                        i += 2
+                        continue
+                    if line.startswith(delim, i):
+                        end_q = i + 3
+                        while end_q < n and line[end_q] == delim[0] and end_q - i < 5:
+                            end_q += 1
+                        delim = None
+                        i = end_q
+                        continue
+                elif delim == '"':
+                    if ch == "\\":
+                        i += 2
+                        continue
+                    if ch == '"':
+                        delim = None
+                elif ch == "'":
+                    delim = None
+                i += 1
+                continue
+            if ch == "#":
+                break
+            if line.startswith('"""', i) or line.startswith("'''", i):
+                delim = line[i : i + 3]
+                i += 3
+                continue
+            if ch in ('"', "'"):
+                delim = ch
+            elif ch in "[{":
+                depth += 1
+            elif ch in "]}" and depth > 0:
+                depth -= 1
+            i += 1
+    if cur_name is not None:
+        ranges.append((cur_name, cur_start, len(text)))
+    return ranges
+
+
 def _replace_toml_section_once(text: str, section: str, pattern: str, repl: str, label: str) -> str:
-    hdrs = list(re.finditer(rf"^\[{re.escape(section)}\](?:\s*(?:#.*)?)?$", text, re.MULTILINE))
-    if len(hdrs) != 1:
-        raise ValueError(f"{label}: expected 1 `[{section}]` section, found {len(hdrs)}")
-    start = hdrs[0].end()
-    nxt = re.search(r"^\[", text[start:], re.MULTILINE)
-    end = start + nxt.start() if nxt else len(text)
+    sec_ranges = [(s, e) for name, s, e in _toml_table_ranges(text) if name == section]
+    if len(sec_ranges) != 1:
+        raise ValueError(f"{label}: expected 1 `[{section}]` section, found {len(sec_ranges)}")
+    start, end = sec_ranges[0]
     return text[:start] + _replace_once(text[start:end], pattern, repl, label) + text[end:]
 
 
@@ -352,7 +412,7 @@ def _plan_manifest_edits(root: Path, new_ver: SemVer, release_date: str) -> dict
         pp_txt = _replace_toml_section_once(
             (root / rel).read_text(encoding="utf-8"),
             "project",
-            r'^(version\s*=\s*")[^"]+(")',
+            r'^(\s*version\s*=\s*")[^"]+(")',
             v_repl,
             f"{rel} [project].version",
         )
