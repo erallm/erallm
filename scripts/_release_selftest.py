@@ -255,12 +255,25 @@ def run_self_test(rel_mod: Any) -> int:
             lambda: rel_mod.extract_init_version('__version__ = "0.1.0"\nfrom x import *\n', "m"),
             "non-literal or dynamic",
         )
-        # Duplicate top-level CITATION.cff version key must fail check_repo and parse_citation_version.
+        # Duplicate top-level CITATION.cff version key (bare or quoted) must fail; apostrophes
+        # inside plain YAML scalars must pass.
         _expect_val_err(
             lambda: rel_mod.parse_citation_version(
                 'version: "0.1.0"\nversion: "0.1.0"\n', "CITATION.cff"
             ),
             "duplicate top-level key",
+        )
+        _expect_val_err(
+            lambda: rel_mod.parse_citation_version(
+                '"version": "0.1.3"\nversion: "0.1.0"\n', "CITATION.cff"
+            ),
+            "duplicate top-level key",
+        )
+        assert (
+            rel_mod.parse_citation_version(
+                'message: Please cite the project\'s authors.\nversion: "0.1.0"\n', "CITATION.cff"
+            )
+            == "0.1.0"
         )
         # Annotated literal __version__: str = "0.1.0" succeeds through both check and prepare.
         eval_init.write_text('__version__: str = "0.1.0"\n', encoding="utf-8")

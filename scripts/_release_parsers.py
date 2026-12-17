@@ -124,20 +124,25 @@ def _parse_citation_top_level(text: str, label: str) -> dict[str, tuple[int, int
         if not body.strip() or body.lstrip().startswith("#"):
             continue
         if body[0] in " \t":
-            quote = _scan_yaml_quote(body, None)
+            ind_s = body.lstrip(" \t")
+            if ind_s.startswith(("'", '"')):
+                quote = _scan_yaml_quote(ind_s, None)
             continue
-        m = re.match(r"^([A-Za-z0-9_-]+)[ \t]*:(.*)$", body)
+        m = re.match(r'^(?:([A-Za-z0-9_-]+)|"([^"\\\r\n]+)"|\'([^\'\r\n]+)\')[ \t]*:(.*)$', body)
         if not m:
-            quote = _scan_yaml_quote(body, None)
+            if body.startswith(("'", '"')):
+                quote = _scan_yaml_quote(body, None)
             continue
-        key, rest = m.group(1), m.group(2)
+        key = m.group(1) or m.group(2) or m.group(3)
+        assert key is not None
+        rest = m.group(4)
         if key in fields:
             raise ValueError(f"{label}: duplicate top-level key `{key}`")
         fields[key] = (line_start, pos, rest)
         stripped = rest.lstrip(" \t")
         if re.match(r"^[|>][+-]?\d*[+-]?(?:[ \t]*(?:#.*)?)?$", stripped):
             in_block = True
-        else:
+        elif stripped.startswith(("'", '"')):
             quote = _scan_yaml_quote(stripped, None)
     if quote is not None:
         raise ValueError(f"{label}: unterminated quoted scalar")
