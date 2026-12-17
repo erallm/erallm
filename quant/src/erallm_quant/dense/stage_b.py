@@ -149,10 +149,18 @@ def run_stage_b_trunk_and_assembly(
     calib_read_roots: Iterable[str | Path] | None = None,
 ) -> dict[str, Any]:
     """Stage B: per-layer resumable dense STQ-K6 + affine (RTN or GPTQ) + BF16 + MTP + final sharded assembly."""
-    allowed_read_roots = tuple(allowed_read_roots)
-    allowed_write_roots = tuple(allowed_write_roots)
-    allowed_cache_roots = tuple(allowed_cache_roots)
-    calib_read_roots = None if calib_read_roots is None else tuple(calib_read_roots)
+    _seen_roots: dict[int, tuple[str | Path, ...]] = {}
+
+    def _mat(it: Iterable[str | Path]) -> tuple[str | Path, ...]:
+        k = id(it)
+        if k not in _seen_roots:
+            _seen_roots[k] = tuple(it)
+        return _seen_roots[k]
+
+    allowed_read_roots = _mat(allowed_read_roots)
+    allowed_write_roots = _mat(allowed_write_roots)
+    allowed_cache_roots = _mat(allowed_cache_roots)
+    calib_read_roots = None if calib_read_roots is None else _mat(calib_read_roots)
     dev_t = torch_mod.device(device)
     hessian._check_cuda_tf32_off(dev_t)
     stage_b_dir = export._check_write_roots(Path(job_dir) / "stage_b", allowed_write_roots)

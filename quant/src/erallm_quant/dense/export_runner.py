@@ -311,9 +311,17 @@ def run_export_inprocess(
 ) -> dict[str, Any]:
     """Run full native `erallm-checkpoint` v1 export in process (Stages A, B, C, manifest, Stage D)."""
     torch = require_torch()
-    allowed_read_roots = tuple(allowed_read_roots)
-    allowed_write_roots = tuple(allowed_write_roots)
-    allowed_cache_roots = tuple(allowed_cache_roots)
+    _seen_roots: dict[int, tuple[str | Path, ...]] = {}
+
+    def _mat(it: Iterable[str | Path]) -> tuple[str | Path, ...]:
+        k = id(it)
+        if k not in _seen_roots:
+            _seen_roots[k] = tuple(it)
+        return _seen_roots[k]
+
+    allowed_read_roots = _mat(allowed_read_roots)
+    allowed_write_roots = _mat(allowed_write_roots)
+    allowed_cache_roots = _mat(allowed_cache_roots)
 
     validate_safe_component(expert_arm, "expert_arm")
     validate_safe_component(ple_arm, "ple_arm")

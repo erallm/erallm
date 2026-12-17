@@ -302,6 +302,7 @@ def test_upfront_ple_width_validation_blocks_before_stage_a_and_stage_b(tmp_path
 
 def test_stage_b_calib_bundle_zero_seqs_and_read_root_isolation(tmp_path: Path) -> None:
     """Stage B rejects calib_bundle with calib_seqs=0 and enforces unextended calib_read_roots."""
+    from erallm_quant.dense.export_runner import run_export_inprocess
     from erallm_quant.dense.stage_b import run_stage_b_trunk_and_assembly
 
     site_ro = tmp_path / "site_ro"
@@ -427,8 +428,6 @@ def test_stage_b_calib_bundle_zero_seqs_and_read_root_isolation(tmp_path: Path) 
         ),
         pytest.raises(RuntimeError, match="stop_after_sb_capture"),
     ):
-        from erallm_quant.dense.export_runner import run_export_inprocess
-
         run_export_inprocess(
             bf16_dir=bf16_dir,
             infra_dir=site_ro,
@@ -444,3 +443,58 @@ def test_stage_b_calib_bundle_zero_seqs_and_read_root_isolation(tmp_path: Path) 
             calib_bundle=bundle_in_job,
         )
     assert captured["calib_read_roots"] == (site_ro,)
+
+    # 5. Same generator object shared across root arguments must not exhaust later arguments.
+    shared_ro = (r for r in (site_ro,))
+    with (
+        mock.patch("erallm_quant.dense.stage_b.compute_bf16_resume_sig", return_value="0" * 16),
+        pytest.raises(ValueError, match="outside site allowed_read_roots"),
+    ):
+        run_stage_b_trunk_and_assembly(
+            model_dir=bf16_dir,
+            out_dir=job_rw / "out",
+            job_dir=job_rw,
+            stage_a_dir=sa_dir,
+            cfg={"num_hidden_layers": 1},
+            src_cfg={},
+            expert_arm="exp",
+            ple_arm="u_4p10_f4",
+            embed_bits=8,
+            mtp_expert_bpw=4.0,
+            mtp_layer0_dense="stq_k6",
+            max_shard_gb=4.0,
+            torch_mod=fake_torch,
+            device="cpu",
+            calib_seqs=2,
+            public_kld_npz=pub_npz,
+            allowed_read_roots=shared_ro,
+            allowed_write_roots=(job_rw,),
+            calib_bundle=bundle_in_job,
+            calib_read_roots=shared_ro,
+        )
+    shared_ex = (r for r in (site_ro, job_rw))
+    captured.clear()
+    with (
+        mock.patch("erallm_quant.dense.export_runner.require_torch", return_value=fake_torch_ex),
+        mock.patch("erallm_quant.dense.export_runner.run_stage_a_experts", return_value={}),
+        mock.patch(
+            "erallm_quant.dense.export_runner.run_stage_b_trunk_and_assembly",
+            side_effect=_capture_sb,
+        ),
+        pytest.raises(RuntimeError, match="stop_after_sb_capture"),
+    ):
+        run_export_inprocess(
+            bf16_dir=bf16_dir,
+            infra_dir=site_ro,
+            wave3_experts_dir=w3_dir,
+            job_dir=job_rw / "job_gen2",
+            out_dir=job_rw / "out_gen2",
+            expert_arm="exp",
+            ple_arm="u_4p10_f4",
+            device="cpu",
+            validate_35b_geometry=False,
+            allowed_read_roots=shared_ex,
+            allowed_write_roots=shared_ex,
+            calib_bundle=bundle_in_job,
+        )
+    assert captured["calib_read_roots"] == (site_ro, job_rw)
