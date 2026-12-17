@@ -6,8 +6,9 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,15 @@ from erallm_format import open_checkpoint
 SUPPORTED_TASKS = frozenset({"gsm8k", "ifeval", "mmlu"})
 PROMPT_MODES = frozenset({"ids", "rendered"})
 SERVER_PROFILES = ("erallm", "llama-server", "tabbyapi")
+RUN_RECORD_SCHEMA_VERSION = 1
+SCORE_SUMMARY_SCHEMA_VERSION = 1
 U32_MAX = (1 << 32) - 1
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _MMLU_LETTERS = tuple("ABCDEFGHIJ")
+_GSM8K_GOLD_RE = re.compile(
+    r"^(?:[+-]?\s*\$?|\$\s*[+-]?)\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$"
+    r"|^(?:[+-]?\s*\$?|\$\s*[+-]?)\s*\.\d+$"
+)
 
 
 def reject_nonfinite(token: str) -> Any:
@@ -89,18 +96,24 @@ def parse_gsm8k_gold(raw: Any, *, context: str) -> float:
     if isinstance(raw, (int, float)):
         val = float(raw)
     elif isinstance(raw, str):
-        cleaned = raw.strip().replace(",", "").replace("$", "")
-        if not cleaned:
+        trimmed = raw.strip()
+        if not trimmed:
             raise ValueError(f"{context}: gsm8k gold must be non-empty")
+        if not _GSM8K_GOLD_RE.match(trimmed):
+            raise ValueError(f"{context}: invalid gsm8k gold {raw!r}")
+        cleaned = re.sub(r"\s+", "", trimmed.replace(",", "").replace("$", ""))
         try:
-            val = float(cleaned)
-        except ValueError as exc:
+            dec = Decimal(cleaned)
+        except InvalidOperation as exc:
             raise ValueError(f"{context}: invalid gsm8k gold {raw!r}") from exc
+        if not dec.is_finite():
+            raise ValueError(f"{context}: gsm8k gold must be finite, got {raw!r}")
+        val = float(dec)
     else:
         raise ValueError(f"{context}: gsm8k gold must be str or number, got {type(raw).__name__}")
     if not math.isfinite(val):
         raise ValueError(f"{context}: gsm8k gold must be finite, got {raw!r}")
-    return val
+    return 0.0 if val == 0.0 else val
 
 
 def normalize_mmlu_gold(
@@ -266,6 +279,43 @@ class PackManifest:
         }
 
 
+def _normalize_float(val: float) -> float:
+    f = float(val)
+    return 0.0 if f == 0.0 else f
+
+
+def compute_run_fingerprint(
+    *,
+    schema_version: int,
+    pack_sha256: str,
+    model: str,
+    server_profile: str,
+    prompt_mode: str,
+    max_tokens: int,
+    temperature: float,
+    top_p: float,
+    seed: int,
+    stop: Sequence[str],
+) -> str:
+    """Compute canonical SHA-256 hex digest binding pack, model, profile, and decoding."""
+    payload = {
+        "schema_version": schema_version,
+        "pack_sha256": pack_sha256.lower(),
+        "model": model,
+        "server_profile": server_profile,
+        "prompt_mode": prompt_mode,
+        "max_tokens": max_tokens,
+        "temperature": _normalize_float(temperature),
+        "top_p": _normalize_float(top_p),
+        "seed": seed,
+        "stop": list(stop),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
+    return hashlib.sha256(encoded).hexdigest()
+
+
 @dataclass(frozen=True)
 class RunRecord:
     """Single item completion record emitted to resume-safe JSONL."""
@@ -285,9 +335,15 @@ class RunRecord:
     model: str | None = None
     seed: int | None = None
     temperature: float | None = None
+    schema_version: int = RUN_RECORD_SCHEMA_VERSION
+    pack_sha256: str | None = None
+    top_p: float | None = None
+    stop: tuple[str, ...] | None = None
+    run_fingerprint: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
+            "schema_version": self.schema_version,
             "id": self.id,
             "text": self.text,
             "finish_reason": self.finish_reason,
@@ -296,22 +352,23 @@ class RunRecord:
             "max_tokens": self.max_tokens,
             "wall_s": self.wall_s,
         }
-        if self.index is not None:
-            out["index"] = self.index
-        if self.request_id is not None:
-            out["request_id"] = self.request_id
-        if self.timings is not None:
-            out["timings"] = self.timings
-        if self.prompt_mode is not None:
-            out["prompt_mode"] = self.prompt_mode
-        if self.server_profile is not None:
-            out["server_profile"] = self.server_profile
-        if self.model is not None:
-            out["model"] = self.model
-        if self.seed is not None:
-            out["seed"] = self.seed
-        if self.temperature is not None:
-            out["temperature"] = self.temperature
+        optional: tuple[tuple[str, Any], ...] = (
+            ("index", self.index),
+            ("request_id", self.request_id),
+            ("timings", self.timings),
+            ("pack_sha256", self.pack_sha256),
+            ("prompt_mode", self.prompt_mode),
+            ("server_profile", self.server_profile),
+            ("model", self.model),
+            ("seed", self.seed),
+            ("temperature", self.temperature),
+            ("top_p", self.top_p),
+            ("stop", list(self.stop) if self.stop is not None else None),
+            ("run_fingerprint", self.run_fingerprint),
+        )
+        for key, val in optional:
+            if val is not None:
+                out[key] = val
         return out
 
 
@@ -330,7 +387,7 @@ class ScoreSummary:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema_version": 1,
+            "schema_version": SCORE_SUMMARY_SCHEMA_VERSION,
             "task": self.task,
             "subject_id": self.subject_id,
             "n": self.n,
@@ -343,6 +400,12 @@ class ScoreSummary:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> ScoreSummary:
+        sv = raw.get("schema_version")
+        if isinstance(sv, bool) or not isinstance(sv, int) or sv != SCORE_SUMMARY_SCHEMA_VERSION:
+            raise ValueError(
+                f"ScoreSummary requires exact schema_version == {SCORE_SUMMARY_SCHEMA_VERSION}, "
+                f"got {sv!r}"
+            )
         task = raw.get("task")
         subject_id = raw.get("subject_id")
         n = raw.get("n")
@@ -361,22 +424,50 @@ class ScoreSummary:
             raise ValueError("ScoreSummary requires 'metrics' and 'diagnostics' mappings")
         if not isinstance(per_item, Mapping) or not isinstance(item_ids, list):
             raise ValueError("ScoreSummary requires 'per_item' mapping and 'item_ids' list")
-        if len(item_ids) != n or not all(isinstance(x, str) and x for x in item_ids):
+        if not isinstance(grader_versions, Mapping) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in grader_versions.items()
+        ):
+            raise ValueError("ScoreSummary 'grader_versions' must be a str->str mapping")
+        if len(item_ids) != n or not all(isinstance(x, str) and x.strip() for x in item_ids):
             raise ValueError("ScoreSummary 'item_ids' must be a list of n non-empty strings")
+
+        parsed_metrics: dict[str, float] = {}
+        for k, v in metrics.items():
+            if (
+                not isinstance(k, str)
+                or not k.strip()
+                or isinstance(v, bool)
+                or not isinstance(v, (int, float))
+                or not math.isfinite(float(v))
+            ):
+                raise ValueError(f"ScoreSummary metrics[{k!r}] must be a finite number, got {v!r}")
+            parsed_metrics[k] = float(v)
+
         parsed_per_item: dict[str, list[int]] = {}
         for k, v in per_item.items():
-            if not isinstance(k, str) or not isinstance(v, list) or len(v) != n:
+            if not isinstance(k, str) or not k.strip() or not isinstance(v, list) or len(v) != n:
                 raise ValueError(f"ScoreSummary per_item[{k!r}] must have length {n}")
-            parsed_per_item[k] = [int(x) for x in v]
+            bin_vals: list[int] = []
+            for idx, x in enumerate(v):
+                if isinstance(x, bool):
+                    bin_vals.append(int(x))
+                elif isinstance(x, int) and x in (0, 1):
+                    bin_vals.append(x)
+                else:
+                    raise ValueError(
+                        f"ScoreSummary per_item[{k!r}][{idx}] must be binary "
+                        f"(bool or exact int 0/1), got {x!r}"
+                    )
+            parsed_per_item[k] = bin_vals
         return cls(
             task=task,
             subject_id=subject_id,
             n=n,
-            metrics={str(k): float(v) for k, v in metrics.items()},
+            metrics=parsed_metrics,
             diagnostics=dict(diagnostics),
             per_item=parsed_per_item,
             item_ids=list(item_ids),
-            grader_versions={str(k): str(v) for k, v in dict(grader_versions).items()},
+            grader_versions=dict(grader_versions),
         )
 
 

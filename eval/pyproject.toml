@@ -27,12 +27,6 @@ dependencies = [
     "numpy>=1.26",
 ]
 
-[project.optional-dependencies]
-ifeval = [
-    "evalscope>=1.15.1",
-    "langdetect>=1.0.9",
-]
-
 [project.scripts]
 erallm-eval = "erallm_eval.cli:main"
 

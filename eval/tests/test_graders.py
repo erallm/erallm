@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from erallm_eval import (
+    ScoreSummary,
     classify_truncation,
     detect_repetition_loop,
     extract_gsm8k_answer,
@@ -109,14 +110,40 @@ def test_inspect_checkpoint_manifest_via_erallm_format() -> None:
 
 def test_gsm8k_extractor_and_grader(tmp_path: Path) -> None:
     assert extract_gsm8k_answer("Step 1... #### 1,234.50.") == (pytest.approx(1234.5), "hash")
+    assert extract_gsm8k_answer("#### -1,234.50") == (pytest.approx(-1234.5), "hash")
+    assert extract_gsm8k_answer("#### -.5") == (pytest.approx(-0.5), "hash")
+    assert extract_gsm8k_answer("#### .5") == (pytest.approx(0.5), "hash")
+    assert extract_gsm8k_answer("#### $42") == (pytest.approx(42.0), "hash")
     assert extract_gsm8k_answer("Debt: #### -$42.00") == (pytest.approx(-42.0), "hash")
     assert extract_gsm8k_answer("Debt: #### $-15") == (pytest.approx(-15.0), "hash")
     assert extract_gsm8k_answer(r"So we get \boxed{\text{$104}}") == (pytest.approx(104.0), "boxed")
+    assert extract_gsm8k_answer(r"So we get \boxed{-.5}") == (pytest.approx(-0.5), "boxed")
     assert extract_gsm8k_answer("Therefore the answer is 99.") == (
         pytest.approx(99.0),
         "fallback_last_num",
     )
-    assert extract_gsm8k_answer("No numbers here at all.") == (None, "parse_fail")
+    assert extract_gsm8k_answer("Therefore the answer is -.5.") == (
+        pytest.approx(-0.5),
+        "fallback_last_num",
+    )
+    assert extract_gsm8k_answer("Therefore the answer is .5.") == (
+        pytest.approx(0.5),
+        "fallback_last_num",
+    )
+    # Unsupported/malformed trailing expressions & fractions must fail closed (never partial-match)
+    for bad_gsm in (
+        "#### 1/2",
+        "#### 3 1/2",
+        "#### 1 + 2",
+        "#### 5x",
+        "#### +-5",
+        r"\boxed{1/2}",
+        "The ratio is 1/2.",
+        "Mixed number 3 1/2.",
+        "Expression 5x.",
+        "No numbers here at all.",
+    ):
+        assert extract_gsm8k_answer(bad_gsm) == (None, "parse_fail"), bad_gsm
 
     pack = tmp_path / "gsm.jsonl"
     _write_jsonl(
@@ -178,15 +205,36 @@ def test_gsm8k_extractor_and_grader(tmp_path: Path) -> None:
 
 def test_mmlu_generative_extractor_and_grader(tmp_path: Path) -> None:
     assert extract_mmlu_answer("Reasoning... #### C") == ("C", "explicit")
-    assert extract_mmlu_answer(r"Therefore \boxed{B}.") == ("B", "explicit")
+    assert extract_mmlu_answer(r"Therefore \boxed{D}.") == ("D", "explicit")
+    assert extract_mmlu_answer("The answer is (B).") == ("B", "explicit")
+    assert extract_mmlu_answer("Answer: C") == ("C", "explicit")
+    assert extract_mmlu_answer("Final answer: E.", valid_choices=tuple("ABCDEFGHIJ")) == (
+        "E",
+        "explicit",
+    )
     assert extract_mmlu_answer("The final answer is **D**.") == ("D", "explicit")
     assert extract_mmlu_answer("A") == ("A", "standalone")
     assert extract_mmlu_answer("B) Mitosis is the process.") == ("B", "standalone")
-    assert extract_mmlu_answer("Eliminating others leaves D as correct.") == (
+    assert extract_mmlu_answer("Eliminating others leaves (D) as correct.") == (
         "D",
         "fallback_letter",
     )
-    assert extract_mmlu_answer("cannot decide") == (None, "parse_fail")
+    assert extract_mmlu_answer("Therefore, D.") == ("D", "fallback_letter")
+
+    # False-positive regressions: indefinite article "a", sentence-initial "A <word>", prose letters
+    for bad_mmlu in (
+        "The answer is a type of animal.",
+        "The answer is A type of animal.",
+        "A reasonable explanation exists.",
+        "First note. A reasonable explanation exists.",
+        "Answer: a dog",
+        "Vitamin B is essential for metabolism.",
+        "cannot decide",
+    ):
+        assert extract_mmlu_answer(bad_mmlu) == (None, "parse_fail"), bad_mmlu
+    assert extract_mmlu_answer(
+        "I think this cannot be determined.", valid_choices=tuple("ABCDEFGHIJ")
+    ) == (None, "parse_fail")
 
     # 10-choice MMLU-Pro support
     assert extract_mmlu_answer("The answer is (I).", valid_choices=tuple("ABCDEFGHIJ")) == (
@@ -216,7 +264,7 @@ def test_mmlu_generative_extractor_and_grader(tmp_path: Path) -> None:
             },
             {
                 "id": "m2",
-                "text": "Clearly A matches.",
+                "text": "Clearly option A matches.",
                 "finish_reason": "stop",
                 "completion_tokens": 10,
                 "max_tokens": 128,
@@ -318,7 +366,9 @@ def test_ifeval_missing_extra_raises_clean_import_error(
         return real_import(name, package)
 
     monkeypatch.setattr(importlib, "import_module", fake_import)
-    with pytest.raises(ImportError, match="erallm-eval\\[ifeval\\]"):
+    with pytest.raises(
+        ImportError, match=r"uv pip install 'evalscope>=1\.15\.1' 'langdetect>=1\.0\.9'"
+    ):
         grade_ifeval(pack, preds)
 
 
@@ -377,9 +427,10 @@ def test_ifeval_resets_langdetect_seed_per_item_for_order_invariance(
 
     # Simulated langdetect + evalscope where forgetting per-item seed reset causes order-dependent drift.
     seed_events: list[int] = []
+    raise_on_key: int | None = None
 
     class FakeDetectorFactory:
-        _seed: int = -1
+        _seed: int = 42
 
         @classmethod
         def _set_seed(cls, val: int) -> None:
@@ -411,6 +462,9 @@ def test_ifeval_resets_langdetect_seed_per_item_for_order_invariance(
         follow_instruction_list: list[bool]
 
     def _eval_with_stateful_seed(inp: FakeInputExample, response: str, loose: bool) -> FakeOutcome:
+        if raise_on_key is not None and inp.key == raise_on_key:
+            FakeDetectorFactory._seed = 999
+            raise RuntimeError("simulated grader crash")
         # Only returns deterministic item score when DetectorFactory.seed was freshly reset to 0!
         ok = fake_factory.seed == 0 and (inp.key != 102 or loose)
         # Mutate seed state to simulate langdetect RNG advancing across calls.
@@ -444,12 +498,14 @@ def test_ifeval_resets_langdetect_seed_per_item_for_order_invariance(
     _write_jsonl(pack_rev, list(reversed(items)))
 
     s_fwd = grade_ifeval(pack_fwd, preds, subject_id="fwd")
-    # 3 items * 2 calls (strict + loose) = 6 per-item seed resets to 0
-    assert seed_events == [0, 0, 0, 0, 0, 0]
+    # 3 items * 2 calls (strict + loose): each sets seed=0 then restores caller seed=42
+    assert seed_events == [0, 42, 0, 42, 0, 42, 0, 42, 0, 42, 0, 42]
+    assert fake_factory.seed == 42
 
     seed_events.clear()
     s_rev = grade_ifeval(pack_rev, preds, subject_id="rev")
-    assert seed_events == [0, 0, 0, 0, 0, 0]
+    assert seed_events == [0, 42, 0, 42, 0, 42, 0, 42, 0, 42, 0, 42]
+    assert fake_factory.seed == 42
 
     assert s_fwd.metrics == s_rev.metrics
     assert s_fwd.metrics["prompt_strict_pct"] == pytest.approx(66.67)
@@ -457,3 +513,41 @@ def test_ifeval_resets_langdetect_seed_per_item_for_order_invariance(
     assert dict(zip(s_fwd.item_ids, s_fwd.per_item["prompt_strict"], strict=True)) == dict(
         zip(s_rev.item_ids, s_rev.per_item["prompt_strict"], strict=True)
     )
+
+    # Seed MUST still be restored when an IFEval grading call raises an exception
+    raise_on_key = 102
+    with pytest.raises(RuntimeError, match="simulated grader crash"):
+        grade_ifeval(pack_fwd, preds, subject_id="crash")
+    assert fake_factory.seed == 42
+
+
+def test_score_summary_deserialization_validates_schema_version_and_binary_fields() -> None:
+    valid_raw: dict[str, Any] = {
+        "schema_version": 1,
+        "task": "gsm8k",
+        "subject_id": "arm_a",
+        "n": 2,
+        "metrics": {"acc_pct": 50.0},
+        "diagnostics": {"trunc_cnt": 0},
+        "per_item": {"acc": [True, 0], "strict": [1, False]},
+        "item_ids": ["q1", "q2"],
+    }
+    parsed = ScoreSummary.from_dict(valid_raw)
+    assert parsed.per_item == {"acc": [1, 0], "strict": [1, 0]}
+
+    # Missing or unsupported / non-exact schema_version must fail closed
+    missing_sv = dict(valid_raw)
+    missing_sv.pop("schema_version")
+    with pytest.raises(ValueError, match="schema_version"):
+        ScoreSummary.from_dict(missing_sv)
+
+    for bad_sv in (0, 2, "1", 1.0, True, None):
+        bad_obj = dict(valid_raw, schema_version=bad_sv)
+        with pytest.raises(ValueError, match="schema_version"):
+            ScoreSummary.from_dict(bad_obj)
+
+    # Non-binary per_item values (floats, strings, out-of-range ints, None) must fail closed
+    for bad_vec in ([0.5, 1], [1.0, 0], [0.0, 1], ["1", 0], [2, 0], [-1, 1], [None, 1]):
+        bad_obj = dict(valid_raw, per_item={"acc": bad_vec})
+        with pytest.raises(ValueError, match="must be binary"):
+            ScoreSummary.from_dict(bad_obj)

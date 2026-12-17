@@ -8,6 +8,7 @@ import math
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from erallm_eval import (
@@ -16,6 +17,7 @@ from erallm_eval import (
     exact_mcnemar,
     holm_bonferroni,
     paired_bootstrap_diff,
+    paired_bootstrap_ratio,
 )
 from erallm_eval.cli import main as cli_main
 
@@ -239,3 +241,42 @@ def test_compare_binary_metrics_and_cli_item_id_alignment(tmp_path: Path) -> Non
     # Direct library helper sanity check
     deltas = compare_binary_metrics({"a": [1, 1, 1, 1]}, {"a": [1, 0, 0, 0]}, n_boot=200, seed=1)
     assert len(deltas) == 1 and deltas[0].n10 == 3
+
+
+def test_paired_bootstrap_ratio_validates_inputs_and_denominators() -> None:
+    # Empty & non-1D & mismatched lengths
+    with pytest.raises(ValueError, match="non-empty 1D"):
+        paired_bootstrap_ratio(np.array([], dtype=np.float64), np.array([], dtype=np.float64))
+    with pytest.raises(ValueError, match="non-empty 1D"):
+        paired_bootstrap_ratio(np.ones((2, 2)), np.ones((2, 2)))
+    with pytest.raises(ValueError, match="equal shape"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([1.0]))
+
+    # Non-finite values (NaN / +inf / -inf) in candidate or reference
+    for bad_val in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="finite"):
+            paired_bootstrap_ratio(np.array([1.0, bad_val]), np.array([1.0, 2.0]))
+        with pytest.raises(ValueError, match="finite"):
+            paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([1.0, bad_val]))
+
+    # Booleans rejected
+    with pytest.raises(ValueError, match="booleans"):
+        paired_bootstrap_ratio(np.array([True, False]), np.array([1.0, 2.0]))
+
+    # Zero overall reference mean
+    with pytest.raises(ValueError, match="non-zero"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([0.0, 0.0]))
+    with pytest.raises(ValueError, match="non-zero"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([-1.0, 1.0]))
+
+    # Zero resample denominator (e.g., [0.0, 1.0] draws [0.0, 0.0] in bootstrap)
+    with pytest.raises(ValueError, match="zero or non-finite reference mean"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([0.0, 1.0]), n_boot=200, seed=42)
+
+    # Overflowing finite reference values -> non-finite mean
+    with pytest.raises(ValueError, match="finite"):
+        paired_bootstrap_ratio(np.array([1.0, 1.0]), np.array([1e308, 1e308]))
+
+    # Invalid seed
+    with pytest.raises(ValueError, match="seed"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([1.0, 2.0]), seed=True)

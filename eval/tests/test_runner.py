@@ -23,7 +23,9 @@ class _MockServerState:
         self.headers: list[dict[str, str]] = []
         self.reject_ids_http_400: bool = False
         self.corrupt_prompt_tokens: bool = False
+        self.override_usage: Any = "UNSET"
         self.omit_usage_and_finish_reason: bool = False
+        self.omit_completion_tokens_and_finish_reason: bool = False
         self.nondeterministic_on_replay: bool = False
         self.force_length_truncation: bool = False
         self._call_counts: dict[str, int] = {}
@@ -52,10 +54,17 @@ class _MockServerState:
         if self.corrupt_prompt_tokens:
             ptok += 1
 
+        if self.omit_completion_tokens_and_finish_reason:
+            return 200, {
+                "id": f"cmpl-{call_idx}",
+                "choices": [{"index": 0, "text": base_text, "finish_reason": None}],
+                "usage": {"prompt_tokens": ptok},
+            }
+
         ctok = max_tokens if self.force_length_truncation else 12
         finish_reason = "length" if self.force_length_truncation else "stop"
 
-        return 200, {
+        resp: dict[str, Any] = {
             "id": f"cmpl-{call_idx}",
             "choices": [{"index": 0, "text": base_text, "finish_reason": finish_reason}],
             "usage": {
@@ -69,6 +78,12 @@ class _MockServerState:
                 "predicted_per_second": 120.0,
             },
         }
+        if self.override_usage != "UNSET":
+            if self.override_usage is None:
+                resp.pop("usage", None)
+            else:
+                resp["usage"] = self.override_usage
+        return 200, resp
 
 
 @contextmanager
@@ -189,12 +204,15 @@ def test_runner_server_profiles_and_metadata(
         assert k not in req0
     assert state.headers[0].get("authorization") == "Bearer test-token"
 
-    # Verify saved JSONL records preserve request_id, timings, and max_tokens
+    # Verify saved JSONL records preserve request_id, timings, max_tokens, and run_fingerprint
     saved = [json.loads(ln) for ln in out.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert len(saved) == 2
+    assert saved[0]["schema_version"] == 1
     assert saved[0]["request_id"] == "req-1"
     assert saved[0]["max_tokens"] == 256
     assert saved[0]["timings"]["predicted_n"] == 12
+    assert saved[0]["run_fingerprint"] == summary.run_fingerprint
+    assert len(summary.run_fingerprint) == 64
 
 
 def test_runner_resume_idempotency_and_replay_check(tmp_path: Path) -> None:
@@ -309,6 +327,30 @@ def test_runner_strict_prompt_ids_validation_and_fail_closed(tmp_path: Path) -> 
     ):
         run_benchmark(pack, tmp_path / "out_mm.jsonl", RunConfig(base_url=base_url))
 
+    # 2b. Missing/malformed/non-int/negative usage.prompt_tokens MUST fail closed in ids mode
+    bad_usages: list[Any] = [
+        None,  # usage key omitted
+        "bad-usage",  # non-mapping usage
+        {},  # prompt_tokens missing
+        {"prompt_tokens": None},
+        {"prompt_tokens": "3"},
+        {"prompt_tokens": 3.0},
+        {"prompt_tokens": True},
+        {"prompt_tokens": -1},
+    ]
+    for idx, bad_usage in enumerate(bad_usages):
+        state_bad = _MockServerState()
+        state_bad.override_usage = bad_usage
+        with (
+            _mock_completions_server(state_bad) as base_url,
+            pytest.raises(RuntimeError, match=r"missing or invalid usage\.prompt_tokens"),
+        ):
+            run_benchmark(
+                pack,
+                tmp_path / f"out_bad_usage_{idx}.jsonl",
+                RunConfig(base_url=base_url, prompt_mode="ids"),
+            )
+
     # 3. Pack missing prompt_ids fails upfront before making any HTTP call
     pack_no_ids = tmp_path / "no_ids.jsonl"
     pack_no_ids.write_text(
@@ -341,7 +383,7 @@ def test_runner_truncation_custom_max_tokens_and_na_when_length_absent(tmp_path:
     pack = tmp_path / "pack.jsonl"
     _write_pack(pack, n=2)
 
-    # Case A: Server omits completion_tokens and finish_reason -> trunc_cnt is None / N/A
+    # Case A1: Rendered mode with omitted usage & finish_reason -> trunc_cnt is None / N/A
     state_na = _MockServerState()
     state_na.omit_usage_and_finish_reason = True
     with _mock_completions_server(state_na) as base_url:
@@ -353,15 +395,39 @@ def test_runner_truncation_custom_max_tokens_and_na_when_length_absent(tmp_path:
                     "--pack",
                     str(pack),
                     "--output",
-                    str(tmp_path / "out_na.jsonl"),
+                    str(tmp_path / "out_na_rendered.jsonl"),
                     "--base-url",
                     base_url,
+                    "--prompt-mode",
+                    "rendered",
                     "--max-tokens",
                     "64",
                 ]
             )
         assert rc == 0
         assert "trunc=N/A" in txt_out.getvalue()
+
+    # Case A2: IDs mode with valid prompt_tokens parity but omitted completion_tokens & finish_reason
+    state_na_ids = _MockServerState()
+    state_na_ids.omit_completion_tokens_and_finish_reason = True
+    with _mock_completions_server(state_na_ids) as base_url:
+        txt_out_ids = io.StringIO()
+        with redirect_stdout(txt_out_ids):
+            rc_ids = cli_main(
+                [
+                    "run",
+                    "--pack",
+                    str(pack),
+                    "--output",
+                    str(tmp_path / "out_na_ids.jsonl"),
+                    "--base-url",
+                    base_url,
+                    "--max-tokens",
+                    "64",
+                ]
+            )
+        assert rc_ids == 0
+        assert "trunc=N/A" in txt_out_ids.getvalue()
 
     # Case B: Server hits custom max_tokens=64 -> trunc_cnt == 2
     state_trunc = _MockServerState()
@@ -374,3 +440,185 @@ def test_runner_truncation_custom_max_tokens_and_na_when_length_absent(tmp_path:
         )
         assert s_tr.trunc_cnt == 2
         assert s_tr.total_completion_tokens == 128
+
+
+def test_runner_resume_rejects_fingerprint_mismatch_and_corrupted_records(tmp_path: Path) -> None:
+    pack1 = tmp_path / "pack1.jsonl"
+    pack2 = tmp_path / "pack2.jsonl"
+    out = tmp_path / "out.jsonl"
+    _write_pack(pack1, n=4)
+    _write_pack(pack2, n=5)  # Different pack SHA-256
+    state = _MockServerState()
+
+    with _mock_completions_server(state) as base_url:
+        s1 = run_benchmark(
+            pack1,
+            out,
+            RunConfig(
+                base_url=base_url,
+                server_profile="erallm",
+                prompt_mode="ids",
+                max_tokens=128,
+                temperature=0.0,
+                seed=77,
+                stop=("END",),
+                limit=2,
+            ),
+        )
+        assert s1.new_items == 2
+        assert len(state.requests) == 2
+
+        # Mismatched pack SHA-256 -> fail closed before any network call
+        with pytest.raises(ValueError, match="pack_sha256"):
+            run_benchmark(
+                pack2,
+                out,
+                RunConfig(
+                    base_url=base_url,
+                    server_profile="erallm",
+                    prompt_mode="ids",
+                    max_tokens=128,
+                    temperature=0.0,
+                    seed=77,
+                    stop=("END",),
+                ),
+            )
+
+        # Mismatched model / profile / prompt_mode / max_tokens / temperature / seed / stop
+        mismatch_configs: list[tuple[str, RunConfig]] = [
+            (
+                "model",
+                RunConfig(
+                    base_url=base_url,
+                    model="different-model",
+                    max_tokens=128,
+                    seed=77,
+                    stop=("END",),
+                ),
+            ),
+            (
+                "server_profile",
+                RunConfig(
+                    base_url=base_url,
+                    server_profile="llama-server",
+                    max_tokens=128,
+                    seed=77,
+                    stop=("END",),
+                ),
+            ),
+            (
+                "prompt_mode",
+                RunConfig(
+                    base_url=base_url,
+                    prompt_mode="rendered",
+                    max_tokens=128,
+                    seed=77,
+                    stop=("END",),
+                ),
+            ),
+            (
+                "max_tokens",
+                RunConfig(base_url=base_url, max_tokens=256, seed=77, stop=("END",)),
+            ),
+            (
+                "temperature",
+                RunConfig(
+                    base_url=base_url, max_tokens=128, temperature=0.2, seed=77, stop=("END",)
+                ),
+            ),
+            (
+                "seed",
+                RunConfig(base_url=base_url, max_tokens=128, seed=78, stop=("END",)),
+            ),
+            (
+                "stop",
+                RunConfig(base_url=base_url, max_tokens=128, seed=77, stop=()),
+            ),
+        ]
+        for field_name, cfg in mismatch_configs:
+            with pytest.raises(ValueError, match=field_name):
+                run_benchmark(pack1, out, cfg)
+        assert len(state.requests) == 2  # Zero extra completion calls made on rejected resumes
+
+        # Corrupted / incomplete records fail closed on resume
+        valid_lines = [ln for ln in out.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        valid_rec = json.loads(valid_lines[0])
+
+        corrupt_missing_text = tmp_path / "corrupt_text.jsonl"
+        bad_no_text = dict(valid_rec)
+        bad_no_text.pop("text")
+        corrupt_missing_text.write_text(json.dumps(bad_no_text) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="text"):
+            run_benchmark(
+                pack1,
+                corrupt_missing_text,
+                RunConfig(base_url=base_url, max_tokens=128, seed=77, stop=("END",)),
+            )
+
+        corrupt_fp = tmp_path / "corrupt_fp.jsonl"
+        bad_fp = dict(valid_rec)
+        bad_fp["run_fingerprint"] = "0" * 64
+        corrupt_fp.write_text(json.dumps(bad_fp) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="run_fingerprint integrity mismatch"):
+            run_benchmark(
+                pack1,
+                corrupt_fp,
+                RunConfig(base_url=base_url, max_tokens=128, seed=77, stop=("END",)),
+            )
+
+        corrupt_schema = tmp_path / "corrupt_sv.jsonl"
+        bad_sv = dict(valid_rec)
+        bad_sv["schema_version"] = 2
+        corrupt_schema.write_text(json.dumps(bad_sv) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="schema_version"):
+            run_benchmark(
+                pack1,
+                corrupt_schema,
+                RunConfig(base_url=base_url, max_tokens=128, seed=77, stop=("END",)),
+            )
+
+        corrupt_ptok = tmp_path / "corrupt_ptok.jsonl"
+        bad_ptok = dict(valid_rec)
+        bad_ptok["prompt_tokens"] = 999
+        corrupt_ptok.write_text(json.dumps(bad_ptok) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="prompt_tokens"):
+            run_benchmark(
+                pack1,
+                corrupt_ptok,
+                RunConfig(base_url=base_url, max_tokens=128, seed=77, stop=("END",)),
+            )
+
+
+def test_runner_resume_repairs_missing_trailing_newline_before_append(tmp_path: Path) -> None:
+    pack = tmp_path / "pack.jsonl"
+    out = tmp_path / "out_no_nl.jsonl"
+    _write_pack(pack, n=3)
+    state = _MockServerState()
+
+    with _mock_completions_server(state) as base_url:
+        s1 = run_benchmark(pack, out, RunConfig(base_url=base_url, limit=1, max_tokens=128))
+        assert s1.completed_items == 1
+
+        # Strip trailing newline from the valid single-record JSONL file
+        raw_no_nl = out.read_bytes().rstrip(b"\r\n")
+        assert not raw_no_nl.endswith(b"\n")
+        out.write_bytes(raw_no_nl)
+
+        # Resume remaining 2 items: runner must emit '\n' before appending record 2
+        s2 = run_benchmark(pack, out, RunConfig(base_url=base_url, max_tokens=128))
+        assert s2.resumed_items == 1
+        assert s2.new_items == 2
+        assert s2.completed_items == 3
+
+        final_bytes = out.read_bytes()
+        assert final_bytes.endswith(b"\n")
+        lines = final_bytes.decode("utf-8").splitlines()
+        assert len(lines) == 3
+        parsed = [json.loads(ln) for ln in lines]
+        assert [r["id"] for r in parsed] == ["gsm_0", "gsm_1", "gsm_2"]
+
+        # Truncated JSON line without trailing newline must still fail closed
+        truncated = tmp_path / "truncated.jsonl"
+        truncated.write_text('{"id": "gsm_0", "text": "cut', encoding="utf-8")
+        with pytest.raises(ValueError, match="invalid JSON"):
+            run_benchmark(pack, truncated, RunConfig(base_url=base_url, max_tokens=128))

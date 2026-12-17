@@ -312,14 +312,9 @@ def _cmd_bootstrap(args: argparse.Namespace) -> int:
             raise ValueError(f"--resamples must be >= 1, got {args.resamples}")
         cand = _load_metric_series(Path(args.candidate), "candidate")
         ref = _load_metric_series(Path(args.reference), "reference")
-        if float(ref.mean()) == 0.0:
-            raise ValueError("reference mean must be non-zero")
-        with np.errstate(divide="ignore", invalid="ignore"):
-            delta, ci_lo, ci_hi = paired_bootstrap_ratio(
-                cand, ref, n_boot=args.resamples, seed=args.seed
-            )
-        if not (math.isfinite(delta) and math.isfinite(ci_lo) and math.isfinite(ci_hi)):
-            raise ValueError("bootstrap ratio produced a non-finite value (zero reference mean)")
+        delta, ci_lo, ci_hi = paired_bootstrap_ratio(
+            cand, ref, n_boot=args.resamples, seed=args.seed
+        )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         return _emit_error(exc, as_json=args.as_json)
 

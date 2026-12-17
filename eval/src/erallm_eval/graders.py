@@ -7,6 +7,7 @@ import importlib.metadata
 import math
 import re
 from collections.abc import Mapping, Sequence
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -21,34 +22,53 @@ from erallm_eval.schema import (
 # GSM8K extraction patterns
 _HASH_LINE_RE = re.compile(r"####\s*([^\n\r]+)")
 _BOXED_RE = re.compile(r"\\boxed\{((?:[^{}]|\{[^{}]*\})+)\}")
-_CURRENCY_NUM_RE = re.compile(
-    r"(?<![A-Za-z0-9_])([+-]?\s*[$€£]?\s*[+-]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)"
+_LATEX_TEXT_WRAP_RE = re.compile(r"^\\text\{\s*(.*?)\s*\}$")
+_STRICT_NUM_RE = re.compile(
+    r"^(?:(?P<s1>[+-])?\s*(?P<c1>[$€£])?|(?P<c2>[$€£])\s*(?P<s2>[+-]))"
+    r"\s*(?P<num>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)$"
+)
+_FALLBACK_NUM_RE = re.compile(
+    r"(?<![A-Za-z0-9_.,/+-])"
+    r"("
+    r"(?:[+-]\s*[$€£]?|[$€£]\s*[+-]|[$€£])?\s*"
+    r"(?:(?:\d{1,3}(?:,\d{3})+|\d+(?!,\d))(?:\.\d+)?|\.\d+)"
+    r")"
+    r"(?![A-Za-z0-9_/,]|\.\d|\s+\d+\s*/)"
 )
 
-# MMLU extraction patterns
-_MMLU_EXPLICIT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r"####\s*(?:\*\*|\*)?\s*\(?([A-J])\)?(?:\*\*|\*)?(?![A-Za-z0-9])",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\\boxed\{\s*(?:\\text\{\s*)?\(?([A-J])\)?\s*\}?\s*\}",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"(?:final\s+|correct\s+)?answer\s*(?:is|:)\s*(?:option\s+|choice\s+)?"
-        r"(?:\*\*|\*)?\s*\(?([A-J])\)?(?:\*\*|\*)?(?![A-Za-z0-9])",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"(?:best\s+)?(?:option|choice)\s*(?:is|:)\s*"
-        r"(?:\*\*|\*)?\s*\(?([A-J])\)?(?:\*\*|\*)?(?![A-Za-z0-9])",
-        re.IGNORECASE,
-    ),
+# MMLU extraction patterns (strictly uppercase choice letters A..J; cue words case-insensitive).
+_MMLU_CHOICE_TOKEN = (
+    r"(?:"
+    r"(?:\*\*|\*)?\s*(?:\(([A-J])\)|\[([A-J])\])\s*(?:\*\*|\*)?"
+    r"|(?:\*\*|\*)([A-J])(?:\*\*|\*)(?![A-Za-z0-9])"
+    r"|`([A-J])`"
+    r"|([A-J])\)(?![A-Za-z0-9])"
+    r"|([A-J])(?=$|[\r\n.,;:!?)\]])"
+    r")"
 )
-_MMLU_STANDALONE_RE = re.compile(r"^(?:\*\*|\*)?\(?([A-J])\)?(?:\*\*|\*)?\.?$", re.IGNORECASE)
-_MMLU_LEADING_RE = re.compile(r"^\(?([A-J])\)?[.):](?:\s|$)")
-_MMLU_ISOLATED_UPPER_RE = re.compile(r"(?<![A-Za-z0-9])([A-J])(?![A-Za-z0-9])")
+_MMLU_EXPLICIT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"####\s*" + _MMLU_CHOICE_TOKEN),
+    re.compile(
+        r"\\boxed\{\s*(?:\\text\{\s*(?:\(([A-J])\)|([A-J]))\s*\}|(?:\(([A-J])\)|([A-J])))\s*\}"
+    ),
+    re.compile(
+        r"(?i:(?:final\s+|correct\s+)?answer\s*(?:is|:)\s*(?:option\s+|choice\s+)?)"
+        + _MMLU_CHOICE_TOKEN
+    ),
+    re.compile(r"(?i:(?:best\s+)?(?:option|choice)\s*(?:is|:)\s*)" + _MMLU_CHOICE_TOKEN),
+)
+_MMLU_STANDALONE_RE = re.compile(
+    r"^(?:\*\*|\*)?(?:\(([A-J])\)|\[([A-J])\]|([A-J])\)?)(?:\*\*|\*)?\.?$"
+)
+_MMLU_LEADING_RE = re.compile(r"^(?:\(([A-J])\)|([A-J])[.):])(?:\s|$)")
+_MMLU_FALLBACK_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?<![A-Za-z0-9])(?:\(([A-J])\)|\[([A-J])\]|\*\*([A-J])\*\*|`([A-J])`)(?![A-Za-z0-9])"
+        r"|(?<![A-Za-z0-9.])([A-J])\)(?![A-Za-z0-9])"
+        r"|(?i:\b(?:option|choice)\s+)([A-J])(?![A-Za-z0-9])"
+    ),
+    re.compile(r"(?:^|[\s,:;\->])([A-J])\.?\s*$"),
+)
 
 
 def detect_repetition_loop(
@@ -131,20 +151,31 @@ def classify_truncation(
     return None
 
 
-def _parse_numeric_token(token: str) -> float | None:
-    cleaned = token.strip()
+def _parse_strict_decimal(raw: str, *, unwrap_latex: bool = False) -> float | None:
+    cleaned = raw.strip()
+    if unwrap_latex:
+        m_txt = _LATEX_TEXT_WRAP_RE.match(cleaned)
+        if m_txt:
+            cleaned = m_txt.group(1).strip()
+    if cleaned.endswith(".") and len(cleaned) > 1 and cleaned[-2].isdigit():
+        cleaned = cleaned[:-1].strip()
     if not cleaned:
         return None
-    # Strip currency symbols while rejecting ambiguous double signs like `+-5` or `--5`.
-    stripped = cleaned.replace("$", "").replace("€", "").replace("£", "").replace(",", "")
-    stripped = re.sub(r"\s+", "", stripped)
-    if re.search(r"[+-]{2,}", stripped):
+    m = _STRICT_NUM_RE.match(cleaned)
+    if m is None:
         return None
+    sign = m.group("s1") or m.group("s2") or ""
+    digits = m.group("num").replace(",", "")
     try:
-        val = float(stripped)
-    except ValueError:
+        dec = Decimal(sign + digits)
+    except InvalidOperation:
         return None
-    return val if math.isfinite(val) else None
+    if not dec.is_finite():
+        return None
+    val = float(dec)
+    if not math.isfinite(val):
+        return None
+    return 0.0 if val == 0.0 else val
 
 
 def extract_gsm8k_answer(text: str) -> tuple[float | None, str]:
@@ -156,33 +187,36 @@ def extract_gsm8k_answer(text: str) -> tuple[float | None, str]:
     if not text:
         return None, "parse_fail"
 
-    # 1. Strict #### marker (last occurrence).
+    # 1. Strict #### marker (last occurrence); fail closed on malformed expressions.
     hash_matches = list(_HASH_LINE_RE.finditer(text))
     if hash_matches:
-        tail = hash_matches[-1].group(1)
-        nums = _CURRENCY_NUM_RE.findall(tail)
-        for cand in nums:
-            val = _parse_numeric_token(cand)
-            if val is not None:
-                return val, "hash"
+        val = _parse_strict_decimal(hash_matches[-1].group(1))
+        return (val, "hash") if val is not None else (None, "parse_fail")
 
-    # 2. Flexible fallback: last \boxed{...}.
+    # 2. Flexible fallback: last \boxed{...}; fail closed on malformed expressions.
     boxed_matches = _BOXED_RE.findall(text)
     if boxed_matches:
-        nums = _CURRENCY_NUM_RE.findall(boxed_matches[-1])
-        for cand in reversed(nums):
-            val = _parse_numeric_token(cand)
-            if val is not None:
-                return val, "boxed"
+        val = _parse_strict_decimal(boxed_matches[-1], unwrap_latex=True)
+        return (val, "boxed") if val is not None else (None, "parse_fail")
 
-    # 3. Flexible fallback: last numeric literal in completion.
-    all_nums = _CURRENCY_NUM_RE.findall(text)
-    for cand in reversed(all_nums):
-        val = _parse_numeric_token(cand)
+    # 3. Flexible fallback: last standalone decimal literal in completion.
+    for match in reversed(list(_FALLBACK_NUM_RE.finditer(text))):
+        if text[: match.start()].rstrip().endswith("/") or text[match.end() :].lstrip().startswith(
+            "/"
+        ):
+            continue
+        val = _parse_strict_decimal(match.group(1))
         if val is not None:
             return val, "fallback_last_num"
 
     return None, "parse_fail"
+
+
+def _matched_letter(match: re.Match[str]) -> str:
+    for grp in match.groups():
+        if grp is not None:
+            return grp
+    raise AssertionError("MMLU choice pattern matched without capturing a letter")
 
 
 def extract_mmlu_answer(
@@ -202,32 +236,43 @@ def extract_mmlu_answer(
     if not valid:
         raise ValueError("valid_choices must be non-empty")
 
-    # 1. Explicit answer / boxed / hash patterns (take last valid match).
+    # 1. Explicit answer / boxed / hash patterns (strictly uppercase; take last valid match).
     for pattern in _MMLU_EXPLICIT_PATTERNS:
-        matches = [m.upper() for m in pattern.findall(text) if m.upper() in valid]
+        matches = [
+            letter for m in pattern.finditer(text) if (letter := _matched_letter(m)) in valid
+        ]
         if matches:
             return matches[-1], "explicit"
 
-    # 2. Standalone single-letter response, leading `B) ...`, or standalone final line.
+    # 2. Standalone single-letter response, standalone final line, or leading `B) ...`.
     stripped = text.strip()
     m_single = _MMLU_STANDALONE_RE.match(stripped)
-    if m_single and m_single.group(1).upper() in valid:
-        return m_single.group(1).upper(), "standalone"
+    if m_single:
+        letter = _matched_letter(m_single)
+        if letter in valid:
+            return letter, "standalone"
 
     non_empty_lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
     if non_empty_lines:
         m_last = _MMLU_STANDALONE_RE.match(non_empty_lines[-1])
-        if m_last and m_last.group(1).upper() in valid:
-            return m_last.group(1).upper(), "standalone"
+        if m_last:
+            letter = _matched_letter(m_last)
+            if letter in valid:
+                return letter, "standalone"
 
     m_lead = _MMLU_LEADING_RE.match(stripped)
-    if m_lead and m_lead.group(1).upper() in valid:
-        return m_lead.group(1).upper(), "standalone"
+    if m_lead:
+        letter = _matched_letter(m_lead)
+        if letter in valid:
+            return letter, "standalone"
 
-    # 3. Fallback: last isolated uppercase valid choice letter.
-    isolated = [m for m in _MMLU_ISOLATED_UPPER_RE.findall(text) if m in valid]
-    if isolated:
-        return isolated[-1], "fallback_letter"
+    # 3. Fallback: unambiguous choice-delimited token or end-of-answer choice letter.
+    for pattern in _MMLU_FALLBACK_PATTERNS:
+        fallback_matches = [
+            letter for m in pattern.finditer(text) if (letter := _matched_letter(m)) in valid
+        ]
+        if fallback_matches:
+            return fallback_matches[-1], "fallback_letter"
 
     return None, "parse_fail"
 
@@ -449,9 +494,9 @@ def _load_ifeval_backend() -> tuple[Any, Any, Any, Any, dict[str, str]]:
         ifeval_utils = importlib.import_module("evalscope.benchmarks.ifeval.utils")
     except ImportError as exc:
         raise ImportError(
-            "IFEval grading requires the optional `[ifeval]` dependencies "
-            "(`evalscope` and `langdetect`). Install them with "
-            "`pip install 'erallm-eval[ifeval]'` or `uv sync --extra ifeval`."
+            "IFEval grading requires `evalscope>=1.15.1` and `langdetect>=1.0.9`. "
+            "Install them in the active environment with "
+            "`uv pip install 'evalscope>=1.15.1' 'langdetect>=1.0.9'`."
         ) from exc
 
     detector_factory = getattr(langdetect_mod, "DetectorFactory", None)
@@ -476,6 +521,19 @@ def _load_ifeval_backend() -> tuple[Any, Any, Any, Any, dict[str, str]]:
     return detector_factory, input_example, test_strict, test_loose, versions
 
 
+def _call_with_seed_zero(detector_factory: Any, fn: Any, *args: Any) -> Any:
+    sentinel = object()
+    prev_seed = getattr(detector_factory, "seed", sentinel)
+    try:
+        detector_factory.seed = 0
+        return fn(*args)
+    finally:
+        if prev_seed is sentinel:
+            delattr(detector_factory, "seed")
+        else:
+            detector_factory.seed = prev_seed
+
+
 def grade_ifeval(
     pack_path: Path,
     preds: Path | Mapping[str, Mapping[str, Any]],
@@ -483,10 +541,11 @@ def grade_ifeval(
     subject_id: str = "subject",
     default_max_tokens: int | None = None,
 ) -> ScoreSummary:
-    """Grade IFEval predictions via optional `[ifeval]` extra with per-item seed reset.
+    """Grade IFEval predictions via runtime-imported `evalscope` with per-item seed isolation.
 
-    Resets `langdetect.DetectorFactory.seed = 0` before every item evaluation (both
-    strict and loose) to guarantee order-independent deterministic scoring.
+    Sets `langdetect.DetectorFactory.seed = 0` before every item evaluation (both
+    strict and loose) and restores the previous seed in a `finally` block so global
+    state never leaks to callers.
     """
     verify_pack(pack_path, task="ifeval")
     detector_factory, input_example_cls, test_strict, test_loose, versions = _load_ifeval_backend()
@@ -518,11 +577,9 @@ def grade_ifeval(
             kwargs=clean_kw,
         )
 
-        # Reset langdetect RNG seed per item so scoring never depends on item ordering.
-        detector_factory.seed = 0
-        res_strict = test_strict(inp, text_str)
-        detector_factory.seed = 0
-        res_loose = test_loose(inp, text_str)
+        # Isolate langdetect RNG seed per item and restore previous global seed afterwards.
+        res_strict = _call_with_seed_zero(detector_factory, test_strict, inp, text_str)
+        res_loose = _call_with_seed_zero(detector_factory, test_loose, inp, text_str)
 
         prompt_strict.append(int(bool(res_strict.follow_all_instructions)))
         prompt_loose.append(int(bool(res_loose.follow_all_instructions)))

@@ -107,23 +107,66 @@ def _to_binary_list(
     return out
 
 
+def _to_1d_ratio_float(
+    values: Sequence[float | int] | np.ndarray,
+    label: str,
+) -> np.ndarray:
+    raw = np.asarray(values)
+    if raw.dtype == np.bool_ or (
+        raw.dtype == object and any(isinstance(x, bool) for x in raw.flat)
+    ):
+        raise ValueError(f"{label} must contain numeric values, not booleans")
+    try:
+        arr = np.asarray(raw, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a 1D array of finite numbers") from exc
+    if arr.ndim != 1 or arr.size == 0:
+        raise ValueError(f"{label} must be a non-empty 1D array")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(f"{label} must contain only finite values")
+    return arr
+
+
 def paired_bootstrap_ratio(
-    candidate: np.ndarray,
-    reference: np.ndarray,
+    candidate: Sequence[float | int] | np.ndarray,
+    reference: Sequence[float | int] | np.ndarray,
     *,
     n_boot: int = DEFAULT_BOOTSTRAP_RESAMPLES,
     seed: int = DEFAULT_BOOTSTRAP_SEED,
 ) -> tuple[float, float, float]:
     """Return `(delta_pct, ci_lo_pct, ci_hi_pct)` via paired bootstrap ratio."""
-    if candidate.shape != reference.shape or candidate.ndim != 1 or candidate.size == 0:
+    cand = _to_1d_ratio_float(candidate, "candidate")
+    ref = _to_1d_ratio_float(reference, "reference")
+    if cand.shape != ref.shape:
         raise ValueError("candidate and reference must be non-empty 1D arrays of equal shape")
     _validate_n_boot(n_boot)
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed must be an int, got {seed!r}")
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        ref_mean = float(ref.mean())
+        cand_mean = float(cand.mean())
+    if not math.isfinite(ref_mean) or ref_mean == 0.0:
+        raise ValueError("reference mean must be finite and non-zero")
+    if not math.isfinite(cand_mean):
+        raise ValueError("candidate mean must be finite")
     rng = np.random.default_rng(seed)
-    idx = rng.integers(0, candidate.size, size=(n_boot, candidate.size))
-    ratios = candidate[idx].mean(axis=1) / reference[idx].mean(axis=1)
-    point = (float(candidate.mean()) / float(reference.mean()) - 1.0) * 100.0
+    idx = rng.integers(0, cand.size, size=(n_boot, cand.size))
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        ref_boot = ref[idx].mean(axis=1)
+        cand_boot = cand[idx].mean(axis=1)
+    if np.any(ref_boot == 0.0) or not np.all(np.isfinite(ref_boot)):
+        raise ValueError("bootstrap ratio produced a zero or non-finite reference mean")
+    if not np.all(np.isfinite(cand_boot)):
+        raise ValueError("bootstrap ratio produced a non-finite candidate mean")
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        ratios = cand_boot / ref_boot
+    if not np.all(np.isfinite(ratios)):
+        raise ValueError("bootstrap ratio produced a non-finite value")
+    point = (cand_mean / ref_mean - 1.0) * 100.0
     lo = (float(np.quantile(ratios, 0.025)) - 1.0) * 100.0
     hi = (float(np.quantile(ratios, 0.975)) - 1.0) * 100.0
+    if not (math.isfinite(point) and math.isfinite(lo) and math.isfinite(hi)):
+        raise ValueError("bootstrap ratio produced a non-finite value")
     return (point, lo, hi)
 
 

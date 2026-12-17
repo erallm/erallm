@@ -123,7 +123,7 @@ RTX 4090: final exported checkpoints, mean of 2 warm runs, 128 generated tokens,
 - **Final vs prior:** 4.2bpw (manifest `ce52126f`) and 3.3bpw (manifest `6931dcaa`) are lossless native v1 repacks of the frozen exports, every tensor payload and `ple_table.bin` SHA-256 bit-identical. KL and RTX 4090 speed were measured on those frozen exports.
 - **Baselines:** UD-Q4_K_XL and UD-Q5_K_XL needed partial CPU offload on 24 GiB for the KL run (ngl 36 and 28). This changes speed, not outputs.
 - **Not measured yet:** task accuracy (EvalScope 1.15.1), Apple M4 Max speed on the final exports, any GPU other than RTX 4090 and M4 Max.
-- **Reproducing:** `eval/` ships the pinned protocol and paired-bootstrap statistics skeleton; a third-party runner harness is planned. Treat the numbers as maintainer-reported until then.
+- **Reproducing:** `eval/` ships the pinned protocol and adoption evaluation harness (`verify-pack`, `run`, `score`, `compare`, `bootstrap`). Published task-accuracy numbers are pending; treat existing KL and speed numbers as maintainer-reported until independent reruns land.
 
 </details>
 
@@ -144,7 +144,7 @@ RTX 4090: final exported checkpoints, mean of 2 warm runs, 128 generated tokens,
 | `format/` | Rust + Python `erallm-format` | Checkpoint contracts, codebook data, conformance vectors |
 | `quant/` | Python `erallm-quant` | Encodes a reference model into a native v1 checkpoint by a reproducible recipe |
 | `runtime/` | Rust `erallm-*` crates, `erallm` CLI | Runs a checkpoint on Metal, CUDA or mock backends |
-| `eval/` | Python `erallm-eval` | Evaluation protocol and paired-bootstrap statistics skeleton |
+| `eval/` | Python `erallm-eval` | Adoption evaluation harness (`verify-pack`, `run`, `score`, `compare`, `bootstrap`) and pinned protocols |
 | `python/erallm/` | Python `erallm` meta-package | Convenience installer for `erallm-format` and `erallm-quant` tooling (does not ship the Rust runtime) |
 | `website/` | Void + React, static | Source of [erallm.dev](https://erallm.dev) |
 
