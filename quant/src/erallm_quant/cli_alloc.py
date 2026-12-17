@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
-import os
-import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from erallm_quant import mckp
+from erallm_quant._io import atomic_write_text
 from erallm_quant.config import (
     SCHEMA_VERSION,
     UNIFIED_SCHEMA_VERSION,
@@ -61,20 +59,9 @@ def _public_target_for(
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    text = json.dumps(payload, indent=2, allow_nan=False) + "\n"
+    text = json.dumps(payload, indent=2, sort_keys=False, allow_nan=False) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".part", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
-        raise
+    atomic_write_text(path, text)
 
 
 def _select_layers(layers: str | None, n_layers: int) -> list[int]:

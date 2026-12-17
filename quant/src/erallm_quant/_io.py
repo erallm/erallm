@@ -28,6 +28,8 @@ def atomic_write_text(path: Path, text: str) -> None:
 
 def file_sha256(path: str | Path, chunk: int = 1 << 22) -> str:
     """Compute hex SHA-256 of a file using streaming reads of `chunk` bytes."""
+    if isinstance(chunk, bool) or not isinstance(chunk, int) or chunk <= 0:
+        raise ValueError(f"chunk must be a positive int, got {chunk!r}")
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         while blk := fh.read(chunk):
