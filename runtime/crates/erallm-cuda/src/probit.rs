@@ -12,9 +12,12 @@
 //! Probit OFF: [`ProbitRequest::parse`] returns `Ok(None)`, the `_v4` view carries null / 0 / 0 probit fields and
 //! the engine launches exactly the hard-router kernels with their original arguments.
 
+use erallm_assets::probit::{
+    blend_in_band_f32, check_stq_moe_store, MTP_LAYER_PREFIX, TRUNK_LAYER_PREFIX,
+};
 pub use erallm_assets::probit::{
-    ProbitCfg, ProbitRequest, ProbitSigma, DEFAULT_TAU, ENV_SIGMA, ENV_SIGMAS, ENV_TAU, EXTRA_KEYS,
-    KEY_SIGMA, KEY_SIGMAS, KEY_TAU,
+    erf_pos_as, is_in_band, probit_q, ProbitCfg, ProbitRequest, ProbitSigma, BASE_TOPK,
+    DEFAULT_TAU, ENV_SIGMA, ENV_SIGMAS, ENV_TAU, EXTRA_KEYS, KEY_SIGMA, KEY_SIGMAS, KEY_TAU,
 };
 use erallm_runtime::{Result, RuntimeError};
 
@@ -22,13 +25,10 @@ use crate::CheckpointBundle;
 
 /// Expert id the CUDA router writes into a zero-weight slot (never `num_experts`, the decode shared-expert id).
 pub const SENTINEL_EID: i32 = -1;
-/// Base (hard) top-K supported by the probit router; the runtime top-K is `BASE_TOPK + 1`.
-pub const BASE_TOPK: usize = 8;
 /// Single-GPU CUDA router expert limit.
 pub const MAX_EXPERTS: usize = crate::MAX_CUDA_EXPERTS;
 
-const TRUNK_PREFIX: &str = "language_model.model.layers.";
-const MTP_LAYER_PREFIX: &str = "language_model.mtp.layers.0.";
+const TRUNK_PREFIX: &str = TRUNK_LAYER_PREFIX;
 
 /// Geometry gate: the CUDA probit router covers exactly hard top-8 with normalized top-K probabilities over
 /// `9..=256` experts (runtime top-9 plus a selectable 9th expert).
@@ -60,25 +60,7 @@ pub fn check_store(
     tensor_dtype: impl Fn(&str) -> Option<String>,
     nl: usize,
 ) -> std::result::Result<(), String> {
-    let mut prefixes: Vec<String> = (0..nl).map(|l| format!("{TRUNK_PREFIX}{l}.")).collect();
-    let mtp = MTP_LAYER_PREFIX.to_string();
-    if has_tensor(&format!("{mtp}mlp.gate.weight"))
-        || has_tensor(&format!("{mtp}mlp.switch_mlp.gate_proj.trellis"))
-        || has_tensor(&format!("{mtp}mlp.switch_mlp.gate_proj.g0.trellis"))
-    {
-        prefixes.push(mtp);
-    }
-    for p in prefixes {
-        let sw = format!("{p}mlp.switch_mlp.gate_proj");
-        if !(has_tensor(&format!("{sw}.g0.trellis")) || has_tensor(&format!("{sw}.trellis"))) {
-            return Err(format!("probit routing: {p}mlp experts are not STQ"));
-        }
-        let gate = format!("{p}mlp.gate.weight");
-        if tensor_dtype(&gate).as_deref() != Some("BF16") {
-            return Err(format!("probit routing: {gate} is not a BF16 router"));
-        }
-    }
-    Ok(())
+    check_stq_moe_store(has_tensor, tensor_dtype, TRUNK_PREFIX, MTP_LAYER_PREFIX, nl)
 }
 
 /// Resolve a parsed request against an opened checkpoint: geometry + store gates, then per-layer sigmas.
@@ -98,20 +80,43 @@ pub fn resolve_for_bundle(req: &ProbitRequest, bundle: &CheckpointBundle) -> Res
         .map_err(RuntimeError::Config)
 }
 
-/// Host reference of the device `stq_probit_erf_pos` (Abramowitz-Stegun 7.1.26, `x >= 0`), same `f32` op order.
-pub fn erf_pos_as(x: f32) -> f32 {
-    let t = 1.0f32 / (1.0f32 + 0.327_591_1f32 * x);
-    let poly = (((((1.061_405_4f32 * t - 1.453_152_1f32) * t) + 1.421_413_8f32) * t
-        - 0.284_496_72f32)
-        * t
-        + 0.254_829_6f32)
-        * t;
-    1.0f32 - poly * (-x * x).exp()
+#[inline]
+fn bf16_round_f32(x: f32) -> f32 {
+    erallm_assets::bf16_to_f32(erallm_assets::f32_to_bf16_u16(x))
 }
 
-/// Host reference of the device `probit_q`: `q = 0.5 * (1 + erf(delta / (2 * sigma_l)))`.
-pub fn probit_q(delta: f32, sigma_l: f32) -> f32 {
-    0.5f32 * (1.0f32 + erf_pos_as(delta / (2.0f32 * sigma_l)))
+/// Host reference of the CUDA device `probit::probit_write` (`csrc/src/probit_router.cuh`),
+/// preserving `bf16_round_f32` weight rounding, out-of-band `inv_w = 1.0 / smk` multiplication,
+/// and [`SENTINEL_EID`] whenever out-of-band or the BF16-rounded ninth weight is not `> 0.0`.
+pub fn probit_write_ref(
+    sk: &[u32; BASE_TOPK + 1],
+    pk: &[f32; BASE_TOPK + 1],
+    delta: f32,
+    sigma_l: f32,
+    tau: f32,
+) -> ([i32; BASE_TOPK + 1], [f32; BASE_TOPK + 1]) {
+    let smk: f32 = pk[..BASE_TOPK].iter().copied().sum();
+    let mut ids = [SENTINEL_EID; BASE_TOPK + 1];
+    let mut wts = [0.0f32; BASE_TOPK + 1];
+    if is_in_band(delta, sigma_l, tau) {
+        let raw = blend_in_band_f32(pk, smk, delta, sigma_l);
+        for k in 0..BASE_TOPK {
+            ids[k] = sk[k] as i32;
+            wts[k] = bf16_round_f32(raw[k]);
+        }
+        let w9 = bf16_round_f32(raw[BASE_TOPK]);
+        if w9 > 0.0 {
+            ids[BASE_TOPK] = sk[BASE_TOPK] as i32;
+            wts[BASE_TOPK] = w9;
+        }
+    } else {
+        let inv_w = if smk > 0.0 { 1.0f32 / smk } else { 1.0f32 };
+        for k in 0..BASE_TOPK {
+            ids[k] = sk[k] as i32;
+            wts[k] = bf16_round_f32(pk[k] * inv_w);
+        }
+    }
+    (ids, wts)
 }
 
 #[cfg(test)]

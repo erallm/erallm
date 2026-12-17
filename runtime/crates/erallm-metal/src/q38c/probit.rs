@@ -11,17 +11,18 @@
 //! only when `extra` carries no probit key), [`ProbitRequest::resolve`] expands it against the checkpoint depth, and the
 //! result lives in [`crate::model_cfg::ModelCfg::probit`]. When it is `None` no MSL byte differs from the baseline.
 
+use erallm_assets::probit::check_stq_moe_store;
+#[cfg(test)]
+use erallm_assets::probit::{blend_in_band_f32, is_in_band};
 pub use erallm_assets::probit::{
-    ProbitCfg, ProbitRequest, ProbitSigma, DEFAULT_TAU, ENV_SIGMA, ENV_SIGMAS, ENV_TAU, EXTRA_KEYS,
-    KEY_SIGMA, KEY_SIGMAS, KEY_TAU,
+    ProbitCfg, ProbitRequest, ProbitSigma, BASE_TOPK, DEFAULT_TAU, ENV_SIGMA, ENV_SIGMAS, ENV_TAU,
+    EXTRA_KEYS, KEY_SIGMA, KEY_SIGMAS, KEY_TAU,
 };
 
 use crate::model_cfg::ModelCfg;
 
 /// Expert id written into a zero-weight slot.
 pub const SENTINEL_EID: u32 = 0xFFFF_FFFF;
-/// Base (hard) top-K supported by the probit router (`Qwen4-35B-A3B`: 8, runtime top-K 9).
-pub const BASE_TOPK: usize = 8;
 
 impl ModelCfg {
     /// Enable probit routing on a validated STQ MoE architecture (`Qwen4-35B-A3B` geometry, hard top-8).
@@ -61,26 +62,8 @@ pub fn check_store(
     if rtr_bf16_disabled {
         return Err("probit routing conflicts with Q38_RTR_BF16=0 (requires BF16 router)".into());
     }
-    let mut prefixes: Vec<String> = (0..nl)
-        .map(|l| format!("{}{l}.", crate::eng::PFX))
-        .collect();
     let mtp = format!("{}layers.0.", crate::mtp::P);
-    if has_tensor(&format!("{mtp}mlp.gate.weight"))
-        || has_tensor(&format!("{mtp}mlp.switch_mlp.gate_proj.trellis"))
-    {
-        prefixes.push(mtp);
-    }
-    for p in prefixes {
-        let sw = format!("{p}mlp.switch_mlp.gate_proj");
-        if !(has_tensor(&format!("{sw}.g0.trellis")) || has_tensor(&format!("{sw}.trellis"))) {
-            return Err(format!("probit routing: {p}mlp experts are not STQ"));
-        }
-        let gate = format!("{p}mlp.gate.weight");
-        if tensor_dtype(&gate).as_deref() != Some("BF16") {
-            return Err(format!("probit routing: {gate} is not a BF16 router"));
-        }
-    }
-    Ok(())
+    check_stq_moe_store(has_tensor, tensor_dtype, crate::eng::PFX, &mtp, nl)
 }
 
 /// MSL constants spliced directly after the `STQ_TOPK` line: each constant line starts with `\n`, nothing is appended
@@ -178,6 +161,42 @@ pub fn rtr_write_block(cfg: &ModelCfg, indent: usize) -> String {
              {i}}}\n"
         )
     }
+}
+
+/// Host reference of the Metal MSL `stq_probit_write`, preserving unrounded `f32` weights,
+/// `pk[k] / smk` out-of-band division (with `1.0 / BASE_TOPK` fallback when `smk == 0`), and
+/// [`SENTINEL_EID`] when out-of-band or when `w9` is not `> 0.0`.
+#[cfg(test)]
+pub fn probit_write_ref(
+    sk: &[u32; BASE_TOPK + 1],
+    pk: &[f32; BASE_TOPK + 1],
+    delta: f32,
+    sigma_l: f32,
+    tau: f32,
+) -> ([u32; BASE_TOPK + 1], [f32; BASE_TOPK + 1]) {
+    let smk: f32 = pk[..BASE_TOPK].iter().copied().sum();
+    let mut ids = [SENTINEL_EID; BASE_TOPK + 1];
+    let mut wts = [0.0f32; BASE_TOPK + 1];
+    if is_in_band(delta, sigma_l, tau) {
+        let raw = blend_in_band_f32(pk, smk, delta, sigma_l);
+        ids[..BASE_TOPK].copy_from_slice(&sk[..BASE_TOPK]);
+        wts[..BASE_TOPK].copy_from_slice(&raw[..BASE_TOPK]);
+        let w9 = raw[BASE_TOPK];
+        if w9 > 0.0 {
+            ids[BASE_TOPK] = sk[BASE_TOPK];
+        }
+        wts[BASE_TOPK] = w9;
+    } else {
+        for k in 0..BASE_TOPK {
+            ids[k] = sk[k];
+            wts[k] = if smk > 0.0 {
+                pk[k] / smk
+            } else {
+                1.0f32 / BASE_TOPK as f32
+            };
+        }
+    }
+    (ids, wts)
 }
 
 #[cfg(test)]

@@ -1,9 +1,10 @@
-//! Shared host option parsing and depth-ramp expansion for opt-in calibrated probit MoE routing.
+//! Shared host option parsing, depth-ramp expansion, store-gate presence checks, and `f32`
+//! reference math for opt-in calibrated probit MoE routing.
 //!
 //! Used by both `erallm-cuda` and `erallm-metal` (default OFF). `BackendLoadSpec::extra` keys
 //! [`KEY_SIGMA`], [`KEY_SIGMAS`], and [`KEY_TAU`] override [`ENV_SIGMA`], [`ENV_SIGMAS`], and
-//! [`ENV_TAU`] all-or-nothing per call (never cached). Backend-local capability gates and device
-//! writers remain in their respective backend crates.
+//! [`ENV_TAU`] all-or-nothing per call (never cached). Backend-local capability limits, weight
+//! rounding contracts, and device writers remain in their respective backend crates.
 
 use std::collections::BTreeMap;
 
@@ -23,6 +24,38 @@ pub const ENV_SIGMAS: &str = "ERALLM_PROBIT_SIGMAS";
 pub const ENV_TAU: &str = "ERALLM_PROBIT_TAU";
 /// Default soft-boundary half-width in units of `sigma_l`.
 pub const DEFAULT_TAU: f32 = 1.5;
+/// Base (hard) top-K supported by the probit router; runtime top-K is `BASE_TOPK + 1`.
+pub const BASE_TOPK: usize = 8;
+/// Default trunk decoder layer tensor prefix (`{TRUNK_LAYER_PREFIX}{l}.`).
+pub const TRUNK_LAYER_PREFIX: &str = "language_model.model.layers.";
+/// Default MTP layer-0 tensor prefix.
+pub const MTP_LAYER_PREFIX: &str = "language_model.mtp.layers.0.";
+/// Relative suffix of the MoE router weight tensor within a layer prefix.
+pub const ROUTER_GATE_WEIGHT_SUFFIX: &str = "mlp.gate.weight";
+/// Relative suffixes identifying STQ routed MoE gate experts (grouped `.g0` or bare) within a layer prefix.
+pub const STQ_MOE_GATE_TRELLIS_SUFFIXES: [&str; 2] = [
+    "mlp.switch_mlp.gate_proj.g0.trellis",
+    "mlp.switch_mlp.gate_proj.trellis",
+];
+/// Relative suffixes within an MTP layer prefix that require the probit STQ / BF16-router gate to run.
+///
+/// Covers the router weight plus both bare (`.trellis`) and grouped (`.g0.trellis`) routed-expert
+/// gate layouts so CUDA and Metal apply identical MTP presence detection.
+pub const MTP_PRESENCE_SUFFIXES: [&str; 3] = [
+    ROUTER_GATE_WEIGHT_SUFFIX,
+    STQ_MOE_GATE_TRELLIS_SUFFIXES[1],
+    STQ_MOE_GATE_TRELLIS_SUFFIXES[0],
+];
+/// Canonical Abramowitz-Stegun 7.1.26 decimal literals shared by CUDA and Metal `stq_probit_erf_pos`,
+/// paired with their shortest exact `f32` values.
+pub const ERF_POS_AS_LITERALS: [(&str, f32); 6] = [
+    ("0.3275911f", 0.327_591_1f32),
+    ("1.061405429f", 1.061_405_4f32),
+    ("1.453152027f", 1.453_152_1f32),
+    ("1.421413741f", 1.421_413_8f32),
+    ("0.284496736f", 0.284_496_72f32),
+    ("0.254829592f", 0.254_829_6f32),
+];
 
 /// Resolved per-layer probit routing (`sigmas.len() == nl`, every entry finite and `>= 0`, at least one `> 0`).
 #[derive(Clone, Debug, PartialEq)]
@@ -171,6 +204,103 @@ impl ProbitRequest {
     }
 }
 
+/// Returns `true` when `layer_prefix` contains STQ routed MoE gate experts (grouped `.g0` or bare).
+pub fn has_stq_moe_experts(layer_prefix: &str, has_tensor: impl Fn(&str) -> bool) -> bool {
+    STQ_MOE_GATE_TRELLIS_SUFFIXES
+        .iter()
+        .any(|suffix| has_tensor(&format!("{layer_prefix}{suffix}")))
+}
+
+/// Returns `true` when the optional MTP layer at `mtp_layer_prefix` must be checked by the probit store gate.
+///
+/// Triggers on the router weight (`mlp.gate.weight`) or either STQ routed-expert gate layout
+/// (bare `.trellis` or grouped `.g0.trellis`), keeping grouped and bare MTP layouts consistent.
+pub fn has_mtp_probit_layer(mtp_layer_prefix: &str, has_tensor: impl Fn(&str) -> bool) -> bool {
+    MTP_PRESENCE_SUFFIXES
+        .iter()
+        .any(|suffix| has_tensor(&format!("{mtp_layer_prefix}{suffix}")))
+}
+
+/// Validate that every trunk layer `0..nl` and the optional MTP layer (when [`has_mtp_probit_layer`]
+/// is `true`) have STQ routed MoE experts (grouped `.g0` or bare) and a raw `BF16` router weight.
+pub fn check_stq_moe_store(
+    has_tensor: impl Fn(&str) -> bool,
+    tensor_dtype: impl Fn(&str) -> Option<String>,
+    trunk_prefix: &str,
+    mtp_layer_prefix: &str,
+    nl: usize,
+) -> Result<(), String> {
+    let check_layer = |p: &str| -> Result<(), String> {
+        if !has_stq_moe_experts(p, &has_tensor) {
+            return Err(format!("probit routing: {p}mlp experts are not STQ"));
+        }
+        let gate = format!("{p}{ROUTER_GATE_WEIGHT_SUFFIX}");
+        if tensor_dtype(&gate).as_deref() != Some("BF16") {
+            return Err(format!("probit routing: {gate} is not a BF16 router"));
+        }
+        Ok(())
+    };
+    for l in 0..nl {
+        check_layer(&format!("{trunk_prefix}{l}."))?;
+    }
+    if has_mtp_probit_layer(mtp_layer_prefix, &has_tensor) {
+        check_layer(mtp_layer_prefix)?;
+    }
+    Ok(())
+}
+
+/// Returns `true` when router-logit gap `delta` falls strictly inside the soft-boundary probit band.
+#[inline]
+pub fn is_in_band(delta: f32, sigma_l: f32, tau: f32) -> bool {
+    sigma_l > 0.0 && delta < tau * sigma_l
+}
+
+/// Host reference of the device `stq_probit_erf_pos` (Abramowitz-Stegun 7.1.26, `x >= 0`), same `f32` op order.
+#[inline]
+pub fn erf_pos_as(x: f32) -> f32 {
+    let t = 1.0f32 / (1.0f32 + 0.327_591_1f32 * x);
+    let poly = (((((1.061_405_4f32 * t - 1.453_152_1f32) * t) + 1.421_413_8f32) * t
+        - 0.284_496_72f32)
+        * t
+        + 0.254_829_6f32)
+        * t;
+    1.0f32 - poly * (-x * x).exp()
+}
+
+/// Host reference of `probit_q`: `q = 0.5 * (1 + erf(delta / (2 * sigma_l)))` for `sigma_l > 0`, `delta >= 0`.
+#[inline]
+pub fn probit_q(delta: f32, sigma_l: f32) -> f32 {
+    0.5f32 * (1.0f32 + erf_pos_as(delta / (2.0f32 * sigma_l)))
+}
+
+/// Unrounded `f32` in-band probit blend weights for `BASE_TOPK + 1` selected slots, matching the
+/// shared op order of CUDA `probit::probit_write` and Metal `stq_probit_write` prior to backend rounding.
+///
+/// Caller guarantees [`is_in_band`] is `true` and `smk == pk[..BASE_TOPK].iter().copied().sum::<f32>()`.
+pub fn blend_in_band_f32(
+    pk: &[f32; BASE_TOPK + 1],
+    smk: f32,
+    delta: f32,
+    sigma_l: f32,
+) -> [f32; BASE_TOPK + 1] {
+    let k = BASE_TOPK;
+    let q = probit_q(delta, sigma_l);
+    let sm1 = smk - pk[k - 1] + pk[k];
+    let c_sh =
+        (if smk > 0.0 { q / smk } else { 0.0 }) + (if sm1 > 0.0 { (1.0 - q) / sm1 } else { 0.0 });
+    let mut out = [0.0f32; BASE_TOPK + 1];
+    for i in 0..(k - 1) {
+        out[i] = pk[i] * c_sh;
+    }
+    out[k - 1] = if smk > 0.0 { q * pk[k - 1] / smk } else { 0.0 };
+    out[k] = if sm1 > 0.0 {
+        (1.0 - q) * pk[k] / sm1
+    } else {
+        0.0
+    };
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +438,254 @@ mod tests {
         );
         assert!(
             ProbitRequest::parse(&extra(&[]), |k| (k == ENV_TAU).then(|| "1.0".into())).is_err()
+        );
+    }
+
+    fn valid_trunk(nl: usize) -> BTreeMap<String, String> {
+        let mut t = BTreeMap::new();
+        for l in 0..nl {
+            let p = format!("{TRUNK_LAYER_PREFIX}{l}.");
+            t.insert(
+                format!("{p}{}", STQ_MOE_GATE_TRELLIS_SUFFIXES[0]),
+                "U16".into(),
+            );
+            t.insert(format!("{p}{ROUTER_GATE_WEIGHT_SUFFIX}"), "BF16".into());
+        }
+        t
+    }
+
+    type TensorEntry = (&'static str, &'static str);
+
+    struct MtpStoreCase {
+        name: &'static str,
+        mtp_entries: &'static [TensorEntry],
+        want_present: bool,
+        want_stq: bool,
+        want_err: Option<&'static str>,
+    }
+
+    const MTP_STORE_CASES: &[MtpStoreCase] = &[
+        MtpStoreCase {
+            name: "absent_mtp",
+            mtp_entries: &[],
+            want_present: false,
+            want_stq: false,
+            want_err: None,
+        },
+        MtpStoreCase {
+            name: "unrelated_mtp_tensor",
+            mtp_entries: &[("self_attn.q_proj.trellis", "U16")],
+            want_present: false,
+            want_stq: false,
+            want_err: None,
+        },
+        MtpStoreCase {
+            name: "grouped_mtp_bf16_router",
+            mtp_entries: &[
+                ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
+                ("mlp.gate.weight", "BF16"),
+            ],
+            want_present: true,
+            want_stq: true,
+            want_err: None,
+        },
+        MtpStoreCase {
+            name: "grouped_mtp_missing_router",
+            mtp_entries: &[("mlp.switch_mlp.gate_proj.g0.trellis", "U16")],
+            want_present: true,
+            want_stq: true,
+            want_err: Some("BF16"),
+        },
+        MtpStoreCase {
+            name: "grouped_mtp_u32_router",
+            mtp_entries: &[
+                ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
+                ("mlp.gate.weight", "U32"),
+            ],
+            want_present: true,
+            want_stq: true,
+            want_err: Some("BF16"),
+        },
+        MtpStoreCase {
+            name: "grouped_mtp_f16_router",
+            mtp_entries: &[
+                ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
+                ("mlp.gate.weight", "F16"),
+            ],
+            want_present: true,
+            want_stq: true,
+            want_err: Some("BF16"),
+        },
+        MtpStoreCase {
+            name: "bare_mtp_bf16_router",
+            mtp_entries: &[
+                ("mlp.switch_mlp.gate_proj.trellis", "U16"),
+                ("mlp.gate.weight", "BF16"),
+            ],
+            want_present: true,
+            want_stq: true,
+            want_err: None,
+        },
+        MtpStoreCase {
+            name: "bare_mtp_missing_router",
+            mtp_entries: &[("mlp.switch_mlp.gate_proj.trellis", "U16")],
+            want_present: true,
+            want_stq: true,
+            want_err: Some("BF16"),
+        },
+        MtpStoreCase {
+            name: "bare_mtp_u32_router",
+            mtp_entries: &[
+                ("mlp.switch_mlp.gate_proj.trellis", "U16"),
+                ("mlp.gate.weight", "U32"),
+            ],
+            want_present: true,
+            want_stq: true,
+            want_err: Some("BF16"),
+        },
+        MtpStoreCase {
+            name: "router_only_no_stq",
+            mtp_entries: &[("mlp.gate.weight", "BF16")],
+            want_present: true,
+            want_stq: false,
+            want_err: Some("not STQ"),
+        },
+        MtpStoreCase {
+            name: "affine_mtp_bf16_router",
+            mtp_entries: &[
+                ("mlp.switch_mlp.gate_proj.weight", "U32"),
+                ("mlp.gate.weight", "BF16"),
+            ],
+            want_present: true,
+            want_stq: false,
+            want_err: Some("not STQ"),
+        },
+    ];
+
+    #[test]
+    fn probit_mtp_presence_and_store_gate_table() {
+        for &MtpStoreCase {
+            name,
+            mtp_entries,
+            want_present,
+            want_stq,
+            want_err,
+        } in MTP_STORE_CASES
+        {
+            let mut t = valid_trunk(2);
+            for &(suffix, dtype) in mtp_entries {
+                t.insert(format!("{MTP_LAYER_PREFIX}{suffix}"), dtype.into());
+            }
+            assert_eq!(
+                has_mtp_probit_layer(MTP_LAYER_PREFIX, |k| t.contains_key(k)),
+                want_present,
+                "{name}: presence mismatch"
+            );
+            assert_eq!(
+                has_stq_moe_experts(MTP_LAYER_PREFIX, |k| t.contains_key(k)),
+                want_stq,
+                "{name}: stq expert mismatch"
+            );
+            let res = check_stq_moe_store(
+                |k| t.contains_key(k),
+                |k| t.get(k).cloned(),
+                TRUNK_LAYER_PREFIX,
+                MTP_LAYER_PREFIX,
+                2,
+            );
+            match want_err {
+                None => assert_eq!(res, Ok(()), "{name}: expected Ok"),
+                Some(needle) => {
+                    let err = res.expect_err(name);
+                    assert!(
+                        err.contains("mtp") && err.contains(needle),
+                        "{name}: '{err}' lacks 'mtp' and '{needle}'"
+                    );
+                }
+            }
+        }
+        // Every individual MTP presence suffix triggers detection.
+        for suffix in MTP_PRESENCE_SUFFIXES {
+            let key = format!("{MTP_LAYER_PREFIX}{suffix}");
+            assert!(has_mtp_probit_layer(MTP_LAYER_PREFIX, |k| k == key));
+        }
+        // Trunk failures still fire before optional MTP.
+        let mut no_stq_trunk = valid_trunk(2);
+        no_stq_trunk.remove(&format!(
+            "{TRUNK_LAYER_PREFIX}1.{}",
+            STQ_MOE_GATE_TRELLIS_SUFFIXES[0]
+        ));
+        let err = check_stq_moe_store(
+            |k| no_stq_trunk.contains_key(k),
+            |k| no_stq_trunk.get(k).cloned(),
+            TRUNK_LAYER_PREFIX,
+            MTP_LAYER_PREFIX,
+            2,
+        )
+        .unwrap_err();
+        assert!(err.contains("not STQ"), "{err}");
+    }
+
+    #[test]
+    fn probit_math_helpers_and_boundary_vectors() {
+        for (lit, val) in ERF_POS_AS_LITERALS {
+            let parsed: f32 = lit.trim_end_matches('f').parse().unwrap();
+            assert_eq!(parsed.to_bits(), val.to_bits(), "{lit}");
+        }
+        for (u, want) in [
+            (0.0f32, 0.5f64),
+            (1.0, 0.760_249_938_906_523_3),
+            (1.5, 0.855_577_816_826_757_6),
+        ] {
+            let q = probit_q(u * 0.5, 0.5);
+            assert!((f64::from(q) - want).abs() <= 2.5e-7, "u={u}: q={q}");
+        }
+        assert_eq!(probit_q(0.0, 1.0), 0.5);
+        assert_eq!(probit_q(9.0, 1.0), 1.0);
+
+        let just_below_tau = f32::from_bits(1.5f32.to_bits() - 1);
+        for (delta, sigma, tau, want) in [
+            (0.0f32, 1.0f32, 1.5f32, true),
+            (just_below_tau, 1.0, 1.5, true),
+            (1.5, 1.0, 1.5, false),
+            (1.5, 0.5, 3.0, false),
+            (2.0, 1.0, 1.5, false),
+            (0.0, 0.0, 1.5, false),
+            (0.0, -0.0, 1.5, false),
+            (0.5, 0.0, 1.5, false),
+            (0.0, -1.0, 1.5, false),
+        ] {
+            assert_eq!(
+                is_in_band(delta, sigma, tau),
+                want,
+                "delta={delta} sigma={sigma} tau={tau}"
+            );
+        }
+
+        // Tie (delta == 0, q == 0.5): equal probabilities in slots 7 and 8 split symmetrically.
+        let tie_pk = [0.25, 0.15, 0.12, 0.10, 0.08, 0.07, 0.06, 0.05, 0.05];
+        let tie_smk: f32 = tie_pk[..BASE_TOPK].iter().copied().sum();
+        let tie_w = blend_in_band_f32(&tie_pk, tie_smk, 0.0, 1.0);
+        assert_eq!(tie_w[7].to_bits(), tie_w[8].to_bits());
+        assert!((tie_w.iter().sum::<f32>() - 1.0).abs() <= 1e-6);
+
+        // Exact BF16 half-ULP tie (2^-134) remains strictly positive in unrounded f32.
+        let mut sub_pk = [0.0f32; BASE_TOPK + 1];
+        sub_pk[0] = 1.0;
+        sub_pk[7] = f32::from_bits(0x0001_0000);
+        sub_pk[8] = f32::from_bits(0x0001_0000);
+        let sub_w = blend_in_band_f32(&sub_pk, 1.0, 0.0, 1.0);
+        assert_eq!(sub_w[8].to_bits(), 0x0000_8000);
+        assert_eq!(crate::f32_to_bf16_u16(sub_w[8]), 0);
+
+        // Saturated q == 1.0 and zero pk[8] both yield exact 0.0 in slot 8.
+        let sat_w = blend_in_band_f32(&tie_pk, tie_smk, 9.0, 1.0);
+        assert_eq!(sat_w[8].to_bits(), 0);
+        let mut zero_p9 = tie_pk;
+        zero_p9[8] = 0.0;
+        assert_eq!(
+            blend_in_band_f32(&zero_p9, tie_smk, 0.5, 1.0)[8].to_bits(),
+            0
         );
     }
 }
