@@ -7,10 +7,13 @@ import re
 from collections.abc import Sequence
 
 _TS_WS_RE = re.compile(r"\s+")
+_TS_LINE_TERM_RE = re.compile(r"[\r\n\u2028\u2029]")
 _TS_STR_RE = re.compile(
     r'"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n])*"|\'(?:\\(?:\r\n|[\s\S])|[^\'\\\r\n])*\''
 )
-_TS_REGEX_RE = re.compile(r"/(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\\\r\n])*\]|[^/\\\[\r\n])+/[A-Za-z]*")
+_TS_REGEX_RE = re.compile(
+    r"/(?:\\[^\r\n\u2028\u2029]|\[(?:\\[^\r\n\u2028\u2029]|[^\]\\\r\n\u2028\u2029])*\]|[^/\\\[\r\n\u2028\u2029])+/[A-Za-z]*"
+)
 _TS_TPL_RE = re.compile(r"(?:\\[\s\S]|[^\\`$]|\$(?!\{))*(`|\$\{|\Z)")
 _TS_NUM_RE = re.compile(
     r"0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|"
@@ -19,12 +22,12 @@ _TS_NUM_RE = re.compile(
 _TS_ID_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _TS_PUNCT_RE = re.compile(r"\.\.\.|=>|\+\+|--|.")
 _TS_ESC_RE = re.compile(
-    r"\\(?:\r\n|\n|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))"
+    r"\\(?:\r\n|[\n\r\u2028\u2029]|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))"
 )
 _TS_RE_KW = re.compile(
     r"^(?:return|case|of|in|typeof|void|delete|throw|new|yield|await|else|do|instanceof|as|satisfies)$"
 )
-_TS_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\n": "", "\r": ""}
+_TS_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "0": "\0"}
 _TS_DIV_PUNCTS = frozenset({")", "]", "++", "--"})
 _TS_NO_RE = frozenset({"number", "string", "template", "template_tail", "regex"})
 
@@ -45,8 +48,8 @@ def tokenize_ts(text: str, *, include_comments: bool = False) -> list[TsToken]:
         ch = text[i]
         if ch == "/" and i + 1 < n and text[i + 1] in ("/", "*"):
             if text[i + 1] == "/":
-                j = text.find("\n", i + 2)
-                kind, end = "line_comment", n if j == -1 else j
+                m_eol = _TS_LINE_TERM_RE.search(text, i + 2)
+                kind, end = "line_comment", n if m_eol is None else m_eol.start()
             else:
                 j = text.find("*/", i + 2)
                 kind, end = "block_comment", n if j == -1 else j + 2
@@ -177,9 +180,10 @@ def ts_block_items(tokens: Sequence[TsToken] | None, open_ch: str) -> list[list[
     depth = 0
     for tok in s[1:end]:
         if depth == 0 and tok[:2] == ("punct", ","):
-            if cur:
-                items.append(cur)
-                cur = []
+            if not cur:
+                return None
+            items.append(cur)
+            cur = []
             continue
         cur.append(tok)
         depth += _tok_delta(tok)
@@ -314,7 +318,7 @@ def ts_float(tokens: Sequence[TsToken] | None) -> tuple[bool, float | None]:
     raw = tokens[idx][1].replace("_", "")
     try:
         num = float(int(raw, 0)) if raw[:2].lower() in ("0x", "0b", "0o") else float(raw)
-    except ValueError:
+    except (ValueError, OverflowError):
         return False, None
     if not math.isfinite(num):
         return False, None

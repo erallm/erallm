@@ -132,6 +132,9 @@ def _check_ts_table(
             errors.append(f"{WEBSITE_TS_REL}: duplicate {label} `{key}`")
             continue
         rows[key] = obj
+    expected_keys = {k for k, _ in expected}
+    for extra_k in sorted(set(rows) - expected_keys):
+        errors.append(f"{WEBSITE_TS_REL}: unexpected extra {label} `{extra_k}`")
     for key, specs in expected:
         if (obj := rows.get(key)) is None:
             errors.append(f"{WEBSITE_TS_REL}: missing {label} `{key}`")
@@ -161,10 +164,13 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
     if es_v != es["version"] or not es_n.isdigit() or int(es_n) != int(es["items"]):
         errors.append(f"{WEBSITE_TS_REL}: EVALSCOPE mismatch against metrics.json")
     man = parse_ts_obj(exp_map.get("MANIFESTS"), errors, "MANIFESTS", WEBSITE_TS_REL)
+    exp_man = {c["variant"] for c in metrics["checkpoints"]}
     if man is not None:
         for mk, mv in man.items():
             if ts_str(mv) is None:
                 errors.append(f"{WEBSITE_TS_REL}: unreadable value for MANIFESTS `{mk}`")
+        for extra_mk in sorted(set(man) - exp_man):
+            errors.append(f"{WEBSITE_TS_REL}: unexpected extra MANIFESTS `{extra_mk}`")
     for c in metrics["checkpoints"]:
         if not man or ts_str(man.get(c["variant"])) != c["manifest_prefix"]:
             errors.append(
@@ -576,6 +582,9 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
         e42_inv = "point `e42`.disk=<missing/invalid> != metrics.json 27.85"
         gpu_err = "point `x608`.gpu=12.5 != metrics.json None"
         str_tok = 'name: "EraLLM // 3.3 /* ok */"'
+        e33_extra = e33.replace('id: "e33"', 'id: "extra"', 1).replace(
+            "disk: 21.7,", "disk: 999,", 1
+        )
         ts_cases: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             ("line comment mask", e33, f"{e33_bad}\n  // {e33.strip()}", (e33_err,)),
             ("block comment mask", e33, f"{e33_bad} /* {e33.strip()} */", (e33_err,)),
@@ -660,6 +669,42 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
                 m4_end,
                 m4_end.replace("];", "].concat([]);", 1),
                 ("could not locate `m4MaxRatios` array",),
+            ),
+            (
+                "u2028 line comment expr",
+                e42,
+                e42.replace("disk: 27.85,", "disk: 27.85 //\u2028 + 1\n,", 1),
+                ("point `e42`.disk=<missing/invalid>",),
+            ),
+            (
+                "u2028 line comment suffix",
+                m4_end,
+                m4_end.replace("];", "] //\u2028 .slice(1)\n;", 1),
+                ("could not locate `m4MaxRatios` array",),
+            ),
+            (
+                "backspace escape in rate",
+                'rate: "3.3bpw"',
+                'rate: "3.3\\bpw"',
+                ("missing fitGroups `3.3bpw`",),
+            ),
+            (
+                "extra unchecked point row",
+                e33,
+                f"{e33}\n{e33_extra}",
+                ("unexpected extra point `extra`",),
+            ),
+            (
+                "leading comma array hole",
+                f"export const points: Point[] = [\n{e33}",
+                f"export const points: Point[] = [\n,{e33}",
+                ("could not locate `points` array",),
+            ),
+            (
+                "huge hex overflow literal",
+                e42,
+                e42.replace("disk: 27.85,", f"disk: 0x{'f' * 300},", 1),
+                ("point `e42`.disk=<missing/invalid>",),
             ),
         )
         for label, old, new, expected in ts_cases:
