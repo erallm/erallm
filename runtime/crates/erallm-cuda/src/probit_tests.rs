@@ -103,7 +103,7 @@ fn probit_store_gate_requires_stq_moe_bf16_router_everywhere() {
     let mut affine_mtp = store_tensors(4, true, true, false);
     affine_mtp.insert(format!("{MTP_LAYER_PREFIX}mlp.gate.weight"), "BF16".into());
     assert!(gate(&affine_mtp, 4).unwrap_err().contains("not STQ"));
-    // lone grouped MTP trellis without BF16 gate is probed by CUDA (unlike Metal) and rejected
+    // grouped MTP trellis without a BF16 gate is probed (matching Metal) and rejected
     let mut grouped_only_mtp = store_tensors(4, true, true, false);
     grouped_only_mtp.insert(
         format!("{MTP_LAYER_PREFIX}mlp.switch_mlp.gate_proj.g0.trellis"),
@@ -112,6 +112,96 @@ fn probit_store_gate_requires_stq_moe_bf16_router_everywhere() {
     assert!(gate(&grouped_only_mtp, 4).unwrap_err().contains("BF16"));
     // no MTP at all is fine
     gate(&store_tensors(4, true, true, false), 4).unwrap();
+}
+
+type TensorEntry = (&'static str, &'static str);
+type MtpGateCase = (&'static str, &'static [TensorEntry], Option<&'static str>);
+
+const MTP_GATE_CASES: &[MtpGateCase] = &[
+    ("absent_mtp", &[], None),
+    (
+        "grouped_mtp_bf16_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
+            ("mlp.gate.weight", "BF16"),
+        ],
+        None,
+    ),
+    (
+        "grouped_mtp_missing_router",
+        &[("mlp.switch_mlp.gate_proj.g0.trellis", "U16")],
+        Some("BF16"),
+    ),
+    (
+        "grouped_mtp_u32_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
+            ("mlp.gate.weight", "U32"),
+        ],
+        Some("BF16"),
+    ),
+    (
+        "grouped_mtp_f16_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
+            ("mlp.gate.weight", "F16"),
+        ],
+        Some("BF16"),
+    ),
+    (
+        "bare_mtp_bf16_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.trellis", "U16"),
+            ("mlp.gate.weight", "BF16"),
+        ],
+        None,
+    ),
+    (
+        "bare_mtp_missing_router",
+        &[("mlp.switch_mlp.gate_proj.trellis", "U16")],
+        Some("BF16"),
+    ),
+    (
+        "bare_mtp_u32_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.trellis", "U16"),
+            ("mlp.gate.weight", "U32"),
+        ],
+        Some("BF16"),
+    ),
+    (
+        "router_only_no_stq",
+        &[("mlp.gate.weight", "BF16")],
+        Some("not STQ"),
+    ),
+    (
+        "affine_mtp_bf16_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.weight", "U32"),
+            ("mlp.gate.weight", "BF16"),
+        ],
+        Some("not STQ"),
+    ),
+];
+
+#[test]
+fn probit_store_gate_mtp_presence_table() {
+    for &(name, mtp_entries, want_err) in MTP_GATE_CASES {
+        let mut t = store_tensors(4, true, true, false);
+        for &(suffix, dtype) in mtp_entries {
+            t.insert(format!("{MTP_LAYER_PREFIX}{suffix}"), dtype.into());
+        }
+        match want_err {
+            None => gate(&t, 4).unwrap_or_else(|e| panic!("{name}: unexpected err '{e}'")),
+            Some(needle) => {
+                let err = gate(&t, 4).expect_err(name);
+                assert!(
+                    err.contains("mtp") && err.contains(needle),
+                    "{name}: '{err}' lacks 'mtp' and '{needle}'"
+                );
+            }
+        }
+    }
 }
 
 /// Board R4 canonical fixtures: `delta / sigma in {0, 1, 1.5}` -> `q = 0.5 * (1 + erf(u / 2))`.
@@ -140,18 +230,11 @@ fn probit_q_matches_canonical_fixtures() {
 }
 
 #[test]
-fn probit_erf_constants_are_the_metal_cuda_decimal_literals() {
-    // The Rust host reference uses the shortest f32 literals; they must be the same f32 values as the decimal
-    // literals of the CUDA / Metal `stq_probit_erf_pos` (so all three compute the same `q`).
+fn probit_erf_constants_and_writer_match_cuda_header() {
+    // Verifies the CUDA device header (`probit_router.cuh`) matches the shared A&S 7.1.26 literal table
+    // and CUDA writer contract (`erallm-metal` verifies its own MSL helper against the same table).
     let header = include_str!("../csrc/src/probit_router.cuh");
-    for (lit, val) in [
-        ("0.3275911f", 0.327_591_1f32),
-        ("1.061405429f", 1.061_405_4f32),
-        ("1.453152027f", 1.453_152_1f32),
-        ("1.421413741f", 1.421_413_8f32),
-        ("0.284496736f", 0.284_496_72f32),
-        ("0.254829592f", 0.254_829_6f32),
-    ] {
+    for (lit, val) in erallm_assets::probit::ERF_POS_AS_LITERALS {
         assert_eq!(header.matches(lit).count(), 1, "{lit} must appear once");
         let parsed: f32 = lit.trim_end_matches('f').parse().unwrap();
         assert_eq!(parsed.to_bits(), val.to_bits(), "{lit}");
@@ -161,6 +244,171 @@ fn probit_erf_constants_are_the_metal_cuda_decimal_literals() {
     assert!(header.contains("constexpr int32_t SENTINEL_EID = -1;"));
     assert_eq!(SENTINEL_EID, -1);
     assert!(header.contains("if (sigma_l > 0.0f && delta < tau * sigma_l)"));
+    assert!(header.contains("q4math::bf16_round_f32("));
+    assert!(header.contains("const float inv_w = (smk > 0.0f) ? (1.0f / smk) : 1.0f;"));
+    assert!(header.contains("ids[K] = (w9 > 0.0f) ? static_cast<int32_t>(sk[K]) : SENTINEL_EID;"));
+}
+
+struct PrecisionCase {
+    name: &'static str,
+    pk: [f32; BASE_TOPK + 1],
+    delta: f32,
+    sigma: f32,
+    tau: f32,
+    in_band: bool,
+    want_id8: i32,
+}
+
+fn assert_cuda_precision_case(sk: &[u32; BASE_TOPK + 1], c: &PrecisionCase) {
+    let (ids, wts) = probit_write_ref(sk, &c.pk, c.delta, c.sigma, c.tau);
+    for k in 0..BASE_TOPK {
+        assert_eq!(ids[k], sk[k] as i32, "{} slot {k}", c.name);
+    }
+    assert_eq!(ids[BASE_TOPK], c.want_id8, "{} slot 8 id", c.name);
+    let smk: f32 = c.pk[..BASE_TOPK].iter().copied().sum();
+    if c.in_band {
+        let raw = blend_in_band_f32(&c.pk, smk, c.delta, c.sigma);
+        for k in 0..BASE_TOPK {
+            assert_eq!(
+                wts[k].to_bits(),
+                bf16_round_f32(raw[k]).to_bits(),
+                "{} w[{k}]",
+                c.name
+            );
+        }
+        if c.want_id8 == SENTINEL_EID {
+            assert_eq!(wts[BASE_TOPK].to_bits(), 0, "{} dead w[8]", c.name);
+        } else {
+            assert_eq!(
+                wts[BASE_TOPK].to_bits(),
+                bf16_round_f32(raw[8]).to_bits(),
+                "{}",
+                c.name
+            );
+            assert!(wts[BASE_TOPK] > 0.0, "{} live w[8]", c.name);
+        }
+    } else {
+        let inv_w = 1.0f32 / smk;
+        for (&got, &p) in wts[..BASE_TOPK].iter().zip(&c.pk[..BASE_TOPK]) {
+            assert_eq!(
+                got.to_bits(),
+                bf16_round_f32(p * inv_w).to_bits(),
+                "{}",
+                c.name
+            );
+        }
+        assert_eq!(wts[BASE_TOPK].to_bits(), 0, "{} oob w[8]", c.name);
+    }
+}
+
+fn subnormal_pair_pk(bits: u32) -> [f32; BASE_TOPK + 1] {
+    let mut pk = [0.0f32; BASE_TOPK + 1];
+    pk[0] = 1.0;
+    pk[7] = f32::from_bits(bits);
+    pk[8] = f32::from_bits(bits);
+    pk
+}
+
+#[test]
+fn probit_write_ref_preserves_cuda_bf16_precision_vectors() {
+    let sk = [10u32, 11, 12, 13, 14, 15, 16, 17, 18];
+    let base_pk = [0.25f32, 0.15, 0.12, 0.10, 0.08, 0.07, 0.06, 0.05, 0.05];
+    let tiny_norm = [0.5, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 1.0e-5, 1.0e-6];
+    let exp_m92 = [
+        1.0,
+        1e-38,
+        1e-38,
+        1e-38,
+        1e-38,
+        1e-38,
+        1e-38,
+        (-88.0f32).exp(),
+        (-92.0f32).exp(),
+    ];
+    let mut zero_p9 = base_pk;
+    zero_p9[8] = 0.0;
+    let mk = |name, pk, delta, sigma, tau, in_band, want_id8| PrecisionCase {
+        name,
+        pk,
+        delta,
+        sigma,
+        tau,
+        in_band,
+        want_id8,
+    };
+    let cases = [
+        mk("tie", base_pk, 0.0, 1.0, 1.5, true, 18),
+        mk(
+            "just_below_tau",
+            base_pk,
+            f32::from_bits(1.5f32.to_bits() - 1),
+            1.0,
+            1.5,
+            true,
+            18,
+        ),
+        mk("exact_tau", base_pk, 1.5, 1.0, 1.5, false, SENTINEL_EID),
+        mk(
+            "zero_sigma_pos",
+            base_pk,
+            0.0,
+            0.0,
+            1.5,
+            false,
+            SENTINEL_EID,
+        ),
+        mk(
+            "zero_sigma_neg",
+            base_pk,
+            0.0,
+            -0.0,
+            1.5,
+            false,
+            SENTINEL_EID,
+        ),
+        mk("tiny_normal_p9", tiny_norm, 0.5, 1.0, 1.5, true, 18),
+        // 0.5 * 2^-133 = 2^-134 ties to even -> 0 in BF16; 0x0001_0002 yields 0x0000_8001 -> rounds up.
+        mk(
+            "tiny_bf16_tie_zero",
+            subnormal_pair_pk(0x0001_0000),
+            0.0,
+            1.0,
+            1.5,
+            true,
+            SENTINEL_EID,
+        ),
+        mk(
+            "tiny_bf16_above_half",
+            subnormal_pair_pk(0x0001_0002),
+            0.0,
+            1.0,
+            1.5,
+            true,
+            18,
+        ),
+        mk(
+            "tiny_exp_m92_zero",
+            exp_m92,
+            4.0,
+            2.0,
+            3.0,
+            true,
+            SENTINEL_EID,
+        ),
+        mk("saturated_q", base_pk, 9.0, 1.0, 10.0, true, SENTINEL_EID),
+        mk("underflow_p9", zero_p9, 0.5, 1.0, 1.5, true, SENTINEL_EID),
+    ];
+    for c in &cases {
+        assert_cuda_precision_case(&sk, c);
+    }
+    // Pin CUDA BF16 rounding explicitly on the normal tiny-p9 case, the exp(-92) subnormal case, and smk == 0.
+    let raw_tiny = blend_in_band_f32(&tiny_norm, tiny_norm[..8].iter().sum(), 0.5, 1.0);
+    let (_, w_tiny) = probit_write_ref(&sk, &tiny_norm, 0.5, 1.0, 1.5);
+    assert_ne!(w_tiny[8].to_bits(), raw_tiny[8].to_bits());
+    assert!(blend_in_band_f32(&exp_m92, exp_m92[..8].iter().sum(), 4.0, 2.0)[8] > 0.0);
+    let (z_ids, z_wts) = probit_write_ref(&sk, &[0.0; 9], 0.0, 0.0, 1.5);
+    assert_eq!(z_ids[8], SENTINEL_EID);
+    assert!(z_wts.iter().all(|w| w.to_bits() == 0));
 }
 
 #[test]

@@ -140,7 +140,7 @@ fn probit_store_gate_requires_stq_moe_bf16_router_everywhere() {
     assert!(gate(&bad_mtp, 4, true, false, false)
         .unwrap_err()
         .contains("mtp"));
-    // Metal's gate does not probe a lone grouped `g0.trellis` (unlike CUDA); preserve that contract here.
+    // grouped MTP trellis without a BF16 gate is probed (matching CUDA) and rejected
     let mut grouped_only_mtp = store_tensors(4, true, true, false);
     grouped_only_mtp.insert(
         format!(
@@ -149,9 +149,258 @@ fn probit_store_gate_requires_stq_moe_bf16_router_everywhere() {
         ),
         "U16".into(),
     );
-    gate(&grouped_only_mtp, 4, true, false, false).unwrap();
+    let err = gate(&grouped_only_mtp, 4, true, false, false).unwrap_err();
+    assert!(err.contains("mtp") && err.contains("BF16"), "{err}");
     // no MTP at all is fine
     gate(&store_tensors(4, true, true, false), 4, true, false, false).unwrap();
+}
+
+type TensorEntry = (&'static str, &'static str);
+type MtpGateCase = (&'static str, &'static [TensorEntry], Option<&'static str>);
+
+const MTP_GATE_CASES: &[MtpGateCase] = &[
+    ("absent_mtp", &[], None),
+    (
+        "grouped_mtp_bf16_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
+            ("mlp.gate.weight", "BF16"),
+        ],
+        None,
+    ),
+    (
+        "grouped_mtp_missing_router",
+        &[("mlp.switch_mlp.gate_proj.g0.trellis", "U16")],
+        Some("BF16"),
+    ),
+    (
+        "grouped_mtp_u32_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
+            ("mlp.gate.weight", "U32"),
+        ],
+        Some("BF16"),
+    ),
+    (
+        "grouped_mtp_f16_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
+            ("mlp.gate.weight", "F16"),
+        ],
+        Some("BF16"),
+    ),
+    (
+        "bare_mtp_bf16_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.trellis", "U16"),
+            ("mlp.gate.weight", "BF16"),
+        ],
+        None,
+    ),
+    (
+        "bare_mtp_missing_router",
+        &[("mlp.switch_mlp.gate_proj.trellis", "U16")],
+        Some("BF16"),
+    ),
+    (
+        "bare_mtp_u32_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.trellis", "U16"),
+            ("mlp.gate.weight", "U32"),
+        ],
+        Some("BF16"),
+    ),
+    (
+        "router_only_no_stq",
+        &[("mlp.gate.weight", "BF16")],
+        Some("not STQ"),
+    ),
+    (
+        "affine_mtp_bf16_router",
+        &[
+            ("mlp.switch_mlp.gate_proj.weight", "U32"),
+            ("mlp.gate.weight", "BF16"),
+        ],
+        Some("not STQ"),
+    ),
+];
+
+#[test]
+fn probit_store_gate_mtp_presence_table() {
+    let mtp_prefix = format!("{}layers.0.", crate::mtp::P);
+    assert_eq!(crate::eng::PFX, erallm_assets::probit::TRUNK_LAYER_PREFIX);
+    assert_eq!(mtp_prefix, erallm_assets::probit::MTP_LAYER_PREFIX);
+    for &(name, mtp_entries, want_err) in MTP_GATE_CASES {
+        let mut t = store_tensors(4, true, true, false);
+        for &(suffix, dtype) in mtp_entries {
+            t.insert(format!("{mtp_prefix}{suffix}"), dtype.into());
+        }
+        match want_err {
+            None => gate(&t, 4, true, false, false)
+                .unwrap_or_else(|e| panic!("{name}: unexpected err '{e}'")),
+            Some(needle) => {
+                let err = gate(&t, 4, true, false, false).expect_err(name);
+                assert!(
+                    err.contains("mtp") && err.contains(needle),
+                    "{name}: '{err}' lacks 'mtp' and '{needle}'"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn probit_erf_constants_and_writer_match_metal_msl() {
+    let req = parse(&[(KEY_SIGMA, "1.0")]).unwrap().unwrap();
+    let cfg = ModelCfg::qwen4_35b().with_probit(&req).unwrap();
+    let msl = helper_msl(&cfg);
+    for (lit, val) in erallm_assets::probit::ERF_POS_AS_LITERALS {
+        assert_eq!(msl.matches(lit).count(), 1, "{lit} must appear once");
+        let parsed: f32 = lit.trim_end_matches('f').parse().unwrap();
+        assert_eq!(parsed.to_bits(), val.to_bits(), "{lit}");
+    }
+    assert!(msl.contains("return 1.0f - poly * exp(-x * x);"));
+    assert!(msl.contains("0.5f * (1.0f + stq_probit_erf_pos(delta / (2.0f * sigma_l)))"));
+    assert!(msl.contains("if (sigma_l > 0.0f && delta < STQ_PROBIT_TAU * sigma_l)"));
+    assert!(msl.contains("eid_out[K] = (w9 > 0.0f) ? sk[K] : 0xFFFFFFFFu;"));
+    assert!(msl.contains("ew_out[k] = (smk > 0.0f) ? (pk[k] / smk) : (1.0f / float(K));"));
+    assert!(!msl.contains("bf16_round_f32") && !msl.contains("bfloat"));
+}
+
+struct PrecisionCase {
+    name: &'static str,
+    pk: [f32; BASE_TOPK + 1],
+    delta: f32,
+    sigma: f32,
+    tau: f32,
+    in_band: bool,
+    want_id8: u32,
+}
+
+fn assert_metal_precision_case(sk: &[u32; BASE_TOPK + 1], c: &PrecisionCase) {
+    let (ids, wts) = probit_write_ref(sk, &c.pk, c.delta, c.sigma, c.tau);
+    assert_eq!(&ids[..BASE_TOPK], &sk[..BASE_TOPK], "{} top-k ids", c.name);
+    assert_eq!(ids[BASE_TOPK], c.want_id8, "{} slot 8 id", c.name);
+    let smk: f32 = c.pk[..BASE_TOPK].iter().copied().sum();
+    if c.in_band {
+        let raw = blend_in_band_f32(&c.pk, smk, c.delta, c.sigma);
+        for k in 0..=BASE_TOPK {
+            assert_eq!(wts[k].to_bits(), raw[k].to_bits(), "{} w[{k}]", c.name);
+        }
+        assert_eq!(
+            wts[BASE_TOPK] > 0.0,
+            c.want_id8 != SENTINEL_EID,
+            "{}",
+            c.name
+        );
+    } else {
+        for (k, (&got, &p)) in wts[..BASE_TOPK].iter().zip(&c.pk[..BASE_TOPK]).enumerate() {
+            assert_eq!(got.to_bits(), (p / smk).to_bits(), "{} w[{k}]", c.name);
+        }
+        assert_eq!(wts[BASE_TOPK].to_bits(), 0, "{} oob w[8]", c.name);
+    }
+}
+
+fn subnormal_pair_pk(bits: u32) -> [f32; BASE_TOPK + 1] {
+    let mut pk = [0.0f32; BASE_TOPK + 1];
+    pk[0] = 1.0;
+    pk[7] = f32::from_bits(bits);
+    pk[8] = f32::from_bits(bits);
+    pk
+}
+
+#[test]
+fn probit_write_ref_preserves_metal_f32_precision_vectors() {
+    let sk = [10u32, 11, 12, 13, 14, 15, 16, 17, 18];
+    let base_pk = [0.25f32, 0.15, 0.12, 0.10, 0.08, 0.07, 0.06, 0.05, 0.05];
+    let tiny_norm = [0.5, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 1.0e-5, 1.0e-6];
+    let exp_m92 = [
+        1.0,
+        1e-38,
+        1e-38,
+        1e-38,
+        1e-38,
+        1e-38,
+        1e-38,
+        (-88.0f32).exp(),
+        (-92.0f32).exp(),
+    ];
+    let mut zero_p9 = base_pk;
+    zero_p9[8] = 0.0;
+    let mk = |name, pk, delta, sigma, tau, in_band, want_id8| PrecisionCase {
+        name,
+        pk,
+        delta,
+        sigma,
+        tau,
+        in_band,
+        want_id8,
+    };
+    let cases = [
+        mk("tie", base_pk, 0.0, 1.0, 1.5, true, 18),
+        mk(
+            "just_below_tau",
+            base_pk,
+            f32::from_bits(1.5f32.to_bits() - 1),
+            1.0,
+            1.5,
+            true,
+            18,
+        ),
+        mk("exact_tau", base_pk, 1.5, 1.0, 1.5, false, SENTINEL_EID),
+        mk(
+            "zero_sigma_pos",
+            base_pk,
+            0.0,
+            0.0,
+            1.5,
+            false,
+            SENTINEL_EID,
+        ),
+        mk(
+            "zero_sigma_neg",
+            base_pk,
+            0.0,
+            -0.0,
+            1.5,
+            false,
+            SENTINEL_EID,
+        ),
+        mk("tiny_normal_p9", tiny_norm, 0.5, 1.0, 1.5, true, 18),
+        // 2^-134 stays positive in f32 (unlike CUDA BF16); 0.5 * 2^-149 ties to even -> 0.0 in f32.
+        mk(
+            "tiny_bf16_tie_live_f32",
+            subnormal_pair_pk(0x0001_0000),
+            0.0,
+            1.0,
+            1.5,
+            true,
+            18,
+        ),
+        mk(
+            "tiny_f32_underflow",
+            subnormal_pair_pk(1),
+            0.0,
+            1.0,
+            1.5,
+            true,
+            SENTINEL_EID,
+        ),
+        mk("tiny_exp_m92_live_f32", exp_m92, 4.0, 2.0, 3.0, true, 18),
+        mk("saturated_q", base_pk, 9.0, 1.0, 10.0, true, SENTINEL_EID),
+        mk("underflow_p9", zero_p9, 0.5, 1.0, 1.5, true, SENTINEL_EID),
+    ];
+    for c in &cases {
+        assert_metal_precision_case(&sk, c);
+    }
+    // Pin full f32 retention (no BF16 rounding) and Metal's 1/K fallback when smk == 0.
+    let (_, w_tiny) = probit_write_ref(&sk, &tiny_norm, 0.5, 1.0, 1.5);
+    let w_tiny_bf16 = erallm_assets::bf16_to_f32(erallm_assets::f32_to_bf16_u16(w_tiny[8]));
+    assert_ne!(w_tiny[8].to_bits(), w_tiny_bf16.to_bits());
+    let (z_ids, z_wts) = probit_write_ref(&sk, &[0.0; 9], 0.0, 0.0, 1.5);
+    assert_eq!(z_ids[8], SENTINEL_EID);
+    assert_eq!(z_wts[8].to_bits(), 0);
+    assert!(z_wts[..BASE_TOPK].iter().all(|w| *w == 0.125));
 }
 
 #[test]
