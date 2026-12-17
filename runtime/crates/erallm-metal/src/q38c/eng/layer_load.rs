@@ -190,14 +190,8 @@ pub(super) fn zbuf(dev: &Device, bytes: usize) -> Buffer {
     b
 }
 
-pub fn load_layer(dev: &Device, ld: &Loader, l: usize, cfg: &serde_json::Value) -> Layer {
-    load_layer_at(
-        dev,
-        ld,
-        &format!("{PFX}{l}."),
-        l,
-        cfg["layer_types"][l].as_str().unwrap() == "linear_attention",
-    )
+pub fn load_layer(dev: &Device, ld: &Loader, l: usize, linear: bool) -> Layer {
+    load_layer_at(dev, ld, &format!("{PFX}{l}."), l, linear)
 }
 
 /// one decoder layer from tensor prefix `p` (main layers: PFX + l; the MTP head: language_model.mtp.layers.0.)
@@ -234,6 +228,7 @@ pub fn load_layer_at(dev: &Device, ld: &Loader, p: &str, l: usize, linear: bool)
         } else {
             0
         }
+        + ld.ov_orphan_bytes(&p, &sw)
         + ld.ov3_orphan_bytes(&p, &sw)
         + ld.rtr16_bytes(&format!("{p}mlp.gate.weight"));
     let mut a = Arena::new(dev, cap);
@@ -582,8 +577,8 @@ pub fn load_layer_at(dev: &Device, ld: &Loader, p: &str, l: usize, linear: bool)
             || ld.st.t.contains_key(&format!("{base}.suh"))
             || ld.st.t.contains_key(&format!("{base}.svh"))
     };
-    let has_proj_any =
-        |base: &str| ld.st.t.contains_key(&format!("{base}.weight")) || has_stq_any(base);
+    let has_effective = |name: &str| ld.src(name).0.t.contains_key(name);
+    let has_proj_any = |base: &str| has_effective(&format!("{base}.weight")) || has_stq_any(base);
     let (has_pk, has_pv) = (
         has_proj_any(&pp("key_proj")),
         has_proj_any(&pp("value_proj")),

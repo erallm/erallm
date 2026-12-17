@@ -28,7 +28,8 @@ pub(crate) use super::spec_verify::{run_mtp2_serial, run_standard_decode};
 #[cfg(test)]
 pub(crate) use super::store_preflight::open_mix_overlay_store;
 use super::store_preflight::{
-    parse_emb_q8_env, store_tensor_desc, validate_store_tensors, StorePreflight,
+    parse_emb_q8_env, store_tensor_desc, validate_effective_ple_membership,
+    validate_loaded_ple_mask, validate_store_tensors, StorePreflight,
 };
 use super::{preflight_metal_max_seq, resolve_metal_max_context};
 
@@ -270,6 +271,12 @@ fn inspect_process_profile(
         ple_label,
         |k, n| store_read_i64_tensor(store, k, n),
     )?;
+    validate_effective_ple_membership(
+        store,
+        &preflight.overlays,
+        checkpoint.layer_has_ple(),
+        &spec.checkpoint_dir,
+    )?;
     Ok((
         ProcessGlobalMetalProfile {
             model: KernelModelProfile::from_model_cfg(&mcfg),
@@ -370,6 +377,7 @@ fn collect_actual_loaded_profile(
 fn verify_loaded_model_and_ple(
     locked: &mut ProcessMetalLockState,
     model: &crate::run::Model,
+    checkpoint: &erallm_runtime::CheckpointConfig,
     incoming_profile: &ProcessGlobalMetalProfile,
     expected_ple: &VerifiedPleMetadata,
     bundle_vocab: usize,
@@ -393,6 +401,18 @@ fn verify_loaded_model_and_ple(
                 model.layers.len(),
                 incoming_profile.model.nl
             )));
+        }
+        let actual_ple_mask: Vec<bool> = model.layers.iter().map(|ly| ly.ple.is_some()).collect();
+        validate_loaded_ple_mask(checkpoint.layer_has_ple(), &actual_ple_mask)?;
+        let actual_linear: Vec<bool> = model
+            .layers
+            .iter()
+            .map(|ly| matches!(ly.mix, crate::eng::Mix::Gdn { .. }))
+            .collect();
+        if actual_linear != checkpoint.layer_is_linear() {
+            return Err(RuntimeError::Config(
+                "loaded layer_is_linear mask mismatches checkpoint layer schedule".into(),
+            ));
         }
         let max_rows = validate_loaded_ple_runtime(
             expected_ple,
@@ -453,6 +473,7 @@ struct LockedMetalLoad {
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn load_model_under_lock(
     spec: &BackendLoadSpec,
+    checkpoint: &erallm_runtime::CheckpointConfig,
     store: &crate::st::Store,
     config: &ModelConfig,
     spec_cfg: &erallm_runtime::ResolvedSpeculativeConfig,
@@ -559,6 +580,7 @@ fn load_model_under_lock(
     let (verified_profile, has_gdn_pf) = verify_loaded_model_and_ple(
         &mut locked,
         &model,
+        checkpoint,
         &incoming_profile,
         expected_ple,
         config.vocab,
@@ -671,9 +693,11 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     let probit = probit_req.as_ref();
     let (incoming_profile, incoming_mcfg, verified_ple) =
         inspect_process_profile(spec, &checkpoint, &store, mcfg, &preflight, probit)?;
+    let has_raw_dense = preflight.has_raw_dense;
+    drop(preflight);
     super::recipe_b_guards::validate_recipe_b_kernels(
         incoming_mcfg.norm_zero_centred,
-        preflight.has_raw_dense,
+        has_raw_dense,
         &super::recipe_b_guards::KernelOptIns::from_open(
             crate::stq_kern::wave6d_cfg::pinned_env(w6d),
             &w6b,
@@ -683,6 +707,7 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     // B2/M-mM3/R10-M1/R10-M2/R11-M1: Serialize profile checks, active lease, prefill_m, and load.
     let loaded = load_model_under_lock(
         spec,
+        &checkpoint,
         &store,
         &config,
         &spec_cfg,

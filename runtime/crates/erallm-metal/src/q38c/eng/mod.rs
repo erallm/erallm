@@ -447,6 +447,7 @@ pub use state_util::*;
 pub use sync_prof::*;
 
 pub(crate) use flags::{mma8_cfg, serve_args_have_mtp};
+pub(crate) use loader_bf16::check_tensor_family_conflict;
 pub(crate) use scratch::{checked_scr_elems, checked_scr_f32_bytes, ctl_identity};
 pub(crate) use state_util::ctl_identity_from;
 pub(crate) use sync_prof::{dbg_off, pf_dispatch_eligible};

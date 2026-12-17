@@ -353,15 +353,33 @@ pub(crate) fn try_reserve_layer_mask(len: usize, label: &str) -> Result<Vec<bool
     Ok(mask)
 }
 
-pub(crate) fn parse_layer_is_linear(tc: &Value, config: &ModelConfig) -> Result<Vec<bool>> {
+/// Parse `architecture.topology.layer_types` into a per-layer GDN mask (`true` =
+/// `"linear_attention"`, `false` = `"full_attention"`).
+///
+/// Falls back to `!config.is_full_attn_layer(l)` only when `layer_types` is absent or `null`.
+/// Rejects non-arrays, wrong lengths, non-string entries, and unknown layer type names.
+pub fn parse_layer_is_linear(tc: &Value, config: &ModelConfig) -> Result<Vec<bool>> {
     let num_layers = config.num_layers;
     check_layer_count_bounds(num_layers, "layer_is_linear")?;
-    let Some(arr) = tc.get("layer_types").and_then(Value::as_array) else {
-        let mut mask = try_reserve_layer_mask(num_layers, "layer_is_linear")?;
-        for l in 0..num_layers {
-            mask.push(!config.is_full_attn_layer(l));
+    if config.full_attn_interval == 0 {
+        return Err(RuntimeError::Config(
+            "full_attn_interval must be > 0".into(),
+        ));
+    }
+    let arr = match tc.get("layer_types") {
+        None | Some(Value::Null) => {
+            let mut mask = try_reserve_layer_mask(num_layers, "layer_is_linear")?;
+            for l in 0..num_layers {
+                mask.push(!config.is_full_attn_layer(l));
+            }
+            return Ok(mask);
         }
-        return Ok(mask);
+        Some(Value::Array(arr)) => arr,
+        Some(_) => {
+            return Err(RuntimeError::Config(
+                "architecture.topology.layer_types must be an array".into(),
+            ));
+        }
     };
     if arr.len() != num_layers {
         return Err(RuntimeError::Config(format!(
@@ -372,30 +390,47 @@ pub(crate) fn parse_layer_is_linear(tc: &Value, config: &ModelConfig) -> Result<
     }
     let mut mask = try_reserve_layer_mask(num_layers, "layer_is_linear")?;
     for (idx, item) in arr.iter().enumerate() {
-        let is_linear = item
-            .as_str()
-            .map(|s| s == "linear_attention")
-            .ok_or_else(|| {
-                RuntimeError::Config(format!(
+        let is_linear = match item.as_str() {
+            Some("linear_attention") => true,
+            Some("full_attention") => false,
+            Some(other) => {
+                return Err(RuntimeError::Config(format!(
+                    "architecture.topology.layer_types[{idx}]='{other}' unsupported \
+                     (expected \"linear_attention\" or \"full_attention\")"
+                )));
+            }
+            None => {
+                return Err(RuntimeError::Config(format!(
                     "architecture.topology.layer_types[{idx}] is not a string"
-                ))
-            })?;
+                )));
+            }
+        };
         mask.push(is_linear);
     }
     Ok(mask)
 }
 
-pub(crate) fn build_layer_has_ple(config: &ModelConfig) -> Result<Vec<bool>> {
-    let num_layers = config.num_layers;
+fn build_layer_has_ple_checked(
+    num_layers: usize,
+    ple_layer_ids: &[usize],
+    explicit: bool,
+) -> Result<Vec<bool>> {
     check_layer_count_bounds(num_layers, "ple_layer_mask")?;
     let mut layer_has_ple = try_reserve_layer_mask(num_layers, "ple_layer_mask")?;
     layer_has_ple.resize(num_layers, false);
-    for &pid in &config.ple_layer_ids {
+    for (idx, &pid) in ple_layer_ids.iter().enumerate() {
         if (1..=num_layers).contains(&pid) {
             layer_has_ple[pid - 1] = true;
+        } else if explicit {
+            crate::config::check_ple_layer_id(idx, pid, num_layers)?;
         }
     }
     Ok(layer_has_ple)
+}
+
+#[cfg(test)]
+pub(crate) fn build_layer_has_ple(config: &ModelConfig) -> Result<Vec<bool>> {
+    build_layer_has_ple_checked(config.num_layers, &config.ple_layer_ids, false)
 }
 
 fn opt_u32(tc: &Value, key: &str) -> Result<Option<u32>> {
@@ -494,7 +529,12 @@ impl CheckpointConfig {
         meta_gate(&meta)?;
 
         let layer_is_linear = parse_layer_is_linear(&tc, &meta.config)?;
-        let layer_has_ple = build_layer_has_ple(&meta.config)?;
+        let explicit_ple = tc.get("ple_layer_ids").is_some_and(|v| !v.is_null());
+        let layer_has_ple = build_layer_has_ple_checked(
+            meta.config.num_layers,
+            &meta.config.ple_layer_ids,
+            explicit_ple,
+        )?;
         let norm_topk_prob = tc
             .get("norm_topk_prob")
             .and_then(Value::as_bool)
@@ -518,8 +558,7 @@ impl CheckpointConfig {
                 )));
             }
         }
-        let declares_ple = manifest.architecture.topology.contains_key("ple_layer_ids")
-            && layer_has_ple.iter().any(|&b| b);
+        let declares_ple = explicit_ple && layer_has_ple.iter().any(|&b| b);
         if ple_path.is_none() && declares_ple {
             return Err(RuntimeError::Format(format!(
                 "topology declares ple_layer_ids but aux_containers.{PLE_AUX_KEY} is missing"

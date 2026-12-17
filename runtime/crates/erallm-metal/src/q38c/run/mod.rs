@@ -228,8 +228,17 @@ pub fn load_model_with_lm_argmax(
     let dev = Device::system_default().unwrap();
     let q = dev.new_command_queue();
     let cfg = eng::read_cfg(store);
+    let layer_is_linear = eng::resolve_layer_is_linear(store, &cfg)
+        .unwrap_or_else(|e| panic!("invalid layer schedule: {e}"));
     let t0 = Instant::now();
     let nl = cfg["num_hidden_layers"].as_u64().unwrap() as usize;
+    assert_eq!(
+        layer_is_linear.len(),
+        nl,
+        "layer_is_linear length {} != num_hidden_layers {nl}",
+        layer_is_linear.len()
+    );
+    let layer_is_linear: &[bool] = &layer_is_linear;
     let nthreads: usize = std::env::var("Q38_LOAD_THREADS")
         .map(|v| v.parse().unwrap())
         .unwrap_or(6);
@@ -245,7 +254,8 @@ pub fn load_model_with_lm_argmax(
                     if l >= nl {
                         break;
                     }
-                    *slots[l].lock().unwrap() = Some(eng::load_layer(&dev, &ld, l, &cfg));
+                    *slots[l].lock().unwrap() =
+                        Some(eng::load_layer(&dev, &ld, l, layer_is_linear[l]));
                 }
             });
         }
