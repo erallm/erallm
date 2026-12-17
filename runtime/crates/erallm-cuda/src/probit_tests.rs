@@ -1,128 +1,32 @@
+use std::collections::BTreeMap;
+
 use super::*;
 
-fn extra(kv: &[(&str, &str)]) -> BTreeMap<String, String> {
-    kv.iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect()
-}
-
-fn no_env(_: &str) -> Option<String> {
-    None
-}
-
-fn parse(kv: &[(&str, &str)]) -> std::result::Result<Option<ProbitRequest>, String> {
-    ProbitRequest::parse(&extra(kv), no_env)
-}
-
-fn csv(nl: usize, f: impl Fn(usize) -> f32) -> String {
-    (0..nl)
-        .map(|l| format!("{}", f(l)))
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 #[test]
-fn probit_off_without_any_key() {
-    assert_eq!(parse(&[]).unwrap(), None);
-}
-
-#[test]
-fn probit_sigma_ramp_is_depth_linear_and_tau_defaults() {
-    let r = parse(&[(KEY_SIGMA, "2.0")]).unwrap().unwrap();
-    assert_eq!(r.tau, DEFAULT_TAU);
-    let p = r.resolve(40).unwrap();
-    assert_eq!(p.sigmas.len(), 40);
-    assert_eq!(p.sigmas[0], 2.0 * 0.25);
-    assert_eq!(p.sigmas[39], 2.0 * (0.25 + 0.75));
-    assert!(p.sigmas.windows(2).all(|w| w[0] < w[1]));
-    // one-layer model: l / max(1, nl - 1) = 0
-    assert_eq!(r.resolve(1).unwrap().sigmas, vec![0.5]);
-    let t = parse(&[(KEY_SIGMA, " 1 "), (KEY_TAU, "2.25")])
-        .unwrap()
-        .unwrap();
-    assert_eq!(t.tau, 2.25);
-}
-
-#[test]
-fn probit_sigmas_vector_valid_and_sawtooth() {
-    let list = csv(40, |l| if l % 2 == 0 { 0.0 } else { 0.5 + l as f32 });
-    let r = parse(&[(KEY_SIGMAS, &list)]).unwrap().unwrap();
-    let p = r.resolve(40).unwrap();
-    assert_eq!(p.sigmas[0], 0.0);
-    assert_eq!(p.sigmas[1], 1.5);
-    // the MTP layer (index nl) and anything beyond the trunk stay hard top-K
-    assert_eq!(p.sigma(40).to_bits(), 0);
-    assert_eq!(p.sigma(1), 1.5);
-    // -0.0 is normalized to +0.0
-    let z = parse(&[(KEY_SIGMAS, "-0.0,1.0")]).unwrap().unwrap();
-    assert_eq!(z.resolve(2).unwrap().sigmas[0].to_bits(), 0);
-}
-
-#[test]
-fn probit_rejects_malformed_and_inconsistent_options() {
-    let ok40 = csv(40, |_| 1.0);
-    let cases: Vec<(Vec<(&str, &str)>, &str)> = vec![
-        (vec![(KEY_SIGMA, "0")], KEY_SIGMA),
-        (vec![(KEY_SIGMA, "-1")], KEY_SIGMA),
-        (vec![(KEY_SIGMA, "nan")], KEY_SIGMA),
-        (vec![(KEY_SIGMA, "inf")], KEY_SIGMA),
-        (vec![(KEY_SIGMA, "abc")], KEY_SIGMA),
-        (vec![(KEY_SIGMAS, "1.0,-0.5")], "negative"),
-        (vec![(KEY_SIGMAS, "1.0,NaN")], "finite"),
-        (vec![(KEY_SIGMAS, "1.0,inf")], "finite"),
-        (vec![(KEY_SIGMAS, "0.0,0.0")], "at least one"),
-        (vec![(KEY_SIGMAS, "1.0,,2.0")], KEY_SIGMAS),
-        (vec![(KEY_SIGMAS, "")], KEY_SIGMAS),
-        (
-            vec![(KEY_SIGMA, "1.0"), (KEY_SIGMAS, &ok40)],
-            "mutually exclusive",
-        ),
-        (vec![(KEY_TAU, "1.5")], "requires"),
-        (vec![(KEY_SIGMA, "1.0"), (KEY_TAU, "0")], KEY_TAU),
-        (vec![(KEY_SIGMA, "1.0"), (KEY_TAU, "-2")], KEY_TAU),
-        (vec![(KEY_SIGMA, "1.0"), (KEY_TAU, "nan")], KEY_TAU),
-        (vec![(KEY_SIGMA, "1.0"), (KEY_TAU, "inf")], KEY_TAU),
-    ];
-    for (kv, needle) in cases {
-        let e = parse(&kv).expect_err(&format!("{kv:?} must be rejected"));
-        assert!(e.contains(needle), "{kv:?}: '{e}' lacks '{needle}'");
-    }
-    // wrong vector length is caught against the checkpoint depth
-    for n in [39usize, 41] {
-        let r = parse(&[(KEY_SIGMAS, &csv(n, |_| 1.0))]).unwrap().unwrap();
-        let e = r.resolve(40).unwrap_err();
-        assert!(e.contains("expected one per layer (40)"), "{e}");
-    }
-}
-
-#[test]
-fn probit_env_fallback_is_per_call_and_only_without_extra_keys() {
+fn probit_reexports_support_per_call_env_and_extra_lookup() {
     let env = |k: &str| match k {
         ENV_SIGMA => Some("1.5".to_string()),
         ENV_TAU => Some("2.0".to_string()),
-        ENV_SIGMAS => Some("  ".to_string()), // blank == unset
         _ => None,
     };
-    let from_env = ProbitRequest::parse(&extra(&[]), env).unwrap().unwrap();
-    assert_eq!(from_env.sigma, ProbitSigma::Ramp(1.5));
-    assert_eq!(from_env.tau, 2.0);
-    // an explicit probit key in `extra` disables env entirely (no mixing, no process-global state)
-    let from_extra = ProbitRequest::parse(&extra(&[(KEY_SIGMA, "3")]), env)
+    let from_env = ProbitRequest::parse(&BTreeMap::new(), env)
         .unwrap()
         .unwrap();
-    assert_eq!(from_extra.sigma, ProbitSigma::Ramp(3.0));
-    assert_eq!(from_extra.tau, DEFAULT_TAU);
-    // `probit_tau` alone in `extra` still disables env and is rejected (no sigma)
-    assert!(ProbitRequest::parse(&extra(&[(KEY_TAU, "2")]), env).is_err());
-    // two different configs in one process
-    let again = ProbitRequest::parse(&extra(&[]), |_| None).unwrap();
-    assert_eq!(again, None);
-    // malformed env is an error, not silently ignored
-    let bad = |k: &str| (k == ENV_SIGMA).then(|| "-2".to_string());
-    assert!(ProbitRequest::parse(&extra(&[]), bad).is_err());
-    // env tau alone is rejected like the extra key
-    let tau_only = |k: &str| (k == ENV_TAU).then(|| "1.0".to_string());
-    assert!(ProbitRequest::parse(&extra(&[]), tau_only).is_err());
+    assert_eq!(
+        (from_env.sigma, from_env.tau),
+        (ProbitSigma::Ramp(1.5), 2.0)
+    );
+    let extra = BTreeMap::from([(KEY_SIGMA.to_string(), "2.0".to_string())]);
+    let cfg = ProbitRequest::parse(&extra, env)
+        .unwrap()
+        .unwrap()
+        .resolve(2)
+        .unwrap();
+    assert_eq!(
+        (cfg.tau, cfg.sigma(0), cfg.sigma(1)),
+        (DEFAULT_TAU, 0.5, 2.0)
+    );
+    assert_eq!(cfg.sigma(2).to_bits(), 0);
 }
 
 #[test]
@@ -199,6 +103,13 @@ fn probit_store_gate_requires_stq_moe_bf16_router_everywhere() {
     let mut affine_mtp = store_tensors(4, true, true, false);
     affine_mtp.insert(format!("{MTP_LAYER_PREFIX}mlp.gate.weight"), "BF16".into());
     assert!(gate(&affine_mtp, 4).unwrap_err().contains("not STQ"));
+    // lone grouped MTP trellis without BF16 gate is probed by CUDA (unlike Metal) and rejected
+    let mut grouped_only_mtp = store_tensors(4, true, true, false);
+    grouped_only_mtp.insert(
+        format!("{MTP_LAYER_PREFIX}mlp.switch_mlp.gate_proj.g0.trellis"),
+        "U16".into(),
+    );
+    assert!(gate(&grouped_only_mtp, 4).unwrap_err().contains("BF16"));
     // no MTP at all is fine
     gate(&store_tensors(4, true, true, false), 4).unwrap();
 }

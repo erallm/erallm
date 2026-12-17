@@ -92,75 +92,7 @@ kernel void k_rtr_bf16_topk_m{w}(
         )
         .unwrap();
 
-        if single_pass {
-            s.push_str(
-                r#"
-  threadgroup float p[STQ_NUM_EXPERTS], rv[8], cv[8u * STQ_TOPK];
-  threadgroup uint ci[8u * STQ_TOPK], sel[STQ_TOPK];
-  for (uint t = 0u; t < m_act; t++) {
-    device const float* g = rs + t * rsh_stride;
-    const float v1 = (tid < STQ_NUM_EXPERTS) ? g[tid] : -INFINITY;
-    const float m1 = simd_max(v1);
-    if (lane == 0u) rv[sg] = m1;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    float mx = rv[0];
-    for (uint k = 1u; k < 8u; k++) mx = max(mx, rv[k]);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    const float e1 = (tid < STQ_NUM_EXPERTS) ? exp(v1 - mx) : 0.0f;
-    const float z1 = simd_sum(e1);
-    if (lane == 0u) rv[sg] = z1;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    float z = 0.0f;
-    for (uint k = 0u; k < 8u; k++) z += rv[k];
-    if (tid < STQ_NUM_EXPERTS) p[tid] = e1 / z;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    stq_topk_256(p, cv, ci, sel, tid, lane, sg);
-    if (tid == 0u) {
-@RTR_WRITE6@
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-}
-
-"#,
-            );
-        } else {
-            s.push_str(
-                r#"
-  threadgroup float p[STQ_NUM_EXPERTS], rv[16], cv[8u * STQ_TOPK];
-  threadgroup uint ci[8u * STQ_TOPK], sel[STQ_TOPK];
-  for (uint t = 0u; t < m_act; t++) {
-    device const float* g = rs + t * rsh_stride;
-    const uint t2 = tid + 256u;
-    const float v1 = g[tid];
-    const float v2 = (t2 < STQ_NUM_EXPERTS) ? g[t2] : -INFINITY;
-    const float m1 = simd_max(v1), m2 = simd_max(v2);
-    if (lane == 0u) { rv[sg] = m1; rv[8u + sg] = m2; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    float mx = rv[0];
-    for (uint k = 1u; k < 16u; k++) mx = max(mx, rv[k]);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    const float e1 = exp(v1 - mx);
-    const float e2 = (t2 < STQ_NUM_EXPERTS) ? exp(v2 - mx) : 0.0f;
-    const float z1 = simd_sum(e1), z2 = simd_sum(e2);
-    if (lane == 0u) { rv[sg] = z1; rv[8u + sg] = z2; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    float z = 0.0f;
-    for (uint k = 0u; k < 16u; k++) z += rv[k];
-    p[tid] = e1 / z;
-    if (t2 < STQ_NUM_EXPERTS) p[t2] = e2 / z;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    stq_topk_512(p, cv, ci, sel, tid, lane, sg);
-    if (tid == 0u) {
-@RTR_WRITE6@
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-}
-
-"#,
-            );
-        }
+        emit_rtr_softmax_topk_tail(s, single_pass);
     }
 
     // Batched prefill fused BF16 router + softmax + top-K for M <= 32 (4-token register sub-tiles for low register pressure).
@@ -221,6 +153,13 @@ kernel void k_rtr_bf16_topk_m32(
   if (is_last_tg[0] == 0u) return;"#
     )
     .unwrap();
+    emit_rtr_softmax_topk_tail(s, single_pass);
+    // Hard top-K (probit off) re-emits the exact legacy block; probit routes every kernel through `stq_probit_write_rows`.
+    let tail = s.split_off(start);
+    s.push_str(&tail.replace("@RTR_WRITE6@\n", &crate::probit::rtr_write_block(cfg, 6)));
+}
+
+fn emit_rtr_softmax_topk_tail(s: &mut String, single_pass: bool) {
     if single_pass {
         s.push_str(
             r#"
@@ -290,9 +229,6 @@ kernel void k_rtr_bf16_topk_m32(
 "#,
         );
     }
-    // Hard top-K (probit off) re-emits the exact legacy block; probit routes every kernel through `stq_probit_write_rows`.
-    let tail = s.split_off(start);
-    s.push_str(&tail.replace("@RTR_WRITE6@\n", &crate::probit::rtr_write_block(cfg, 6)));
 }
 
 pub(super) fn emit_topk_helpers(s: &mut String, single_pass: bool) {
@@ -384,5 +320,101 @@ __attribute__((always_inline)) static inline void stq_simd_best(thread float& bv
 
 "#,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::probit::{ProbitCfg, ProbitRequest, ProbitSigma};
+
+    fn fnv1a64(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn msl_router_tail_is_byte_identical_across_widths_experts_and_probit() {
+        let req = ProbitRequest {
+            sigma: ProbitSigma::Ramp(1.0),
+            tau: 1.5,
+        };
+        let cfg256_on = ModelCfg::qwen4_35b().with_probit(&req).unwrap();
+        let mut cfg512_on = ModelCfg::qwen38_125b();
+        cfg512_on.probit = Some(ProbitCfg {
+            tau: 1.5,
+            sigmas: vec![1.0; cfg512_on.nl],
+        });
+        // Pinned `(len, ieee_crc32, fnv1a64)` from unmodified `origin/main` (9b9ba98) before tail extraction.
+        let cases = [
+            (
+                "ne256_off",
+                ModelCfg::qwen4_35b(),
+                "stq_topk_256(",
+                false,
+                (29_332, 0xe061_6ccc, 0x4043_d5cf_8a8f_bd62),
+            ),
+            (
+                "ne256_on",
+                cfg256_on,
+                "stq_topk_256(",
+                true,
+                (30_593, 0x26d5_6be5, 0x1ada_ed94_979e_53fb),
+            ),
+            (
+                "ne512_off",
+                ModelCfg::qwen38_125b(),
+                "stq_topk_512(",
+                false,
+                (30_744, 0x26a8_119d, 0x11f2_2560_a6b7_f36d),
+            ),
+            (
+                "ne512_on",
+                cfg512_on,
+                "stq_topk_512(",
+                true,
+                (32_005, 0x1302_c559, 0xf5ee_d6c2_a608_9bc6),
+            ),
+        ];
+        for (name, cfg, topk_fn, probit_on, want) in cases {
+            let mut src = String::new();
+            emit_rtr_bf16_topk(&mut src, &cfg);
+            let got = (
+                src.len(),
+                erallm_assets::ieee_crc32(src.as_bytes()),
+                fnv1a64(src.as_bytes()),
+            );
+            assert_eq!(got, want, "{name}: router MSL drifted from baseline");
+            assert!(
+                !src.contains("@RTR_WRITE6@"),
+                "{name}: unreplaced placeholder"
+            );
+            let marker = "if (is_last_tg[0] == 0u) return;\n";
+            let tails: Vec<&str> = [1, 2, 3, 4, 5, 6, 32]
+                .into_iter()
+                .map(|w| {
+                    let sig = format!("kernel void k_rtr_bf16_topk_m{w}(");
+                    let rest = &src[src.find(&sig).unwrap()..];
+                    let body = &rest[rest.find(marker).unwrap() + marker.len()..];
+                    &body[..body.find("\n}\n\n").unwrap() + 4]
+                })
+                .collect();
+            assert!(
+                tails.windows(2).all(|w| w[0] == w[1]),
+                "{name}: m1..=m6/m32 tail mismatch"
+            );
+            assert!(tails[0].contains(topk_fn), "{name}: missing {topk_fn}");
+            let writer = if probit_on {
+                "stq_probit_write_rows("
+            } else {
+                "p[sel[k]] / sm;"
+            };
+            assert!(tails[0].contains(writer), "{name}: missing {writer}");
+            assert!(
+                stq_msl_for(&cfg).contains(&src),
+                "{name}: full library missing router block"
+            );
+        }
     }
 }

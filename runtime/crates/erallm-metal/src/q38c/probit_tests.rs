@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::model_cfg::ModelCfg;
 use crate::stq_kern::{stq_msl_for, wave6h_cfg};
@@ -8,12 +10,8 @@ fn extra(kv: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn no_env(_: &str) -> Option<String> {
-    None
-}
-
 fn parse(kv: &[(&str, &str)]) -> Result<Option<ProbitRequest>, String> {
-    ProbitRequest::parse(&extra(kv), no_env)
+    ProbitRequest::parse(&extra(kv), |_| None)
 }
 
 fn csv(nl: usize, f: impl Fn(usize) -> f32) -> String {
@@ -24,103 +22,23 @@ fn csv(nl: usize, f: impl Fn(usize) -> f32) -> String {
 }
 
 #[test]
-fn probit_off_without_any_key() {
-    assert_eq!(parse(&[]).unwrap(), None);
-}
-
-#[test]
-fn probit_sigma_ramp_is_depth_linear_and_tau_defaults() {
-    let r = parse(&[(KEY_SIGMA, "2.0")]).unwrap().unwrap();
-    assert_eq!(r.tau, DEFAULT_TAU);
-    let p = r.resolve(40).unwrap();
-    assert_eq!(p.sigmas.len(), 40);
-    assert_eq!(p.sigmas[0], 2.0 * 0.25);
-    assert_eq!(p.sigmas[39], 2.0 * (0.25 + 0.75));
-    assert!(p.sigmas.windows(2).all(|w| w[0] < w[1]));
-    // one-layer model: l / max(1, nl - 1) = 0
-    assert_eq!(r.resolve(1).unwrap().sigmas, vec![0.5]);
-    let t = parse(&[(KEY_SIGMA, " 1 "), (KEY_TAU, "2.25")])
-        .unwrap()
-        .unwrap();
-    assert_eq!(t.tau, 2.25);
-}
-
-#[test]
-fn probit_sigmas_vector_valid_and_sawtooth() {
-    let list = csv(40, |l| if l % 2 == 0 { 0.0 } else { 0.5 + l as f32 });
-    let r = parse(&[(KEY_SIGMAS, &list)]).unwrap().unwrap();
-    let p = r.resolve(40).unwrap();
-    assert_eq!(p.sigmas[0], 0.0);
-    assert_eq!(p.sigmas[1], 1.5);
-    // 160 bytes of per-layer sigma, MTP layer (index nl) and anything beyond the trunk stay hard top-K
-    assert_eq!(p.sigmas.len() * 4, 160);
-    assert_eq!(p.sigma_bits(40), 0);
-    assert_eq!(p.sigma_bits(1), 1.5f32.to_bits());
-    // -0.0 is normalized to +0.0
-    let z = parse(&[(KEY_SIGMAS, "-0.0,1.0")]).unwrap().unwrap();
-    assert_eq!(z.resolve(2).unwrap().sigmas[0].to_bits(), 0);
-}
-
-#[test]
-fn probit_rejects_malformed_and_inconsistent_options() {
-    let ok40 = csv(40, |_| 1.0);
-    let cases: Vec<(Vec<(&str, &str)>, &str)> = vec![
-        (vec![(KEY_SIGMA, "0")], KEY_SIGMA),
-        (vec![(KEY_SIGMA, "-1")], KEY_SIGMA),
-        (vec![(KEY_SIGMA, "nan")], KEY_SIGMA),
-        (vec![(KEY_SIGMA, "inf")], KEY_SIGMA),
-        (vec![(KEY_SIGMA, "abc")], KEY_SIGMA),
-        (vec![(KEY_SIGMAS, "1.0,-0.5")], "negative"),
-        (vec![(KEY_SIGMAS, "1.0,NaN")], "finite"),
-        (vec![(KEY_SIGMAS, "1.0,inf")], "finite"),
-        (vec![(KEY_SIGMAS, "0.0,0.0")], "at least one"),
-        (vec![(KEY_SIGMAS, "1.0,,2.0")], KEY_SIGMAS),
-        (vec![(KEY_SIGMAS, "")], KEY_SIGMAS),
-        (
-            vec![(KEY_SIGMA, "1.0"), (KEY_SIGMAS, &ok40)],
-            "mutually exclusive",
-        ),
-        (vec![(KEY_TAU, "1.5")], "requires"),
-        (vec![(KEY_SIGMA, "1.0"), (KEY_TAU, "0")], KEY_TAU),
-        (vec![(KEY_SIGMA, "1.0"), (KEY_TAU, "-2")], KEY_TAU),
-        (vec![(KEY_SIGMA, "1.0"), (KEY_TAU, "nan")], KEY_TAU),
-        (vec![(KEY_SIGMA, "1.0"), (KEY_TAU, "inf")], KEY_TAU),
-    ];
-    for (kv, needle) in cases {
-        let e = parse(&kv).expect_err(&format!("{kv:?} must be rejected"));
-        assert!(e.contains(needle), "{kv:?}: '{e}' lacks '{needle}'");
-    }
-    // wrong vector length is caught against the checkpoint depth
-    for n in [39usize, 41] {
-        let r = parse(&[(KEY_SIGMAS, &csv(n, |_| 1.0))]).unwrap().unwrap();
-        let e = r.resolve(40).unwrap_err();
-        assert!(e.contains("expected one per layer (40)"), "{e}");
-    }
-}
-
-#[test]
-fn probit_env_fallback_is_per_call_and_only_without_extra_keys() {
-    let env = |k: &str| match k {
-        ENV_SIGMA => Some("1.5".to_string()),
-        ENV_TAU => Some("2.0".to_string()),
-        ENV_SIGMAS => Some("  ".to_string()), // blank == unset
-        _ => None,
-    };
+fn probit_reexports_support_per_call_env_and_sigma_bits() {
+    let env = |k: &str| (k == ENV_SIGMA).then(|| "1.5".to_string());
     let from_env = ProbitRequest::parse(&extra(&[]), env).unwrap().unwrap();
-    assert_eq!(from_env.sigma, ProbitSigma::Ramp(1.5));
-    assert_eq!(from_env.tau, 2.0);
-    // an explicit probit key in `extra` disables env entirely (no mixing, no process-global state)
-    let from_extra = ProbitRequest::parse(&extra(&[(KEY_SIGMA, "3")]), env)
+    assert_eq!(
+        (from_env.sigma, from_env.tau),
+        (ProbitSigma::Ramp(1.5), DEFAULT_TAU)
+    );
+    let p = ProbitRequest::parse(&extra(&[(KEY_SIGMAS, "0.0,1.5")]), env)
         .unwrap()
+        .unwrap()
+        .resolve(2)
         .unwrap();
-    assert_eq!(from_extra.sigma, ProbitSigma::Ramp(3.0));
-    assert_eq!(from_extra.tau, DEFAULT_TAU);
-    // two different configs in one process
-    let again = ProbitRequest::parse(&extra(&[]), |_| None).unwrap();
-    assert_eq!(again, None);
-    // malformed env is an error, not silently ignored
-    let bad = |k: &str| (k == ENV_SIGMA).then(|| "-2".to_string());
-    assert!(ProbitRequest::parse(&extra(&[]), bad).is_err());
+    assert_eq!(
+        (p.sigma_bits(0), p.sigma_bits(1), p.sigma_bits(2)),
+        (0, 1.5f32.to_bits(), 0)
+    );
+    assert_eq!(SENTINEL_EID, 0xFFFF_FFFF);
 }
 
 #[test]
@@ -222,6 +140,16 @@ fn probit_store_gate_requires_stq_moe_bf16_router_everywhere() {
     assert!(gate(&bad_mtp, 4, true, false, false)
         .unwrap_err()
         .contains("mtp"));
+    // Metal's gate does not probe a lone grouped `g0.trellis` (unlike CUDA); preserve that contract here.
+    let mut grouped_only_mtp = store_tensors(4, true, true, false);
+    grouped_only_mtp.insert(
+        format!(
+            "{}layers.0.mlp.switch_mlp.gate_proj.g0.trellis",
+            crate::mtp::P
+        ),
+        "U16".into(),
+    );
+    gate(&grouped_only_mtp, 4, true, false, false).unwrap();
     // no MTP at all is fine
     gate(&store_tensors(4, true, true, false), 4, true, false, false).unwrap();
 }
