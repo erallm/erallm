@@ -707,3 +707,27 @@ def test_r3_null_optional_fields_do_not_switch_task_inference(
     assert out["task"] == "gsm8k"
     assert out["metrics"]["acc_pct"] == 0.0
     assert out["metrics"]["strict_hash_acc_pct"] == 0.0
+
+    # Order-independent ambiguity rejection: mixing numeric-gold rows with `num_choices`
+    # `[None, 10]` vs `[10, None]` must fail closed in both permutations until `--task` is given.
+    row_null = {"id": "a", "prompt": "Q1", "gold": 2, "num_choices": None}
+    row_ten = {"id": "b", "prompt": "Q2", "gold": 2, "num_choices": 10}
+    for perm in ([row_null, row_ten], [row_ten, row_null]):
+        with pytest.raises(ValueError, match="ambiguous pack task across rows"):
+            infer_pack_task(perm)
+    # Explicit `--task mmlu` still scores both permutations deterministically.
+    p_mix = tmp_path / "mix_pack.jsonl"
+    pr_mix = tmp_path / "mix_preds.jsonl"
+    _write_jsonl(p_mix, [row_null, row_ten])
+    _write_jsonl(
+        pr_mix, [{"id": "a", "text": "Final answer: C."}, {"id": "b", "text": "Final answer: C."}]
+    )
+    assert (
+        cli_main(
+            ["score", "--task", "mmlu", "--pack", str(p_mix), "--preds", str(pr_mix), "--json"]
+        )
+        == 0
+    )
+    out_mix = json.loads(capsys.readouterr().out)
+    assert out_mix["task"] == "mmlu"
+    assert out_mix["metrics"]["acc_pct"] == 100.0

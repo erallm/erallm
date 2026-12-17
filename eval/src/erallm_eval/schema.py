@@ -177,11 +177,7 @@ def normalize_mmlu_gold(
     raise ValueError(f"{context}: invalid mmlu answer {raw_gold!r} (valid={list(valid)})")
 
 
-def infer_pack_task(items: list[dict[str, Any]]) -> str:
-    """Infer task type (`gsm8k`, `ifeval`, `mmlu`) from pack row schema."""
-    if not items:
-        raise ValueError("cannot infer task from empty pack")
-    sample = items[0]
+def _infer_row_task(sample: Mapping[str, Any]) -> str:
     if sample.get("instruction_id_list") is not None and sample.get("kwargs") is not None:
         return "ifeval"
     if (
@@ -198,6 +194,19 @@ def infer_pack_task(items: list[dict[str, Any]]) -> str:
     raise ValueError(
         "unable to infer pack task from schema; pass --task {gsm8k,ifeval,mmlu} explicitly"
     )
+
+
+def infer_pack_task(items: list[dict[str, Any]]) -> str:
+    """Infer task type (`gsm8k`, `ifeval`, `mmlu`) from pack row schema."""
+    if not items:
+        raise ValueError("cannot infer task from empty pack")
+    inferred = {_infer_row_task(row) for row in items}
+    if len(inferred) != 1:
+        tasks = ", ".join(sorted(inferred))
+        raise ValueError(
+            f"ambiguous pack task across rows ({tasks}); pass --task {{gsm8k,ifeval,mmlu}} explicitly"
+        )
+    return next(iter(inferred))
 
 
 def _validate_ifeval_item(item: Mapping[str, Any], *, context: str) -> None:
