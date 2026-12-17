@@ -145,6 +145,7 @@ def test_compare_binary_metrics_and_cli_item_id_alignment(tmp_path: Path) -> Non
     cand_by_id = {f"q{i}": 1 for i in range(1, 11)}
     cand_acc = [cand_by_id[item_id] for item_id in cand_items]
 
+    pack_sha = "a" * 64
     cand_sum = ScoreSummary(
         task="gsm8k",
         subject_id="cand_arm",
@@ -153,6 +154,7 @@ def test_compare_binary_metrics_and_cli_item_id_alignment(tmp_path: Path) -> Non
         diagnostics={"trunc_cnt": 0, "loop_cnt": 0, "empty_cnt": 0},
         per_item={"acc": cand_acc, "strict_hash_acc": cand_acc},
         item_ids=cand_items,
+        pack_sha256=pack_sha,
     )
     ref_sum = ScoreSummary(
         task="gsm8k",
@@ -162,6 +164,7 @@ def test_compare_binary_metrics_and_cli_item_id_alignment(tmp_path: Path) -> Non
         diagnostics={"trunc_cnt": 0, "loop_cnt": 0, "empty_cnt": 0},
         per_item={"acc": ref_acc, "strict_hash_acc": ref_acc},
         item_ids=ref_items,
+        pack_sha256=pack_sha,
     )
 
     cand_path = tmp_path / "cand_score.json"
@@ -228,6 +231,7 @@ def test_compare_binary_metrics_and_cli_item_id_alignment(tmp_path: Path) -> Non
         diagnostics={},
         per_item={"acc": ref_acc},
         item_ids=[f"other_{i}" for i in range(10)],
+        pack_sha256=pack_sha,
     )
     bad_ref_p = tmp_path / "bad_ref.json"
     bad_ref_p.write_text(json.dumps(bad_ref.to_dict()), encoding="utf-8")

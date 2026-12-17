@@ -12,12 +12,19 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from erallm_eval._records import (
+    accumulate_record_metrics,
+    load_and_validate_predictions,
+)
+from erallm_eval._records import (
+    classify_truncation as classify_truncation,
+)
 from erallm_eval.schema import (
+    PackManifest,
     ScoreSummary,
-    load_jsonl,
+    load_verified_pack,
     normalize_mmlu_gold,
     parse_gsm8k_gold,
-    verify_pack,
 )
 
 # GSM8K extraction patterns
@@ -120,46 +127,6 @@ def detect_repetition_loop(
     return False
 
 
-def classify_truncation(
-    rec: Mapping[str, Any],
-    *,
-    default_max_tokens: int | None = None,
-) -> bool | None:
-    """Determine whether a completion record hit the generation token limit.
-
-    Never assumes a hardcoded token cap: compares against `rec["max_tokens"]` (or
-    `default_max_tokens`) and `finish_reason`, returning `None` when neither signal
-    is available.
-    """
-    fr = rec.get("finish_reason")
-    if isinstance(fr, str) and fr.strip().lower() == "length":
-        return True
-
-    raw_ct = rec.get("completion_tokens")
-    ct: int | None = None
-    if not isinstance(raw_ct, bool) and isinstance(raw_ct, int) and raw_ct >= 0:
-        ct = raw_ct
-
-    raw_limit = rec.get("max_tokens")
-    limit: int | None = None
-    if not isinstance(raw_limit, bool) and isinstance(raw_limit, int) and raw_limit > 0:
-        limit = raw_limit
-    elif (
-        default_max_tokens is not None
-        and not isinstance(default_max_tokens, bool)
-        and default_max_tokens > 0
-    ):
-        limit = default_max_tokens
-
-    if ct is not None and limit is not None and ct >= limit:
-        return True
-    if isinstance(fr, str) and fr.strip():
-        return False
-    if ct is not None and limit is not None:
-        return False
-    return None
-
-
 def _parse_strict_decimal(raw: str, *, unwrap_latex: bool = False) -> float | None:
     cleaned = raw.strip()
     if unwrap_latex:
@@ -253,18 +220,19 @@ def extract_mmlu_answer(
     if not valid:
         raise ValueError("valid_choices must be non-empty")
 
-    # 1. Explicit answer / boxed / hash patterns (strictly uppercase; take last valid match).
+    # 1. Explicit answer / boxed / hash patterns (strictly uppercase; last textual match wins).
     # Unwrap paired Markdown emphasis (`*Final answer: B*`, `**Final answer: A**`) around explicit
     # cues without accepting unpaired `*` / `**` operators (`A* search`, `A*B`, `B**2`).
     explicit_text = _MMLU_PAIRED_EMPH_RE.sub(r"\2", text)
-    for pattern in _MMLU_EXPLICIT_PATTERNS:
-        matches = [
-            letter
-            for m in pattern.finditer(explicit_text)
-            if (letter := _matched_letter(m)) in valid
-        ]
-        if matches:
-            return matches[-1], "explicit"
+    explicit_matches: list[tuple[int, int, int, str]] = []
+    for pat_idx, pattern in enumerate(_MMLU_EXPLICIT_PATTERNS):
+        for m in pattern.finditer(explicit_text):
+            letter = _matched_letter(m)
+            if letter in valid:
+                explicit_matches.append((m.end(), m.start(), -pat_idx, letter))
+    if explicit_matches:
+        explicit_matches.sort()
+        return explicit_matches[-1][3], "explicit"
 
     # 2. Standalone single-letter response, standalone final line, or leading `B) ...`.
     stripped = text.strip()
@@ -299,17 +267,20 @@ def extract_mmlu_answer(
     return None, "parse_fail"
 
 
-def _load_pred_map(preds: Path | Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-    if isinstance(preds, Path):
-        rows = load_jsonl(preds)
-        pred_map: dict[str, dict[str, Any]] = {}
-        for idx, row in enumerate(rows, 1):
-            item_id = row.get("id")
-            if not isinstance(item_id, str) or not item_id.strip():
-                raise ValueError(f"{preds.name}:{idx}: prediction missing non-empty string 'id'")
-            pred_map[item_id] = row
-        return pred_map
-    return {str(k): dict(v) for k, v in preds.items()}
+def _resolve_verified_pack(
+    pack_path: Path,
+    *,
+    task: str,
+    verified_pack: tuple[PackManifest, list[dict[str, Any]]] | None,
+) -> tuple[PackManifest, list[dict[str, Any]]]:
+    if verified_pack is not None:
+        manifest, items = verified_pack
+        if manifest.task != task:
+            raise ValueError(
+                f"verified pack task {manifest.task!r} does not match expected {task!r}"
+            )
+        return manifest, items
+    return load_verified_pack(pack_path, task=task)
 
 
 def _build_common_diagnostics(
@@ -317,16 +288,8 @@ def _build_common_diagnostics(
     *,
     default_max_tokens: int | None,
 ) -> dict[str, int | float | None]:
-    trunc_true = 0
-    trunc_known = 0
-    trunc_unknown = 0
     loop_cnt = 0
     empty_cnt = 0
-    ctoks: list[int] = []
-    walls: list[float] = []
-    paired_ctoks: list[int] = []
-    paired_walls: list[float] = []
-
     for rec in records:
         txt = rec.get("text")
         text_str = txt if isinstance(txt, str) else ""
@@ -335,48 +298,15 @@ def _build_common_diagnostics(
         if detect_repetition_loop(text_str):
             loop_cnt += 1
 
-        tr = classify_truncation(rec, default_max_tokens=default_max_tokens)
-        if tr is None:
-            trunc_unknown += 1
-        else:
-            trunc_known += 1
-            if tr:
-                trunc_true += 1
-
-        raw_ct = rec.get("completion_tokens")
-        ct: int | None = None
-        if not isinstance(raw_ct, bool) and isinstance(raw_ct, int) and raw_ct >= 0:
-            ct = raw_ct
-            ctoks.append(ct)
-
-        raw_wall = rec.get("wall_s")
-        wall: float | None = None
-        if (
-            not isinstance(raw_wall, bool)
-            and isinstance(raw_wall, (int, float))
-            and math.isfinite(float(raw_wall))
-            and float(raw_wall) >= 0.0
-        ):
-            wall = float(raw_wall)
-            walls.append(wall)
-
-        if ct is not None and wall is not None:
-            paired_ctoks.append(ct)
-            paired_walls.append(wall)
-
-    total_wall = round(sum(walls), 3) if walls else None
-    eff_tok_s: float | None = None
-    if paired_walls and sum(paired_walls) > 0.0:
-        eff_tok_s = round(sum(paired_ctoks) / sum(paired_walls), 2)
-
+    shared = accumulate_record_metrics(records, default_max_tokens=default_max_tokens)
     return {
-        "trunc_cnt": trunc_true if trunc_known > 0 else None,
-        "trunc_unknown_cnt": trunc_unknown,
+        "trunc_cnt": shared["trunc_cnt"],
+        "trunc_unknown_cnt": shared["trunc_unknown_cnt"],
         "loop_cnt": loop_cnt,
         "empty_cnt": empty_cnt,
-        "avg_completion_tokens": round(sum(ctoks) / len(ctoks), 2) if ctoks else None,
-        "total_wall_s": total_wall,
-        "effective_tok_s": eff_tok_s,
+        "avg_completion_tokens": shared["avg_completion_tokens"],
+        "total_wall_s": shared["total_wall_s"],
+        "effective_tok_s": shared["effective_tok_s"],
     }
 
 
@@ -386,11 +316,15 @@ def grade_gsm8k(
     *,
     subject_id: str = "subject",
     default_max_tokens: int | None = None,
+    _verified_pack: tuple[PackManifest, list[dict[str, Any]]] | None = None,
 ) -> ScoreSummary:
     """Grade GSM8K predictions with strict `####` and flexible fallback tracking."""
-    verify_pack(pack_path, task="gsm8k")
-    items = load_jsonl(pack_path)
-    pred_map = _load_pred_map(preds)
+    pack_manifest, items = _resolve_verified_pack(
+        pack_path, task="gsm8k", verified_pack=_verified_pack
+    )
+    pred_map, run_fp = load_and_validate_predictions(
+        preds, pack_manifest=pack_manifest, pack_items=items
+    )
 
     acc: list[int] = []
     strict_hash_acc: list[int] = []
@@ -401,15 +335,12 @@ def grade_gsm8k(
 
     for idx, item in enumerate(items, 1):
         item_id = str(item["id"])
-        if item_id not in pred_map:
-            raise ValueError(f"missing prediction for gsm8k item {item_id!r}")
         rec = pred_map[item_id]
         ordered_recs.append(rec)
         item_ids.append(item_id)
 
         gold_val = parse_gsm8k_gold(item["gold"], context=f"{pack_path.name}:{idx}")
-        txt = rec.get("text")
-        pred_val, src = extract_gsm8k_answer(txt if isinstance(txt, str) else "")
+        pred_val, src = extract_gsm8k_answer(str(rec["text"]))
         ok = pred_val is not None and abs(pred_val - gold_val) <= 1e-6
         acc.append(int(ok))
         strict_hash_acc.append(int(ok and src == "hash"))
@@ -437,6 +368,9 @@ def grade_gsm8k(
             "strict_hash_acc": strict_hash_acc,
         },
         item_ids=item_ids,
+        pack_sha256=pack_manifest.sha256,
+        pack_name=pack_path.name,
+        run_fingerprint=run_fp,
     )
 
 
@@ -446,11 +380,15 @@ def grade_mmlu(
     *,
     subject_id: str = "subject",
     default_max_tokens: int | None = None,
+    _verified_pack: tuple[PackManifest, list[dict[str, Any]]] | None = None,
 ) -> ScoreSummary:
     """Grade MMLU / MMLU-Pro generative predictions (`A`..`J`)."""
-    verify_pack(pack_path, task="mmlu")
-    items = load_jsonl(pack_path)
-    pred_map = _load_pred_map(preds)
+    pack_manifest, items = _resolve_verified_pack(
+        pack_path, task="mmlu", verified_pack=_verified_pack
+    )
+    pred_map, run_fp = load_and_validate_predictions(
+        preds, pack_manifest=pack_manifest, pack_items=items
+    )
 
     acc: list[int] = []
     explicit_acc: list[int] = []
@@ -461,16 +399,13 @@ def grade_mmlu(
 
     for idx, item in enumerate(items, 1):
         item_id = str(item["id"])
-        if item_id not in pred_map:
-            raise ValueError(f"missing prediction for mmlu item {item_id!r}")
         rec = pred_map[item_id]
         ordered_recs.append(rec)
         item_ids.append(item_id)
 
         gold_letter, valid_choices = normalize_mmlu_gold(item, context=f"{pack_path.name}:{idx}")
-        txt = rec.get("text")
         pred_letter, src = extract_mmlu_answer(
-            txt if isinstance(txt, str) else "",
+            str(rec["text"]),
             valid_choices=valid_choices,
         )
         ok = pred_letter == gold_letter
@@ -500,6 +435,9 @@ def grade_mmlu(
             "explicit_acc": explicit_acc,
         },
         item_ids=item_ids,
+        pack_sha256=pack_manifest.sha256,
+        pack_name=pack_path.name,
+        run_fingerprint=run_fp,
     )
 
 
@@ -565,6 +503,7 @@ def grade_ifeval(
     *,
     subject_id: str = "subject",
     default_max_tokens: int | None = None,
+    _verified_pack: tuple[PackManifest, list[dict[str, Any]]] | None = None,
 ) -> ScoreSummary:
     """Grade IFEval predictions via runtime-imported `evalscope` with per-item seed isolation.
 
@@ -572,10 +511,13 @@ def grade_ifeval(
     strict and loose) and restores the previous seed in a `finally` block so global
     state never leaks to callers.
     """
-    verify_pack(pack_path, task="ifeval")
+    pack_manifest, items = _resolve_verified_pack(
+        pack_path, task="ifeval", verified_pack=_verified_pack
+    )
     detector_factory, input_example_cls, test_strict, test_loose, versions = _load_ifeval_backend()
-    items = load_jsonl(pack_path)
-    pred_map = _load_pred_map(preds)
+    pred_map, run_fp = load_and_validate_predictions(
+        preds, pack_manifest=pack_manifest, pack_items=items
+    )
 
     prompt_strict: list[int] = []
     prompt_loose: list[int] = []
@@ -586,14 +528,11 @@ def grade_ifeval(
 
     for item in items:
         item_id = str(item["id"])
-        if item_id not in pred_map:
-            raise ValueError(f"missing prediction for ifeval item {item_id!r}")
         rec = pred_map[item_id]
         ordered_recs.append(rec)
         item_ids.append(item_id)
 
-        txt = rec.get("text")
-        text_str = txt if isinstance(txt, str) else ""
+        text_str = str(rec["text"])
         clean_kw = [{k: v for k, v in (kw or {}).items() if v is not None} for kw in item["kwargs"]]
         inp = input_example_cls(
             key=item["key"],
@@ -633,4 +572,7 @@ def grade_ifeval(
         },
         item_ids=item_ids,
         grader_versions=versions,
+        pack_sha256=pack_manifest.sha256,
+        pack_name=pack_path.name,
+        run_fingerprint=run_fp,
     )

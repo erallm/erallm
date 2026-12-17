@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from erallm_eval import __version__ as PACKAGE_VERSION
+from erallm_eval._io import parse_hex_digest
 from erallm_eval.graders import grade_gsm8k, grade_ifeval, grade_mmlu
 from erallm_eval.runner import RunConfig, run_benchmark
 from erallm_eval.schema import (
@@ -20,7 +21,8 @@ from erallm_eval.schema import (
     ComparisonRecord,
     ScoreSummary,
     load_json_object,
-    reject_nonfinite,
+    load_verified_pack,
+    loads_strict_json,
     verify_pack,
 )
 from erallm_eval.stats import (
@@ -33,7 +35,7 @@ from erallm_format import CHECKPOINT_FORMAT_ID
 
 
 def _load_metric_series(path: Path, label: str) -> np.ndarray:
-    raw = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_nonfinite)
+    raw = loads_strict_json(path.read_text(encoding="utf-8"))
     if isinstance(raw, dict):
         if "values" not in raw:
             raise ValueError(f"{label} JSON object must contain a 'values' list")
@@ -422,7 +424,8 @@ def _cmd_score(args: argparse.Namespace) -> int:
     try:
         pack_path = Path(args.pack)
         preds_path = Path(args.preds)
-        pack_info = verify_pack(pack_path, task=args.task)
+        verified_pack = load_verified_pack(pack_path, task=args.task)
+        pack_info = verified_pack[0]
         subject_id = args.subject_id or preds_path.stem
         if pack_info.task == "gsm8k":
             summary = grade_gsm8k(
@@ -430,6 +433,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
                 preds_path,
                 subject_id=subject_id,
                 default_max_tokens=args.max_tokens,
+                _verified_pack=verified_pack,
             )
         elif pack_info.task == "ifeval":
             summary = grade_ifeval(
@@ -437,6 +441,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
                 preds_path,
                 subject_id=subject_id,
                 default_max_tokens=args.max_tokens,
+                _verified_pack=verified_pack,
             )
         elif pack_info.task == "mmlu":
             summary = grade_mmlu(
@@ -444,6 +449,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
                 preds_path,
                 subject_id=subject_id,
                 default_max_tokens=args.max_tokens,
+                _verified_pack=verified_pack,
             )
         else:
             raise ValueError(f"unsupported task: {pack_info.task!r}")
@@ -480,6 +486,24 @@ def _align_summaries(
 ) -> tuple[dict[str, list[int]], dict[str, list[int]]]:
     if cand.task != ref.task:
         raise ValueError(f"task mismatch: candidate={cand.task!r}, reference={ref.task!r}")
+    if cand.pack_sha256 is None or ref.pack_sha256 is None:
+        missing_side = (
+            "candidate and reference"
+            if (cand.pack_sha256 is None and ref.pack_sha256 is None)
+            else ("candidate" if cand.pack_sha256 is None else "reference")
+        )
+        raise ValueError(
+            f"cannot compare legacy ScoreSummary without verified pack_sha256 ({missing_side}); "
+            "re-score predictions with `erallm-eval score` to bind pack identity"
+        )
+    cand_sha = parse_hex_digest(
+        cand.pack_sha256, field_name="pack_sha256", context="candidate ScoreSummary"
+    )
+    ref_sha = parse_hex_digest(
+        ref.pack_sha256, field_name="pack_sha256", context="reference ScoreSummary"
+    )
+    if cand_sha != ref_sha:
+        raise ValueError(f"pack_sha256 mismatch: candidate={cand_sha!r}, reference={ref_sha!r}")
     if len(set(cand.item_ids)) != len(cand.item_ids) or len(set(ref.item_ids)) != len(ref.item_ids):
         raise ValueError("item_ids must be unique in both candidate and reference summaries")
     if set(cand.item_ids) != set(ref.item_ids):
@@ -496,9 +520,11 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         cand = ScoreSummary.from_dict(load_json_object(Path(args.candidate), label="candidate"))
         ref = ScoreSummary.from_dict(load_json_object(Path(args.reference), label="reference"))
         aligned_cand, aligned_ref = _align_summaries(cand, ref)
-        metric_names = (
-            [m.strip() for m in args.metrics.split(",") if m.strip()] if args.metrics else None
-        )
+        metric_names: list[str] | None = None
+        if args.metrics is not None:
+            metric_names = [m.strip() for m in args.metrics.split(",") if m.strip()]
+            if not metric_names:
+                raise ValueError("--metrics must specify at least one metric name")
         deltas = compare_binary_metrics(
             aligned_cand,
             aligned_ref,
@@ -513,6 +539,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             n_boot=args.resamples,
             seed=args.seed,
             comparisons=deltas,
+            pack_sha256=cand.pack_sha256,
         )
         if args.output:
             out_path = Path(args.output)

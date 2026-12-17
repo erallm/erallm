@@ -35,7 +35,12 @@ class McNemarResult:
 
 @dataclass(frozen=True)
 class PairedDelta:
-    """Paired bootstrap CI and exact McNemar + Holm-Bonferroni comparison for one metric."""
+    """Paired bootstrap CI and exact McNemar + Holm-Bonferroni comparison for one metric.
+
+    `significant_95` reflects whether the unadjusted paired bootstrap 95% confidence
+    interval (`[ci_lo_pp, ci_hi_pp]`) excludes 0, independently of the Holm-Bonferroni
+    adjusted `holm_p`.
+    """
 
     metric: str
     n: int
@@ -295,13 +300,26 @@ def compare_binary_metrics(
     n_boot: int = DEFAULT_BOOTSTRAP_RESAMPLES,
     seed: int = DEFAULT_BOOTSTRAP_SEED,
 ) -> list[PairedDelta]:
-    """Compare one or more paired binary metrics with bootstrap CIs, McNemar, and Holm-Bonferroni."""
+    """Compare one or more paired binary metrics with bootstrap CIs, McNemar, and Holm-Bonferroni.
+
+    Metric names must be unique non-empty strings so duplicate keys cannot inflate the
+    Holm-Bonferroni multiplicity factor. Each returned `PairedDelta.significant_95` reports
+    whether the unadjusted paired bootstrap 95% CI excludes 0, independently of `holm_p`.
+    """
     if metric_names is None:
         selected = [k for k in candidate_metrics if k in reference_metrics]
     else:
         selected = list(metric_names)
     if not selected:
         raise ValueError("no shared binary metrics found to compare")
+
+    seen_names: set[str] = set()
+    for name in selected:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"metric name must be a non-empty string, got {name!r}")
+        if name in seen_names:
+            raise ValueError(f"duplicate metric name not allowed: {name!r}")
+        seen_names.add(name)
 
     raw_rows: list[tuple[str, list[int], list[int], tuple[float, float, float], McNemarResult]] = []
     for name in selected:
