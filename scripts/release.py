@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -205,7 +206,9 @@ def read_citation_version(path: Path) -> str:
     raise ValueError(f"{path.name}: missing `version:` field")
 
 
-def check_repo(root: Path, *, expect_tag: str | None = None) -> tuple[SemVer | None, list[str]]:
+def _inspect_repo(
+    root: Path, *, expect_tag: str | None = None
+) -> tuple[SemVer | None, list[Changeset], list[str]]:
     errors: list[str] = []
     cargo_path = root / "Cargo.toml"
     with cargo_path.open("rb") as fh:
@@ -214,7 +217,7 @@ def check_repo(root: Path, *, expect_tag: str | None = None) -> tuple[SemVer | N
     try:
         ws_ver = SemVer.parse(ws_ver_raw)
     except ValueError as exc:
-        return None, [f"Cargo.toml [workspace.package].version: {exc}"]
+        return None, [], [f"Cargo.toml [workspace.package].version: {exc}"]
 
     ws_deps = cargo.get("workspace", {}).get("dependencies", {})
     for crate in INTERNAL_CRATES:
@@ -286,7 +289,12 @@ def check_repo(root: Path, *, expect_tag: str | None = None) -> tuple[SemVer | N
             names = ", ".join(c.path.name for c in changesets)
             errors.append(f"unconsumed changesets remain on release tag `{expect_tag}`: {names}")
 
-    return ws_ver, errors
+    return ws_ver, changesets, errors
+
+
+def check_repo(root: Path, *, expect_tag: str | None = None) -> tuple[SemVer | None, list[str]]:
+    ver, _, errors = _inspect_repo(root, expect_tag=expect_tag)
+    return ver, errors
 
 
 def compute_next_version(current: SemVer, changesets: list[Changeset]) -> SemVer | None:
@@ -300,53 +308,55 @@ def compute_next_version(current: SemVer, changesets: list[Changeset]) -> SemVer
 
 
 def _replace_once(text: str, pattern: str, repl: str, label: str) -> str:
-    updated, n = re.subn(pattern, repl, text, count=1, flags=re.MULTILINE)
+    updated, n = re.subn(pattern, repl, text, flags=re.MULTILINE)
     if n != 1:
         raise ValueError(f"{label}: expected 1 match for pattern `{pattern}`, found {n}")
     return updated
 
 
-def _sub_file(path: Path, edits: list[tuple[str, str, str]]) -> None:
+def _plan_file_edits(path: Path, edits: list[tuple[str, str, str]]) -> str:
     txt = path.read_text(encoding="utf-8")
     for pat, repl, label in edits:
         txt = _replace_once(txt, pat, repl, label)
-    path.write_text(txt, encoding="utf-8")
+    return txt
 
 
-def update_manifests(root: Path, new_ver: SemVer, release_date: str) -> None:
+def _plan_manifest_edits(root: Path, new_ver: SemVer, release_date: str) -> dict[Path, str]:
     ver_s, upper_s = str(new_ver), new_ver.upper_compat_bound()
     v_repl, p_repl = rf"\g<1>{ver_s}\g<2>", rf"\g<1>{ver_s},<{upper_s}\g<2>"
-    cargo_edits = [
-        (
-            r'(\[workspace\.package\]\nversion\s*=\s*")[^"]+(")',
-            v_repl,
-            "Cargo.toml [workspace.package]",
-        )
-    ]
+    d_repl = rf"\g<1>{release_date}\g<2>"
+    ws_pat = r'(\[workspace\.package\]\nversion\s*=\s*")[^"]+(")'
+    cargo_edits = [(ws_pat, v_repl, "Cargo.toml [workspace.package]")]
     for c in INTERNAL_CRATES:
         cargo_edits.append(
             (rf'^({re.escape(c)}\s*=\s*\{{\s*version\s*=\s*")[^"]+(")', v_repl, f"Cargo.toml {c}")
         )
-    _sub_file(root / "Cargo.toml", cargo_edits)
+    planned = {root / "Cargo.toml": _plan_file_edits(root / "Cargo.toml", cargo_edits)}
     for rel, pins in PYPROJECT_PIN_SPECS:
         pp_edits = [(r'^(version\s*=\s*")[^"]+(")', v_repl, rel)]
         for _extra, pkg in pins:
             pp_edits.append((rf'("{re.escape(pkg)}>=)[^"]+(",)', p_repl, f"{rel} {pkg} pin"))
-        _sub_file(root / rel, pp_edits)
+        planned[root / rel] = _plan_file_edits(root / rel, pp_edits)
     for init_rel in INIT_VERSION_FILES:
-        if (root / init_rel).is_file():
-            _sub_file(root / init_rel, [(r'^(__version__\s*=\s*")[^"]+(")', v_repl, init_rel)])
-    _sub_file(
-        root / "CITATION.cff",
-        [
-            (r'^(version:\s*")[^"]+(")', v_repl, "CITATION.cff version"),
-            (
-                r'^(date-released:\s*")[^"]+(")',
-                rf"\g<1>{release_date}\g<2>",
-                "CITATION.cff date-released",
-            ),
-        ],
-    )
+        if (init_path := root / init_rel).is_file():
+            planned[init_path] = _plan_file_edits(
+                init_path, [(r'^(__version__\s*=\s*")[^"]+(")', v_repl, init_rel)]
+            )
+    cff_edits = [
+        (r'^(version:\s*")[^"]+(")', v_repl, "CITATION.cff version"),
+        (r'^(date-released:\s*")[^"]+(")', d_repl, "CITATION.cff date-released"),
+    ]
+    planned[root / "CITATION.cff"] = _plan_file_edits(root / "CITATION.cff", cff_edits)
+    return planned
+
+
+def _write_planned(planned: dict[Path, str]) -> None:
+    for path, content in planned.items():
+        path.write_text(content, encoding="utf-8")
+
+
+def update_manifests(root: Path, new_ver: SemVer, release_date: str) -> None:
+    _write_planned(_plan_manifest_edits(root, new_ver, release_date))
 
 
 def render_changelog_section(
@@ -368,24 +378,32 @@ def render_changelog_section(
     return "\n".join(blocks).rstrip() + "\n"
 
 
+def _plan_changelog_edit(
+    root: Path, new_ver: SemVer, release_date: str, changesets: list[Changeset]
+) -> tuple[Path, str, str]:
+    cl_path = root / "CHANGELOG.md"
+    txt = cl_path.read_text(encoding="utf-8")
+    matches = list(re.finditer(r"^## \[Unreleased\]\s*$", txt, re.MULTILINE))
+    if not matches:
+        raise ValueError("CHANGELOG.md: missing `## [Unreleased]`")
+    if len(matches) != 1:
+        raise ValueError(
+            f"CHANGELOG.md: expected 1 `## [Unreleased]` heading, found {len(matches)}"
+        )
+    m = matches[0]
+    after_unrel = txt[m.end() :]
+    next_sec = re.search(r"^## \[", after_unrel, re.MULTILINE)
+    unrel_body = after_unrel[: next_sec.start()] if next_sec else after_unrel
+    rest = after_unrel[next_sec.start() :] if next_sec else ""
+    section = render_changelog_section(new_ver, release_date, changesets, unrel_body)
+    new_txt = txt[: m.end()] + "\n\n" + section + ("\n" + rest if rest else "")
+    return cl_path, new_txt, section
+
+
 def update_changelog(
     root: Path, new_ver: SemVer, release_date: str, changesets: list[Changeset]
 ) -> str:
-    cl_path = root / "CHANGELOG.md"
-    txt = cl_path.read_text(encoding="utf-8")
-    m = re.search(r"^## \[Unreleased\]\s*$", txt, re.MULTILINE)
-    if not m:
-        raise ValueError("CHANGELOG.md: missing `## [Unreleased]`")
-    after_unrel = txt[m.end() :]
-    next_sec = re.search(r"^## \[", after_unrel, re.MULTILINE)
-    if next_sec:
-        unrel_body = after_unrel[: next_sec.start()]
-        rest = after_unrel[next_sec.start() :]
-    else:
-        unrel_body = after_unrel
-        rest = ""
-    section = render_changelog_section(new_ver, release_date, changesets, unrel_body)
-    new_txt = txt[: m.end()] + "\n\n" + section + ("\n" + rest if rest else "")
+    cl_path, new_txt, section = _plan_changelog_edit(root, new_ver, release_date, changesets)
     cl_path.write_text(new_txt, encoding="utf-8")
     return section
 
@@ -405,20 +423,18 @@ def _fail_errors(errors: list[str], footer: str = "") -> int:
 
 def cmd_check(args: argparse.Namespace) -> int:
     root = Path(args.repo).resolve()
-    ver, errors = check_repo(root, expect_tag=args.expect_tag)
+    ver, changesets, errors = _inspect_repo(root, expect_tag=args.expect_tag)
     if errors:
         return _fail_errors(errors, f"[release-check] FAIL: {len(errors)} violation(s)")
-    cs, _ = load_changesets(root)
-    print(f"[release-check] ok: lockstep version {ver}, {len(cs)} valid changeset(s)")
+    print(f"[release-check] ok: lockstep version {ver}, {len(changesets)} valid changeset(s)")
     return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     root = Path(args.repo).resolve()
-    ver, errors = check_repo(root)
+    ver, changesets, errors = _inspect_repo(root)
     if errors or ver is None:
         return _fail_errors(errors)
-    changesets, _ = load_changesets(root)
     nxt = compute_next_version(ver, changesets)
     if args.json:
         payload = {
@@ -539,10 +555,9 @@ def cmd_new(args: argparse.Namespace) -> int:
 
 def cmd_prepare(args: argparse.Namespace) -> int:
     root = Path(args.repo).resolve()
-    ver, errors = check_repo(root)
+    ver, changesets, errors = _inspect_repo(root)
     if errors or ver is None:
         return _fail_errors(errors)
-    changesets, _ = load_changesets(root)
     if args.version:
         try:
             target = SemVer.parse(args.version)
@@ -562,6 +577,9 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         dt.date.fromisoformat(release_date)
     except ValueError as exc:
         return _err(f"ERROR: invalid --date `{release_date}`: {exc}", 2)
+    planned = _plan_manifest_edits(root, target, release_date)
+    cl_path, cl_txt, _ = _plan_changelog_edit(root, target, release_date, changesets)
+    planned[cl_path] = cl_txt
     if args.dry_run:
         print(
             f"[release-prepare dry-run] {ver} -> {target} ({release_date})\n"
@@ -569,8 +587,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             f"  Would consume {len(changesets)} changeset(s): {[c.path.name for c in changesets]}"
         )
         return 0
-    update_manifests(root, target, release_date)
-    update_changelog(root, target, release_date, changesets)
+    _write_planned(planned)
     for cs in changesets:
         cs.path.unlink()
     if not args.no_lock:
@@ -617,8 +634,20 @@ def cmd_self_test(_: argparse.Namespace) -> int:
         for rel, body in seed_files.items():
             _write_text(root / rel, body)
 
-        ver, errs = check_repo(root)
-        assert ver == SemVer(0, 1, 0) and not errs, errs
+        def _expect_val_err(fn: Callable[[], object], needle: str) -> None:
+            try:
+                fn()
+            except ValueError as exc:
+                assert needle in str(exc), exc
+            else:
+                raise AssertionError(f"expected ValueError ({needle})")
+
+        res = check_repo(root)
+        assert len(res) == 2 and res == (SemVer(0, 1, 0), []), res
+        pat, rep = r'^(version\s*=\s*")[^"]+(")', r"\g<1>0.1.1\g<2>"
+        dup_v = 'version = "0.1.0"\nversion = "0.1.0"\n'
+        _expect_val_err(lambda: _replace_once(dup_v, pat, rep, "p"), "found 2")
+        _expect_val_err(lambda: _replace_once("x\n", pat, rep, "p"), "found 0")
 
         meta_pp = root / "python/erallm/pyproject.toml"
         for old, new in (
@@ -669,13 +698,29 @@ def cmd_self_test(_: argparse.Namespace) -> int:
 
         assert _new("fix-header-check", "format", "Validate empty shard headers cleanly.") == 0
         assert _pr(["format/rust/src/lib.rs", ".changesets/fix-header-check.md"]) == 0
+        insp_ver, insp_cs, insp_errs = _inspect_repo(root)
+        assert insp_ver == SemVer(0, 1, 0) and len(insp_cs) == 1 and not insp_errs
         for bad_args in (
             ["--version", "bad-ver"],
             ["--date", "2026-02-30"],
             ["--date", "20261210"],
         ):
             assert main(["prepare", "--repo", str(root), *bad_args, "--dry-run"]) == 2
-        assert main(["prepare", "--repo", str(root), "--date", "2026-12-10", "--no-lock"]) == 0
+        tracked = [*seed_files, ".changesets/fix-header-check.md"]
+        prep_argv = ["prepare", "--repo", str(root), "--date", "2026-12-10", "--no-lock"]
+        for mut_rel, extra_line in (
+            ("CITATION.cff", 'version: "0.1.0"\n'),
+            ("CHANGELOG.md", "\n## [Unreleased]\n"),
+        ):
+            mut_path = root / mut_rel
+            orig = mut_path.read_text(encoding="utf-8")
+            mut_path.write_text(orig + extra_line, encoding="utf-8")
+            snap = {rel: (root / rel).read_bytes() for rel in tracked}
+            _expect_val_err(lambda: main(prep_argv), "found 2")
+            for rel, raw in snap.items():
+                assert (root / rel).read_bytes() == raw, f"partial mutation in {rel}"
+            mut_path.write_text(orig, encoding="utf-8")
+        assert main(prep_argv) == 0
         ver2, errs2 = check_repo(root, expect_tag="v0.1.1")
         assert ver2 == SemVer(0, 1, 1) and not errs2, errs2
         assert "## [0.1.1] - 2026-12-10" in (root / "CHANGELOG.md").read_text(encoding="utf-8")
