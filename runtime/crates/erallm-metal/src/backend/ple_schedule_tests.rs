@@ -679,6 +679,43 @@ fn ple_membership_rejects_mixed_frt_overlay_and_mismatched_affine_quant() {
     )
     .expect("matching FRT overlay pair passes");
 
+    // 3b. Complete FRT pair must NOT mask stray/orphan sibling FRT planes (.p5/.s4p or mixed .p3 with .p4/.s4).
+    let mut ov_p3_stray_p5 = FakeStore::default();
+    ov_p3_stray_p5.put(&format!("{kb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
+    ov_p3_stray_p5.put(&format!("{kb}.d3"), "BF16", &[1, 64], 128);
+    ov_p3_stray_p5.put(&format!("{kb}.p5"), "U32", &[5, 2, 64], 5 * 2 * 64 * 4);
+    ov_p3_stray_p5.put(&format!("{vb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
+    ov_p3_stray_p5.put(&format!("{vb}.d3"), "BF16", &[1, 64], 128);
+    assert_format_err(
+        validate_effective_ple_membership_with(
+            &base,
+            &[&ov_p3_stray_p5],
+            &[false, true],
+            "frt_stray_p5",
+            |_| true,
+            FakeStore::desc,
+        ),
+        &["conflicting FRT plane", ".p5"],
+    );
+
+    let mut ov_p4_stray_p3 = FakeStore::default();
+    for b in [&kb, &vb] {
+        ov_p4_stray_p3.put(&format!("{b}.p4"), "U32", &[4, 2, 64], 4 * 2 * 64 * 4);
+        ov_p4_stray_p3.put(&format!("{b}.s4"), "U32", &[1, 64], 256);
+    }
+    ov_p4_stray_p3.put(&format!("{kb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
+    assert_format_err(
+        validate_effective_ple_membership_with(
+            &base,
+            &[&ov_p4_stray_p3],
+            &[false, true],
+            "frt_p4_stray_p3",
+            |_| true,
+            FakeStore::desc,
+        ),
+        &["conflicting FRT plane", ".p3"],
+    );
+
     // 4. P1 #2: overlay replacing only `key_proj` with 4-bit g64 while base `value_proj` stays 8-bit g64 fails.
     let mut ov_k4 = FakeStore::default();
     ov_k4.put(&format!("{kb}.weight"), "U32", &[64, 8], 2048);

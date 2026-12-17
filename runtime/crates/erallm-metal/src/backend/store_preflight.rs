@@ -520,6 +520,14 @@ fn validate_ple_frt_planes<'a>(
             "{label}: {base_name}: incomplete FRT PLE overlay (.{pn} present without .{dn})"
         )));
     };
+    if let Some(extra) = PLE_FRT_SUFFIXES
+        .into_iter()
+        .find(|&suf| suf != pn && suf != dn && fetch(suf).is_some())
+    {
+        return Err(RuntimeError::Format(format!(
+            "{label}: {base_name}: conflicting FRT plane '.{extra}' alongside '.{pn}'/'.{dn}'"
+        )));
+    }
     let TensorOrigin::Overlay(origin) = p_o else {
         return Err(RuntimeError::Format(format!(
             "{label}: {base_name}: FRT plane .{pn} must reside in an overlay store"
