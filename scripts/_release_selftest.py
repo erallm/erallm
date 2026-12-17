@@ -151,15 +151,19 @@ def run_self_test(rel_mod: Any) -> int:
         toml_edge = (
             '[project]\nname = "w"\n'
             'desc = """\n[example]\nhello""""\n'
-            'matrix = [\n["a", "b"],\n]\n'
+            'matrix = [\n["a", "b"],\n]\n\n'
             '  version = "0.1.0"\n'
             '  [tool.example]\nversion = "9.9.9"\n'
             '[tool."a[b]"]\nversion = "8.8.8"\n'
         )
         edge_out = rel_mod._replace_toml_section_once(
-            toml_edge, "project", r'^(\s*version\s*=\s*")[^"]+(")', r"\g<1>0.1.1\g<2>", "edge"
+            toml_edge,
+            "project",
+            r'^([ \t]*version[ \t]*=[ \t]*")[^"]+(")',
+            r"\g<1>0.1.1\g<2>",
+            "edge",
         )
-        assert '  version = "0.1.1"\n  [tool.example]\nversion = "9.9.9"\n' in edge_out
+        assert '\n\n  version = "0.1.1"\n  [tool.example]\nversion = "9.9.9"\n' in edge_out
         assert rel_mod.tomllib.loads(edge_out)["project"]["version"] == "0.1.1"
         assert rel_mod.main(prep_argv) == 0
         ver2, errs2 = rel_mod.check_repo(root, expect_tag="v0.1.1")

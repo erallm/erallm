@@ -412,7 +412,7 @@ def _plan_manifest_edits(root: Path, new_ver: SemVer, release_date: str) -> dict
         pp_txt = _replace_toml_section_once(
             (root / rel).read_text(encoding="utf-8"),
             "project",
-            r'^(\s*version\s*=\s*")[^"]+(")',
+            r'^([ \t]*version[ \t]*=[ \t]*")[^"]+(")',
             v_repl,
             f"{rel} [project].version",
         )
