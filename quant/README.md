@@ -24,14 +24,14 @@ All 4 unified operating points use `norm_convention = "zero_centred"` (storing r
 ## CLI Workflow and Preflight Guards
 
 - `erallm-quant presets [--json]`: list published v1 presets (`4.2bpw`, `3.3bpw`).
-- `erallm-quant presets --unified [--json]`: list all 4 unified `schema_version = 2` operating points (`3.3`, `4.2`, `5.1`, `6.1` bpw) with predicted byte splits and policy fingerprints (CPU-only).
-- `erallm-quant validate --bpw <X.Y>` and `erallm-quant plan --bpw <X.Y>` (or `--config <recipe.json>`, with optional `--expert-calib-bundle <path>`, `--dense-calib-bundle <path>`, `--site <site.json>`, `--set KEY=VALUE`): validate budgets and policy invariants, and emit canonical execution plans (reporting `cross_layer_u_ref`, `cross_layer_units_total`, and atomic stages `["experts", "export"]` or `["allocate", "export"]`).
+- `erallm-quant presets --unified [--json]`: list all 4 unified `schema_version = 2` operating points (`3.3`, `4.2`, `5.1`, `6.1` bpw) with predicted BPW (and policy fingerprints in `--json` output; CPU-only).
+- `erallm-quant validate --bpw <X.Y>` and `erallm-quant plan --bpw <X.Y>` (with optional `--expert-calib-bundle <path>`, `--dense-calib-bundle <path>`) or `--config <recipe.json>` (bundle flags are rejected with `--config`); both require site configuration (`--site <site.json>` or `ERALLM_QUANT_SITE` plus required `--set KEY=VALUE` variables): validate budgets and policy invariants, and emit canonical execution plans (reporting `cross_layer_u_ref`, `cross_layer_units_total`, and atomic stages `["experts", "export"]` or `["allocate", "export"]`).
 - `erallm-quant run --bpw <X.Y> --unified --stage all [--dry-run]` (with optional `--expert-calib-bundle`, `--dense-calib-bundle`, `--site`, `--set`): executes unified atomic `schema_version = 2` stages under one `flock` lock and routes `--bpw` dry-run and execution payloads through public BPW path/token redaction.
 - Preflight guards fail before GPU work (including in `--dry-run`):
-  - Enforces site `allowed_read_roots`, `allowed_write_roots`, `allowed_cache_roots`, and `allowed_lock_paths`, including an upfront `check_read_path` on the staged `experts` directory under unified atomic `--stage all` (so sites missing `candidate_root` from `allowed_read_roots` fail immediately).
+  - Enforces site `allowed_read_roots`, `allowed_write_roots`, `allowed_cache_roots`, and `allowed_lock_paths`, including an upfront `check_read_path` on the staged `experts` directory under unified atomic `--stage all` (so sites missing `candidate_root` from `allowed_read_roots` fail immediately) and on any reused PLE binary path.
   - Rejects bidirectional nesting between `--job-dir` and `--out-dir` (neither directory may equal or contain the other).
   - Rejects `--packed-experts-dir` under unified atomic `--stage all` (use `--stage dense` or `--stage export --experts-dir` instead).
-  - Validates reused PLE binary bit-width against the configured `ple_bits` before calibration or GPU execution.
+- During dense export (before calibration or GPU execution), reused PLE binaries are also checked to confirm their header bit-width matches the configured `ple_bits`.
 
 ## Decontaminated Calibration Bundle Contract
 
