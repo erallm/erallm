@@ -25,6 +25,7 @@ from erallm_quant.config import (
     CACHE_ENV_KEYS,
     PRESETS_DIR,
     SITE_ENV,
+    UNIFIED_SCHEMA_VERSION,
     AllocationEnvelopeConfig,
     PublicPresetEntry,
     RecipeConfig,
@@ -60,6 +61,11 @@ def build_launch_spec(
     stop_after: str | None = None,
 ) -> dict[str, Any]:
     """Build deterministic in-process execution spec with strict path and budget validation."""
+    if cfg.schema_version == UNIFIED_SCHEMA_VERSION:
+        raise ValueError(
+            "schema_version=2 execution is not yet supported in run stages "
+            "(use 'validate' or 'plan' until unified exporter wiring lands)"
+        )
     if stage not in ("experts", "allocate", "dense", "all", "export"):
         raise ValueError(f"unknown stage {stage!r}")
     if stop_after is not None:
@@ -474,6 +480,7 @@ def main(argv: list[str] | None = None) -> int:
                     "parity_scope": cfg.parity_scope,
                     "allocation_mode": cfg.allocation.mode,
                     "fingerprint": cfg.fingerprint(),
+                    "policy": cfg.policy_summary(),
                 },
                 indent=2,
                 allow_nan=False,

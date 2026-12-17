@@ -16,6 +16,8 @@ PKG_DIR = Path(__file__).resolve().parent.parent
 PRESETS_DIR = PKG_DIR / "presets"
 
 SCHEMA_VERSION = 1
+UNIFIED_SCHEMA_VERSION = 2
+SUPPORTED_SCHEMA_VERSIONS: tuple[int, ...] = (SCHEMA_VERSION, UNIFIED_SCHEMA_VERSION)
 PROD_N_LAYERS = 40
 PROD_WINDOW_LEN = 512
 PROD_MAX_GROUPS = 8
@@ -71,6 +73,25 @@ VALID_ALLOCATION_MODES = ("inline", "repack")
 VALID_COST_MODES = ("orig", "pen2_only", "rob_only", "robust")
 VALID_CROSS_LAYER_KINDS = ("qe02b_fisher",)
 VALID_CURV_TRANSFORMS = ("linear", "sqrt", "log1p")
+VALID_NORM_CONVENTIONS: tuple[str, ...] = ("plus_one_bf16", "zero_centred")
+VALID_TRUNK_CODECS: tuple[str, ...] = ("trellis-w15", "affine", "raw")
+VALID_LM_HEAD_CODECS: tuple[str, ...] = ("trellis-w15", "affine", "raw")
+VALID_AUX_CODECS: tuple[str, ...] = ("affine", "raw")
+VALID_PLE_BITS: tuple[int, ...] = (3, 4, 5, 6)
+_V2_ONLY_DENSE_KEYS: frozenset[str] = frozenset(
+    {
+        "norm_convention",
+        "trunk_codec",
+        "trunk_group_size",
+        "lm_head_codec",
+        "lm_head_group_size",
+        "bf16_prefix_layers",
+        "aux_codec",
+        "aux_group_size",
+        "ple_bits",
+    }
+)
+_V2_ONLY_CALIB_KEYS: frozenset[str] = frozenset({"expert_calib_bundle", "dense_calib_bundle"})
 DEFAULT_REPACK_N_FLOOR = 512.0
 _SAFE_COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
