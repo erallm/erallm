@@ -11,161 +11,17 @@
 //! only when `extra` carries no probit key), [`ProbitRequest::resolve`] expands it against the checkpoint depth, and the
 //! result lives in [`crate::model_cfg::ModelCfg::probit`]. When it is `None` no MSL byte differs from the baseline.
 
-use std::collections::BTreeMap;
+pub use erallm_assets::probit::{
+    ProbitCfg, ProbitRequest, ProbitSigma, DEFAULT_TAU, ENV_SIGMA, ENV_SIGMAS, ENV_TAU, EXTRA_KEYS,
+    KEY_SIGMA, KEY_SIGMAS, KEY_TAU,
+};
 
 use crate::model_cfg::ModelCfg;
 
-pub const KEY_SIGMA: &str = "probit_sigma";
-pub const KEY_SIGMAS: &str = "probit_sigmas";
-pub const KEY_TAU: &str = "probit_tau";
-/// `BackendLoadSpec::extra` keys owned by this module.
-pub const EXTRA_KEYS: [&str; 3] = [KEY_SIGMA, KEY_SIGMAS, KEY_TAU];
-pub const ENV_SIGMA: &str = "ERALLM_PROBIT_SIGMA";
-pub const ENV_SIGMAS: &str = "ERALLM_PROBIT_SIGMAS";
-pub const ENV_TAU: &str = "ERALLM_PROBIT_TAU";
-/// Default soft-boundary half-width in units of `sigma_l`.
-pub const DEFAULT_TAU: f32 = 1.5;
 /// Expert id written into a zero-weight slot.
 pub const SENTINEL_EID: u32 = 0xFFFF_FFFF;
 /// Base (hard) top-K supported by the probit router (`Qwen4-35B-A3B`: 8, runtime top-K 9).
 pub const BASE_TOPK: usize = 8;
-
-/// Resolved per-layer probit routing (`sigmas.len() == nl`, every entry finite and `>= 0`, at least one `> 0`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ProbitCfg {
-    pub tau: f32,
-    pub sigmas: Vec<f32>,
-}
-
-impl ProbitCfg {
-    /// Raw `f32` bits of `sigma_l` for kernel `cfg.w`; `0` (hard top-K + sentinel) outside the trunk (e.g. the MTP layer).
-    #[inline]
-    pub fn sigma_bits(&self, layer_idx: usize) -> u32 {
-        self.sigmas.get(layer_idx).copied().unwrap_or(0.0).to_bits()
-    }
-}
-
-/// How `sigma_l` was requested.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ProbitSigma {
-    /// `probit_sigma`: linear depth ramp `max * (0.25 + 0.75 * l / max(1, nl - 1))`.
-    Ramp(f32),
-    /// `probit_sigmas`: explicit per-layer vector (length checked against `nl` in [`ProbitRequest::resolve`]).
-    PerLayer(Vec<f32>),
-}
-
-/// Validated but not yet depth-resolved opt-in request.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ProbitRequest {
-    pub sigma: ProbitSigma,
-    pub tau: f32,
-}
-
-fn parse_f32(key: &str, raw: &str) -> Result<f32, String> {
-    let v: f32 = raw
-        .trim()
-        .parse()
-        .map_err(|_| format!("{key}: '{raw}' is not a number"))?;
-    if v.is_finite() {
-        Ok(v)
-    } else {
-        Err(format!("{key}: '{raw}' is not finite"))
-    }
-}
-
-impl ProbitRequest {
-    /// Parse the opt-in from `extra` (`probit_sigma`, `probit_sigmas`, `probit_tau`). If `extra` holds no probit key the
-    /// `ERALLM_PROBIT_*` variables are read through `env` (per call, never cached; an empty variable counts as unset).
-    /// `Ok(None)` = probit off. Any malformed or inconsistent combination is an error.
-    pub fn parse(
-        extra: &BTreeMap<String, String>,
-        env: impl Fn(&str) -> Option<String>,
-    ) -> Result<Option<Self>, String> {
-        let from_extra = EXTRA_KEYS.iter().any(|k| extra.contains_key(*k));
-        let get = |key: &str, var: &str| -> Option<String> {
-            if from_extra {
-                extra.get(key).cloned()
-            } else {
-                env(var).filter(|v| !v.trim().is_empty())
-            }
-        };
-        let (sigma, sigmas, tau) = (
-            get(KEY_SIGMA, ENV_SIGMA),
-            get(KEY_SIGMAS, ENV_SIGMAS),
-            get(KEY_TAU, ENV_TAU),
-        );
-        let sigma = match (sigma, sigmas) {
-            (None, None) => {
-                return match tau {
-                    None => Ok(None),
-                    Some(_) => Err(format!(
-                        "{KEY_TAU} requires {KEY_SIGMA} or {KEY_SIGMAS} (probit routing is off without a sigma)"
-                    )),
-                }
-            }
-            (Some(_), Some(_)) => {
-                return Err(format!("{KEY_SIGMA} and {KEY_SIGMAS} are mutually exclusive"))
-            }
-            (Some(s), None) => {
-                let v = parse_f32(KEY_SIGMA, &s)?;
-                if v <= 0.0 {
-                    return Err(format!("{KEY_SIGMA} must be > 0, got '{s}'"));
-                }
-                ProbitSigma::Ramp(v)
-            }
-            (None, Some(list)) => {
-                let mut v = Vec::new();
-                for item in list.split(',') {
-                    let x = parse_f32(KEY_SIGMAS, item)?;
-                    if x < 0.0 {
-                        return Err(format!("{KEY_SIGMAS}: negative sigma '{}'", item.trim()));
-                    }
-                    v.push(x + 0.0); // -0.0 -> +0.0
-                }
-                if !v.iter().any(|x| *x > 0.0) {
-                    return Err(format!("{KEY_SIGMAS} needs at least one sigma > 0"));
-                }
-                ProbitSigma::PerLayer(v)
-            }
-        };
-        let tau = match tau {
-            None => DEFAULT_TAU,
-            Some(t) => {
-                let v = parse_f32(KEY_TAU, &t)?;
-                if v <= 0.0 {
-                    return Err(format!("{KEY_TAU} must be > 0, got '{t}'"));
-                }
-                v
-            }
-        };
-        Ok(Some(Self { sigma, tau }))
-    }
-
-    /// Expand to one `sigma_l` per layer (`nl` = trunk depth).
-    pub fn resolve(&self, nl: usize) -> Result<ProbitCfg, String> {
-        let sigmas = match &self.sigma {
-            ProbitSigma::Ramp(max) => {
-                let den = nl.saturating_sub(1).max(1) as f32;
-                (0..nl)
-                    .map(|l| *max * (0.25 + 0.75 * (l as f32 / den)))
-                    .collect()
-            }
-            ProbitSigma::PerLayer(v) => {
-                if v.len() != nl {
-                    return Err(format!(
-                        "{KEY_SIGMAS} has {} entries, expected one per layer ({nl})",
-                        v.len()
-                    ));
-                }
-                v.clone()
-            }
-        };
-        Ok(ProbitCfg {
-            tau: self.tau,
-            sigmas,
-        })
-    }
-}
 
 impl ModelCfg {
     /// Enable probit routing on a validated STQ MoE architecture (`Qwen4-35B-A3B` geometry, hard top-8).

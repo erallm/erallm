@@ -1,7 +1,7 @@
 //! L1 shared host-RAM asset layer for EraLLM **Backends**: zero-copy Safetensors shard mapping
 //! driven by the native **Manifest** ([`safetensors`]), `Q4PLES1` PLE tables ([`ple`]), host
-//! embedding / PLE engines ([`host_assets`]), `trellis-w15` helpers ([`trellis`]), and draft-head
-//! container headers ([`frt1`]).
+//! embedding / PLE engines ([`host_assets`]), `trellis-w15` helpers ([`trellis`]), draft-head
+//! container headers ([`frt1`]), and shared probit routing options ([`probit`]).
 //!
 //! Depends only on L0 `erallm-format`; errors are [`erallm_format::FormatError`].
 //! `unsafe` is denied crate-wide except the [`mmap`] module (`memmap2::Mmap::map`,
@@ -15,6 +15,7 @@ pub mod frt1;
 pub mod host_assets;
 pub mod mmap;
 pub mod ple;
+pub mod probit;
 pub mod reconcile;
 #[cfg(test)]
 mod reconcile_tests;
@@ -37,6 +38,7 @@ pub use ple::{
     Q4PLES1_FLAG_MEAN_FP8, Q4PLES1_FLAG_UNIFORM_F, Q4PLES1_FLAG_VALIN_UNIT_NORM, Q4PLES1_MAGIC,
     Q4PLES1_VERSION, Q4PLES1_WINDOW_L,
 };
+pub use probit::{ProbitCfg, ProbitRequest, ProbitSigma};
 pub use safetensors::{
     checked_tensor_range, infer_affine_gs_bits, manifest_shard_names, safetensors_dtype_elem_bytes,
     SafetensorsStore, TensorDescriptor,
