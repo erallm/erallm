@@ -13,7 +13,7 @@ Pinned evaluation protocol definitions, OpenAI-compatible benchmark runner, task
 
 ## Protocol Scope
 
-Checked-in protocol files such as [eval/protocols/adoption_v1.json](protocols/adoption_v1.json) specify external protocol obligations (16-gram zero-overlap decontamination against the audited calibration set, `TF32=False` / FP32 recurrent-state precision invariants, and quiet-window ABBA wall-clock throughput trials) that are enforced by the benchmark operator outside the `erallm-eval` CLI.
+Checked-in protocol files such as [eval/protocols/adoption_v1.json](protocols/adoption_v1.json) are declarative specifications not loaded automatically by `erallm-eval`. External obligations such as 16-gram zero-overlap decontamination against the audited calibration set (documented in `adoption_v1.json`), as well as separate benchmark-operator invariants (`TF32=False` / FP32 recurrent-state precision and quiet-window ABBA wall-clock throughput trials), are enforced outside the CLI.
 
 ## Links
 

@@ -108,7 +108,7 @@ def parse_hex_digest(raw: Any, *, field_name: str, context: str) -> str:
     if not isinstance(raw, str):
         raise ValueError(f"{context}: {field_name!r} must be a 64-char hex string, got {raw!r}")
     norm = raw.lower()
-    if not _SHA256_RE.match(norm):
+    if not _SHA256_RE.fullmatch(norm):
         raise ValueError(f"{context}: {field_name!r} must be 64 hex chars, got {raw!r}")
     return norm
 

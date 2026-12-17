@@ -564,3 +564,106 @@ def test_p13_duplicate_metric_names_rejected_in_api_and_cli(tmp_path: Path) -> N
         )
     assert rc == 1
     assert "duplicate metric name" in err.getvalue()
+
+
+def test_r2_native_prompt_mode_requires_pack_inputs_and_digest_rejects_trailing_lf(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    from erallm_eval._io import parse_hex_digest
+    from erallm_eval.graders import grade_gsm8k
+    from erallm_eval.schema import compute_run_fingerprint
+
+    with pytest.raises(ValueError, match="64 hex chars"):
+        parse_hex_digest(("a" * 64) + "\n", field_name="pack_sha256", context="test")
+
+    # Pack with prompt text only (no prompt_ids) must reject native prompt_mode='ids'
+    p_text = tmp_path / "gsm8k_text_only.jsonl"
+    _write_jsonl(p_text, [{"id": "q1", "prompt": "1+1?", "gold": "2"}])
+    sha_text = hashlib.sha256(p_text.read_bytes()).hexdigest()
+    fp_ids = compute_run_fingerprint(
+        schema_version=1,
+        pack_sha256=sha_text,
+        server_profile="erallm",
+        prompt_mode="ids",
+        model="m",
+        seed=0,
+        temperature=0.0,
+        top_p=1.0,
+        max_tokens=16,
+        stop=[],
+    )
+    preds_ids = tmp_path / "preds_ids.jsonl"
+    _write_jsonl(
+        preds_ids,
+        [
+            {
+                "schema_version": 1,
+                "id": "q1",
+                "task": "gsm8k",
+                "pack_sha256": sha_text,
+                "run_fingerprint": fp_ids,
+                "prompt_mode": "ids",
+                "server_profile": "erallm",
+                "model": "m",
+                "seed": 0,
+                "temperature": 0.0,
+                "top_p": 1.0,
+                "max_tokens": 16,
+                "stop": [],
+                "prompt_tokens": 3,
+                "completion_tokens": 2,
+                "finish_reason": "stop",
+                "wall_s": 0.1,
+                "text": "#### 2",
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="has no prompt_ids"):
+        grade_gsm8k(p_text, preds_ids)
+
+    # Pack with prompt_ids only (no prompt/rendered text) must reject native prompt_mode='rendered'
+    p_ids = tmp_path / "gsm8k_ids_only.jsonl"
+    _write_jsonl(p_ids, [{"id": "q1", "prompt_ids": [1, 2, 3], "gold": "2"}])
+    sha_ids = hashlib.sha256(p_ids.read_bytes()).hexdigest()
+    fp_rend = compute_run_fingerprint(
+        schema_version=1,
+        pack_sha256=sha_ids,
+        server_profile="erallm",
+        prompt_mode="rendered",
+        model="m",
+        seed=0,
+        temperature=0.0,
+        top_p=1.0,
+        max_tokens=16,
+        stop=[],
+    )
+    preds_rend = tmp_path / "preds_rend.jsonl"
+    _write_jsonl(
+        preds_rend,
+        [
+            {
+                "schema_version": 1,
+                "id": "q1",
+                "task": "gsm8k",
+                "pack_sha256": sha_ids,
+                "run_fingerprint": fp_rend,
+                "prompt_mode": "rendered",
+                "server_profile": "erallm",
+                "model": "m",
+                "seed": 0,
+                "temperature": 0.0,
+                "top_p": 1.0,
+                "max_tokens": 16,
+                "stop": [],
+                "prompt_tokens": 3,
+                "completion_tokens": 2,
+                "finish_reason": "stop",
+                "wall_s": 0.1,
+                "text": "#### 2",
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="has no nonblank prompt text"):
+        grade_gsm8k(p_ids, preds_rend)

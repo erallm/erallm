@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from erallm_eval._io import select_nonblank_prompt_text
 from erallm_eval.schema import (
     PROMPT_MODES,
     RUN_RECORD_SCHEMA_VERSION,
@@ -254,16 +255,27 @@ def load_and_validate_predictions(
                 )
             rec_fp = validate_run_record(row, ctx)
             pack_item = pack_by_id.get(item_id)
-            if (
-                pack_item is not None
-                and row["prompt_mode"] == "ids"
-                and pack_item.get("prompt_ids") is not None
-            ):
-                expected_len = len(pack_item["prompt_ids"])
-                if row["prompt_tokens"] != expected_len:
+            if pack_item is not None:
+                if row["prompt_mode"] == "ids":
+                    p_ids = pack_item.get("prompt_ids")
+                    if p_ids is None:
+                        raise ValueError(
+                            f"{ctx}: prediction prompt_mode='ids' but pack item {item_id!r} "
+                            "has no prompt_ids"
+                        )
+                    expected_len = len(p_ids)
+                    if row["prompt_tokens"] != expected_len:
+                        raise ValueError(
+                            f"{ctx}: prediction prompt_tokens={row['prompt_tokens']!r} "
+                            f"does not match pack prompt_ids length {expected_len}"
+                        )
+                elif (
+                    row["prompt_mode"] == "rendered"
+                    and select_nonblank_prompt_text(pack_item)[0] is None
+                ):
                     raise ValueError(
-                        f"{ctx}: prediction prompt_tokens={row['prompt_tokens']!r} "
-                        f"does not match pack prompt_ids length {expected_len}"
+                        f"{ctx}: prediction prompt_mode='rendered' but pack item "
+                        f"{item_id!r} has no nonblank prompt text"
                     )
             if file_fp is None:
                 file_fp = rec_fp
