@@ -1,0 +1,288 @@
+"""0-GPU tests for paired bootstrap diff, log-space exact McNemar, and Holm-Bonferroni."""
+
+from __future__ import annotations
+
+import io
+import json
+import math
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from erallm_eval import (
+    ScoreSummary,
+    compare_binary_metrics,
+    exact_mcnemar,
+    holm_bonferroni,
+    paired_bootstrap_diff,
+    paired_bootstrap_ratio,
+)
+from erallm_eval.cli import main as cli_main
+
+
+def _exact_mcnemar_reference(n10: int, n01: int) -> float:
+    disc = n10 + n01
+    if disc == 0:
+        return 1.0
+    k = min(n10, n01)
+    return min(1.0, 2.0 * sum(math.comb(disc, j) for j in range(k + 1)) / (2**disc))
+
+
+def _make_binary_pair(
+    n_both: int, n10: int, n01: int, n_neither: int
+) -> tuple[list[int], list[int]]:
+    a = [1] * n_both + [1] * n10 + [0] * n01 + [0] * n_neither
+    b = [1] * n_both + [0] * n10 + [1] * n01 + [0] * n_neither
+    return a, b
+
+
+def test_paired_bootstrap_diff_deterministic_and_accepts_bools() -> None:
+    cand = [True, True, True, False, True, True]
+    ref = [True, False, True, False, False, True]
+    d1 = paired_bootstrap_diff(cand, ref, n_boot=1000, seed=123)
+    d2 = paired_bootstrap_diff([int(x) for x in cand], [int(x) for x in ref], n_boot=1000, seed=123)
+    assert d1 == d2
+    assert d1[0] == pytest.approx(2 / 6 * 100.0)
+    assert d1[1] <= d1[0] <= d1[2]
+
+    with pytest.raises(ValueError, match="equal shape"):
+        paired_bootstrap_diff([1, 0], [1])
+    with pytest.raises(ValueError, match="finite"):
+        paired_bootstrap_diff([1.0, float("nan")], [1.0, 0.0])
+
+
+@pytest.mark.parametrize(
+    ("n10", "n01"),
+    [
+        (0, 0),  # disc = 0
+        (8, 2),  # disc = 10 asymmetric
+        (5, 5),  # disc = 10 symmetric
+        (33, 17),  # disc = 50 asymmetric
+        (25, 25),  # disc = 50 symmetric
+    ],
+)
+def test_exact_mcnemar_matches_exact_combinatorics(n10: int, n01: int) -> None:
+    a, b = _make_binary_pair(n_both=10, n10=n10, n01=n01, n_neither=5)
+    res = exact_mcnemar(a, b)
+    expected = _exact_mcnemar_reference(n10, n01)
+    assert res.n == len(a)
+    assert res.n10 == n10
+    assert res.n01 == n01
+    assert res.discordant == n10 + n01
+    assert res.p_value == pytest.approx(expected, rel=1e-12, abs=1e-15)
+
+
+def test_exact_mcnemar_no_overflow_at_disc_1500_and_2048() -> None:
+    # Traditional `sum(comb(disc, j)) / (2 ** disc)` raises OverflowError for disc >= 1024.
+    a_sym, b_sym = _make_binary_pair(n_both=100, n10=750, n01=750, n_neither=100)
+    res_sym = exact_mcnemar(a_sym, b_sym)
+    assert res_sym.discordant == 1500
+    assert res_sym.p_value == pytest.approx(1.0)
+
+    a_sig, b_sig = _make_binary_pair(n_both=50, n10=800, n01=700, n_neither=50)
+    res_sig = exact_mcnemar(a_sig, b_sig)
+    assert res_sig.discordant == 1500
+    assert math.isfinite(res_sig.p_value)
+    assert 0.0 < res_sig.p_value < 0.02
+
+    a_ext, b_ext = _make_binary_pair(n_both=10, n10=1500, n01=0, n_neither=10)
+    res_ext = exact_mcnemar(a_ext, b_ext)
+    assert res_ext.discordant == 1500
+    assert math.isfinite(res_ext.p_value)
+    assert 0.0 <= res_ext.p_value < 1e-100
+
+    a_2048, b_2048 = _make_binary_pair(n_both=0, n10=1060, n01=988, n_neither=0)
+    res_2048 = exact_mcnemar(a_2048, b_2048)
+    assert res_2048.discordant == 2048
+    assert math.isfinite(res_2048.p_value)
+    assert 0.0 < res_2048.p_value < 0.2
+
+
+def test_exact_mcnemar_rejects_invalid_inputs() -> None:
+    with pytest.raises(ValueError, match="binary"):
+        exact_mcnemar([0, 2], [0, 1])
+    with pytest.raises(ValueError, match="equal length"):
+        exact_mcnemar([1, 0, 1], [1, 0])
+    with pytest.raises(ValueError, match="non-empty"):
+        exact_mcnemar([], [])
+
+
+def test_holm_bonferroni_exact_and_monotonic() -> None:
+    assert holm_bonferroni([]) == []
+    assert holm_bonferroni([0.03]) == [pytest.approx(0.03)]
+
+    raw = [0.01, 0.04, 0.03, 0.005]
+    # Sorted: 0.005*4=0.02, 0.01*3=0.03, 0.03*2=0.06, 0.04*1=0.04 -> max(0.06, 0.04)=0.06
+    adj = holm_bonferroni(raw)
+    assert adj == [
+        pytest.approx(0.03),
+        pytest.approx(0.06),
+        pytest.approx(0.06),
+        pytest.approx(0.02),
+    ]
+
+    # Step-down monotonicity enforcement + clamping at 1.0
+    assert holm_bonferroni([0.01, 0.012, 0.5]) == [
+        pytest.approx(0.03),
+        pytest.approx(0.03),
+        pytest.approx(0.5),
+    ]
+    assert holm_bonferroni([0.4, 0.6]) == [pytest.approx(0.8), pytest.approx(0.8)]
+    assert holm_bonferroni([0.6, 0.8]) == [pytest.approx(1.0), pytest.approx(1.0)]
+
+    for bad in ([-0.01], [1.01], [float("nan")], [True]):
+        with pytest.raises(ValueError):
+            holm_bonferroni(bad)  # type: ignore[arg-type]
+
+
+def test_compare_binary_metrics_and_cli_item_id_alignment(tmp_path: Path) -> None:
+    cand_items = ["q3", "q1", "q2", "q4", "q5", "q6", "q7", "q8", "q9", "q10"]
+    ref_items = ["q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9", "q10"]
+    # Aligning by ID: candidate wins on q1..q8, ties on q9..q10 (n10=8, n01=0)
+    ref_acc = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1]
+    cand_by_id = {f"q{i}": 1 for i in range(1, 11)}
+    cand_acc = [cand_by_id[item_id] for item_id in cand_items]
+
+    cand_sum = ScoreSummary(
+        task="gsm8k",
+        subject_id="cand_arm",
+        n=10,
+        metrics={"acc_pct": 100.0, "strict_hash_acc_pct": 100.0},
+        diagnostics={"trunc_cnt": 0, "loop_cnt": 0, "empty_cnt": 0},
+        per_item={"acc": cand_acc, "strict_hash_acc": cand_acc},
+        item_ids=cand_items,
+    )
+    ref_sum = ScoreSummary(
+        task="gsm8k",
+        subject_id="ref_arm",
+        n=10,
+        metrics={"acc_pct": 20.0, "strict_hash_acc_pct": 20.0},
+        diagnostics={"trunc_cnt": 0, "loop_cnt": 0, "empty_cnt": 0},
+        per_item={"acc": ref_acc, "strict_hash_acc": ref_acc},
+        item_ids=ref_items,
+    )
+
+    cand_path = tmp_path / "cand_score.json"
+    ref_path = tmp_path / "ref_score.json"
+    out_path = tmp_path / "cmp.json"
+    cand_path.write_text(json.dumps(cand_sum.to_dict()), encoding="utf-8")
+    ref_path.write_text(json.dumps(ref_sum.to_dict()), encoding="utf-8")
+
+    stdout = io.StringIO()
+    with redirect_stdout(stdout):
+        rc = cli_main(
+            [
+                "compare",
+                "--candidate",
+                str(cand_path),
+                "--reference",
+                str(ref_path),
+                "--resamples",
+                "500",
+                "--seed",
+                "77",
+                "--output",
+                str(out_path),
+                "--json",
+            ]
+        )
+    assert rc == 0
+    payload = json.loads(stdout.getvalue())
+    assert payload["status"] == "ok"
+    assert len(payload["comparisons"]) == 2
+    row0 = payload["comparisons"][0]
+    assert row0["n10"] == 8 and row0["n01"] == 0
+    assert row0["delta_pp"] == pytest.approx(80.0)
+    assert row0["mcnemar_p"] == pytest.approx(2.0 / (2**8))
+    # Two identical metrics -> Holm-Bonferroni multiplies smallest by 2
+    assert row0["holm_p"] == pytest.approx(min(1.0, 2.0 * row0["mcnemar_p"]))
+    assert out_path.is_file()
+
+    # Text output smoke check
+    txt_out = io.StringIO()
+    with redirect_stdout(txt_out):
+        assert (
+            cli_main(
+                [
+                    "compare",
+                    "--candidate",
+                    str(cand_path),
+                    "--reference",
+                    str(ref_path),
+                    "--metrics",
+                    "acc",
+                ]
+            )
+            == 0
+        )
+    assert "holm_p=" in txt_out.getvalue()
+
+    # Mismatched item IDs must fail
+    bad_ref = ScoreSummary(
+        task="gsm8k",
+        subject_id="bad_ref",
+        n=10,
+        metrics={"acc_pct": 20.0},
+        diagnostics={},
+        per_item={"acc": ref_acc},
+        item_ids=[f"other_{i}" for i in range(10)],
+    )
+    bad_ref_p = tmp_path / "bad_ref.json"
+    bad_ref_p.write_text(json.dumps(bad_ref.to_dict()), encoding="utf-8")
+    err = io.StringIO()
+    with redirect_stderr(err):
+        assert (
+            cli_main(["compare", "--candidate", str(cand_path), "--reference", str(bad_ref_p)]) == 1
+        )
+    assert "exact same item_ids" in err.getvalue()
+
+    # Direct library helper sanity check
+    deltas = compare_binary_metrics({"a": [1, 1, 1, 1]}, {"a": [1, 0, 0, 0]}, n_boot=200, seed=1)
+    assert len(deltas) == 1 and deltas[0].n10 == 3
+
+
+def test_paired_bootstrap_ratio_validates_inputs_and_denominators() -> None:
+    # Empty & non-1D & mismatched lengths
+    with pytest.raises(ValueError, match="non-empty 1D"):
+        paired_bootstrap_ratio(np.array([], dtype=np.float64), np.array([], dtype=np.float64))
+    with pytest.raises(ValueError, match="non-empty 1D"):
+        paired_bootstrap_ratio(np.ones((2, 2)), np.ones((2, 2)))
+    with pytest.raises(ValueError, match="equal shape"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([1.0]))
+
+    # Non-finite values (NaN / +inf / -inf) in candidate or reference
+    for bad_val in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="finite"):
+            paired_bootstrap_ratio(np.array([1.0, bad_val]), np.array([1.0, 2.0]))
+        with pytest.raises(ValueError, match="finite"):
+            paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([1.0, bad_val]))
+
+    # Booleans and numeric strings rejected (including mixed [True, 2] and ["1", "2"])
+    with pytest.raises(ValueError, match="booleans"):
+        paired_bootstrap_ratio(np.array([True, False]), np.array([1.0, 2.0]))
+    with pytest.raises(ValueError, match="no bools/strings"):
+        paired_bootstrap_ratio([True, 2], [1.0, 2.0])
+    with pytest.raises(ValueError, match="no bools/strings"):
+        paired_bootstrap_ratio(["1", "2"], [1.0, 2.0])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="numeric dtype"):
+        paired_bootstrap_ratio(np.array(["1", "2"]), np.array([1.0, 2.0]))
+
+    # Zero overall reference mean
+    with pytest.raises(ValueError, match="non-zero"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([0.0, 0.0]))
+    with pytest.raises(ValueError, match="non-zero"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([-1.0, 1.0]))
+
+    # Zero resample denominator (e.g., [0.0, 1.0] draws [0.0, 0.0] in bootstrap)
+    with pytest.raises(ValueError, match="zero or non-finite reference mean"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([0.0, 1.0]), n_boot=200, seed=42)
+
+    # Overflowing finite reference values -> non-finite mean
+    with pytest.raises(ValueError, match="finite"):
+        paired_bootstrap_ratio(np.array([1.0, 1.0]), np.array([1e308, 1e308]))
+
+    # Invalid seed
+    with pytest.raises(ValueError, match="seed"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([1.0, 2.0]), seed=True)
