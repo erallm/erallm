@@ -17,6 +17,18 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from _ts_metrics_lexer import (
+    TsObj,
+    TsToken,
+    collect_ts_exports,
+    parse_ts_obj,
+    strip_ts_comments,
+    tokenize_ts,
+    ts_block_items,
+    ts_float,
+    ts_str,
+)
+
 METRICS_REL = "eval/published/metrics.json"
 PRESETS_REL = "quant/src/erallm_quant/presets/public_presets.json"
 WEBSITE_TS_REL = "website/src/data/metrics.ts"
@@ -35,27 +47,6 @@ FORBIDDEN_STALE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
-_TS_WS_RE = re.compile(r"\s+")
-_TS_STR_RE = re.compile(
-    r'"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n])*"|\'(?:\\(?:\r\n|[\s\S])|[^\'\\\r\n])*\''
-)
-_TS_REGEX_RE = re.compile(r"/(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\\\r\n])*\]|[^/\\\[\r\n])+/[A-Za-z]*")
-_TS_TPL_RE = re.compile(r"(?:\\[\s\S]|[^\\`$]|\$(?!\{))*(`|\$\{|\Z)")
-_TS_NUM_RE = re.compile(
-    r"0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|"
-    r"(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?"
-)
-_TS_ID_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
-_TS_PUNCT_RE = re.compile(r"\.\.\.|=>|\+\+|--|.")
-_TS_ESC_RE = re.compile(r"\\(?:\r\n|\n|.)")
-_TS_RE_KW = re.compile(
-    r"^(?:return|case|of|in|typeof|void|delete|throw|new|yield|await|else|do|instanceof|as|satisfies)$"
-)
-_TS_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\n": "", "\r": ""}
-_TS_DIV_PUNCTS = frozenset({")", "]", "++", "--"})
-_TS_NO_RE = frozenset({"number", "string", "template", "template_tail", "regex"})
-TsToken = tuple[str, str, int, int]
-TsObj = dict[str, list[TsToken]]
 
 
 def _approx(actual: float | None, expected: float | None, tol: float = 1e-6) -> bool:
@@ -120,208 +111,6 @@ def _check_presets(root: Path, metrics: dict[str, Any], errors: list[str]) -> in
     return 1
 
 
-def _tokenize_ts(text: str, *, include_comments: bool = False) -> list[TsToken]:
-    """Single-pass TypeScript lexer for strings, templates, regexes, and comments."""
-    tokens: list[TsToken] = []
-    tpl_braces: list[int] = []
-    prev: TsToken | None = None
-    i, n = 0, len(text)
-    while i < n:
-        if (m := _TS_WS_RE.match(text, i)) is not None:
-            i = m.end()
-            continue
-        ch = text[i]
-        if ch == "/" and i + 1 < n and text[i + 1] in ("/", "*"):
-            if text[i + 1] == "/":
-                j = text.find("\n", i + 2)
-                kind, end = "line_comment", n if j == -1 else j
-            else:
-                j = text.find("*/", i + 2)
-                kind, end = "block_comment", n if j == -1 else j + 2
-            if include_comments:
-                tokens.append((kind, text[i:end], i, end))
-            i = end
-            continue
-        can_re = prev is None or (
-            bool(_TS_RE_KW.match(prev[1]))
-            if prev[0] == "ident"
-            else prev[0] not in _TS_NO_RE and not (prev[0] == "punct" and prev[1] in _TS_DIV_PUNCTS)
-        )
-        if ch == "/" and can_re and (m := _TS_REGEX_RE.match(text, i)) is not None:
-            kind, end = "regex", m.end()
-        elif ch in ('"', "'") and (m := _TS_STR_RE.match(text, i)) is not None:
-            kind, end = "string", m.end()
-        elif ch == "`" or (ch == "}" and tpl_braces and tpl_braces[-1] == 0):
-            m_tpl = _TS_TPL_RE.match(text, i + 1)
-            assert m_tpl is not None
-            end = m_tpl.end()
-            is_expr, cont = m_tpl.group(1) == "${", ch == "}"
-            if is_expr:
-                kind = "template_middle" if cont else "template_head"
-                if not cont:
-                    tpl_braces.append(0)
-            else:
-                kind = "template_tail" if cont else "template"
-                if cont:
-                    tpl_braces.pop()
-        elif (m := _TS_NUM_RE.match(text, i)) is not None:
-            kind, end = "number", m.end()
-        elif (m := _TS_ID_RE.match(text, i)) is not None:
-            kind, end = "ident", m.end()
-        else:
-            if tpl_braces and ch in ("{", "}"):
-                tpl_braces[-1] += 1 if ch == "{" else -1
-            m_p = _TS_PUNCT_RE.match(text, i)
-            assert m_p is not None
-            kind, end = "punct", m_p.end()
-        prev = (kind, text[i:end], i, end)
-        tokens.append(prev)
-        i = end
-    return tokens
-
-
-def _strip_ts_comments(text: str) -> str:
-    """Strip `//` and `/* */` comments while preserving strings, templates, regexes, and newlines."""
-    out, last = [], 0
-    for kind, val, start, end in _tokenize_ts(text, include_comments=True):
-        if kind in ("line_comment", "block_comment"):
-            out.append(text[last:start])
-            if kind == "block_comment":
-                out.append("\n" * val.count("\n") or " ")
-            last = end
-    out.append(text[last:])
-    return "".join(out)
-
-
-def _tok_delta(t: TsToken) -> int:
-    if t[0] == "template_head" or (t[0] == "punct" and t[1] in "{[("):
-        return 1
-    return -1 if t[0] == "template_tail" or (t[0] == "punct" and t[1] in "}])") else 0
-
-
-def _match_delim(tokens: Sequence[TsToken], start: int) -> int | None:
-    depth = 0
-    for idx in range(start, len(tokens)):
-        depth += _tok_delta(tokens[idx])
-        if depth == 0:
-            return idx
-    return None
-
-
-def _ts_block_items(tokens: Sequence[TsToken] | None, open_ch: str) -> list[list[TsToken]] | None:
-    if not tokens:
-        return None
-    s = list(tokens)
-    while len(s) >= 2 and s[0][:2] == ("punct", "(") and _match_delim(s, 0) == len(s) - 1:
-        s = s[1:-1]
-    if not s or s[0][:2] != ("punct", open_ch) or (end := _match_delim(s, 0)) is None:
-        return None
-    if end + 1 < len(s) and s[end + 1][:2] not in (("ident", "as"), ("ident", "satisfies")):
-        return None
-    items, cur, depth = [], [], 0
-    for tok in s[1:end]:
-        if depth == 0 and tok[:2] == ("punct", ","):
-            if cur:
-                items.append(cur)
-                cur = []
-            continue
-        cur.append(tok)
-        depth += _tok_delta(tok)
-    if cur:
-        items.append(cur)
-    return items
-
-
-def _collect_ts_exports(tokens: Sequence[TsToken]) -> dict[str, list[TsToken]]:
-    exports: dict[str, list[TsToken]] = {}
-    hdr, stop = (("ident", "export"), ("ident", "const")), (("punct", ";"), ("ident", "export"))
-    depth, i, n = 0, 0, len(tokens)
-    while i < n:
-        is_exp = (
-            depth == 0
-            and i + 2 < n
-            and (tokens[i][:2], tokens[i + 1][:2]) == hdr
-            and tokens[i + 2][0] == "ident"
-        )
-        if not is_exp:
-            depth += _tok_delta(tokens[i])
-            i += 1
-            continue
-        name, td, ang = tokens[i + 2][1], 0, 0
-        for j in range(i + 3, n):
-            t = tokens[j]
-            if td == 0 and ang == 0 and t[:2] == ("punct", "="):
-                k, vd = j + 1, 0
-                while k < n and (vd > 0 or tokens[k][:2] not in stop):
-                    vd += _tok_delta(tokens[k])
-                    k += 1
-                exports.setdefault(name, list(tokens[j + 1 : k]))
-                i = k - 1
-                break
-            if td == 0 and ang == 0 and t[:2] == ("punct", ";"):
-                i = j
-                break
-            td += _tok_delta(t)
-            if td == 0 and t[0] == "punct":
-                ang += 1 if t[1] == "<" else (-1 if t[1] == ">" and ang > 0 else 0)
-        i += 1
-    return exports
-
-
-def _unquote_ts(raw: str) -> str:
-    return _TS_ESC_RE.sub(lambda m: _TS_ESCAPES.get(m.group(0)[1], m.group(0)[1]), raw[1:-1])
-
-
-def _parse_ts_obj(tokens: Sequence[TsToken] | None, errors: list[str], ctx: str) -> TsObj | None:
-    if (entries := _ts_block_items(tokens, "{")) is None:
-        return None
-    props: TsObj = {}
-    for entry in entries:
-        if entry[0][:2] == ("punct", "..."):
-            continue
-        key, val = None, entry[2:]
-        if len(entry) >= 3 and entry[1][:2] == ("punct", ":"):
-            kt = entry[0]
-            if kt[0] == "string":
-                key = _unquote_ts(kt[1])
-            elif kt[0] in ("ident", "number"):
-                key = kt[1]
-        elif len(entry) == 1 and entry[0][0] == "ident":
-            key, val = entry[0][1], entry
-        if key is None:
-            continue
-        if key in props:
-            errors.append(f"{WEBSITE_TS_REL}: duplicate property `{key}` in {ctx}")
-            continue
-        props[key] = val
-    return props
-
-
-def _ts_str(tokens: Sequence[TsToken] | None) -> str | None:
-    if not tokens or (len(tokens) > 1 and tokens[1][:2] != ("ident", "as")):
-        return None
-    return _unquote_ts(tokens[0][1]) if tokens[0][0] in ("string", "template") else None
-
-
-def _ts_float(tokens: Sequence[TsToken] | None) -> tuple[bool, float | None]:
-    if not tokens:
-        return False, None
-    if tokens[0][:2] == ("ident", "null"):
-        return (len(tokens) == 1 or tokens[1][:2] == ("ident", "as")), None
-    sign = -1.0 if tokens[0][:2] == ("punct", "-") else 1.0
-    idx = 1 if tokens[0][:2] in (("punct", "-"), ("punct", "+")) else 0
-    if idx >= len(tokens) or tokens[idx][0] != "number":
-        return False, None
-    if idx + 1 < len(tokens) and tokens[idx + 1][:2] != ("ident", "as"):
-        return False, None
-    raw = tokens[idx][1].replace("_", "")
-    try:
-        num = float(int(raw, 0)) if raw[:2].lower() in ("0x", "0b", "0o") else float(raw)
-    except ValueError:
-        return False, None
-    return True, sign * num
-
-
 def _check_ts_table(
     objs: Sequence[TsObj],
     key_field: str,
@@ -332,7 +121,7 @@ def _check_ts_table(
 ) -> None:
     rows: dict[str, TsObj] = {}
     for obj in objs:
-        if not (key := _ts_str(obj.get(key_field))):
+        if not (key := ts_str(obj.get(key_field))):
             continue
         if key in rows:
             errors.append(f"{WEBSITE_TS_REL}: duplicate {label} `{key}`")
@@ -343,7 +132,7 @@ def _check_ts_table(
             errors.append(f"{WEBSITE_TS_REL}: missing {label} `{key}`")
             continue
         for ts_k, exp in specs:
-            ok, actual = _ts_float(obj.get(ts_k))
+            ok, actual = ts_float(obj.get(ts_k))
             if not ok or not _approx(actual, None if exp is None else float(exp)):
                 shown = actual if ok else "<missing/invalid>"
                 errors.append(
@@ -357,30 +146,35 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
         return 0
     raw_text = path.read_text(encoding="utf-8")
     _check_forbidden(WEBSITE_TS_REL, raw_text, errors)
-    exp_map = _collect_ts_exports(_tokenize_ts(raw_text))
+    exp_map = collect_ts_exports(tokenize_ts(raw_text))
     pt = exp_map.get("PARAMS")
     p_ok = bool(pt and pt[0][0] == "number" and (len(pt) == 1 or pt[1][:2] == ("ident", "as")))
     p_raw = pt[0][1].replace("_", "") if p_ok and pt else ""
     if not p_raw.isdigit() or int(p_raw) != int(metrics["total_params"]):
         errors.append(f"{WEBSITE_TS_REL}: PARAMS does not match {metrics['total_params']}")
-    es_obj = _parse_ts_obj(exp_map.get("EVALSCOPE"), errors, "EVALSCOPE")
-    es, es_i = metrics["evalscope"], _ts_str(es_obj.get("items")) if es_obj else None
-    es_v = _ts_str(es_obj.get("version")) if es_obj else None
+    es_obj = parse_ts_obj(exp_map.get("EVALSCOPE"), errors, "EVALSCOPE", WEBSITE_TS_REL)
+    es, es_i = metrics["evalscope"], ts_str(es_obj.get("items")) if es_obj else None
+    es_v = ts_str(es_obj.get("version")) if es_obj else None
     es_n = es_i.replace(",", "") if es_i else ""
     if es_v != es["version"] or not es_n.isdigit() or int(es_n) != int(es["items"]):
         errors.append(f"{WEBSITE_TS_REL}: EVALSCOPE mismatch against metrics.json")
-    man = _parse_ts_obj(exp_map.get("MANIFESTS"), errors, "MANIFESTS")
+    man = parse_ts_obj(exp_map.get("MANIFESTS"), errors, "MANIFESTS", WEBSITE_TS_REL)
     for c in metrics["checkpoints"]:
-        if not man or _ts_str(man.get(c["variant"])) != c["manifest_prefix"]:
+        if not man or ts_str(man.get(c["variant"])) != c["manifest_prefix"]:
             errors.append(
                 f"{WEBSITE_TS_REL}: MANIFESTS missing `{c['variant']}: {c['manifest_prefix']}`"
             )
 
     def _objs(toks: Sequence[TsToken] | None, lbl: str) -> list[TsObj] | None:
-        elems = _ts_block_items(toks, "[")
-        if elems is None:
+        if (elems := ts_block_items(toks, "[")) is None:
             return None
-        return [o for el in elems if (o := _parse_ts_obj(el, errors, lbl)) is not None]
+        out: list[TsObj] = []
+        for el in elems:
+            if (o := parse_ts_obj(el, errors, lbl, WEBSITE_TS_REL)) is None:
+                errors.append(f"{WEBSITE_TS_REL}: unsupported non-object element in {lbl} array")
+            else:
+                out.append(o)
+        return out
 
     def _arr(name: str, lbl: str) -> list[TsObj] | None:
         if (objs := _objs(exp_map.get(name), lbl)) is None:
@@ -393,13 +187,17 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
     all_pts = [*metrics["checkpoints"], *metrics["sweep_points"], *metrics["baselines"]]
     pt_exp = [(p["id"], [(tk, p[jk]) for tk, jk in pt_f]) for p in all_pts]
     _check_ts_table(pt_objs, "id", pt_exp, "point", errors, "metrics.json ")
-    if (cmp_map := _parse_ts_obj(exp_map.get("comparisons"), errors, "`comparisons` map")) is None:
+    if (
+        cmp_map := parse_ts_obj(
+            exp_map.get("comparisons"), errors, "`comparisons` map", WEBSITE_TS_REL
+        )
+    ) is None:
         errors.append(f"{WEBSITE_TS_REL}: could not locate `comparisons` map")
     else:
         cmp_objs = [
             o
             for k, v in cmp_map.items()
-            if (o := _parse_ts_obj(v, errors, f"comparison `{k}`")) is not None
+            if (o := parse_ts_obj(v, errors, f"comparison `{k}`", WEBSITE_TS_REL)) is not None
         ]
         cf = (("klDeltaPct", "kl_delta_pct"), ("diskSavedGib", "disk_saved_gib"))
         ci = [*metrics["checkpoints"], *metrics["sweep_points"]]
@@ -419,7 +217,7 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
         rtx_exp = [(nm, [(tk, rtx[jk]) for tk, jk in RTX_F]) for nm, rtx in ri]
         _check_ts_table(rtx_objs, "name", rtx_exp, "rtx4090Rows", errors)
     if (m4_objs := _arr("m4MaxRatios", "m4MaxRatios")) is not None:
-        px = [_ts_float(o.get("x")) for o in m4_objs]
+        px = [ts_float(o.get("x")) for o in m4_objs]
         want = [float(r["x"]) for r in metrics["m4_max_prior_ratios"]]
         if len(px) != len(want) or not all(
             ok and _approx(v, w) for (ok, v), w in zip(px, want, strict=True)
@@ -713,9 +511,9 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
         ts_path = root / WEBSITE_TS_REL
         ts_orig = ts_path.read_text(encoding="utf-8")
         re_line = r"const RE = /https?:\/\//; const x = 1;"
-        assert _strip_ts_comments(re_line) == re_line, "regex literal truncated by comment stripper"
+        assert strip_ts_comments(re_line) == re_line, "regex literal truncated by comment stripper"
         re_cls = r"const RE2 = /https?:[/][/][^/]+/g; const y = a / b; // drop"
-        assert _strip_ts_comments(re_cls) == r"const RE2 = /https?:[/][/][^/]+/g; const y = a / b; "
+        assert strip_ts_comments(re_cls) == r"const RE2 = /https?:[/][/][^/]+/g; const y = a / b; "
         e33 = next(ln for ln in ts_orig.splitlines() if 'id: "e33"' in ln and "disk:" in ln)
         e33_bad = e33.replace("disk: 21.7", "disk: 999", 1)
         e33_tpl = e33.replace('short: "3.3bpw",', 'short: "3.3bpw", label: `Era ${PARAMS}`,', 1)
@@ -741,6 +539,30 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
             ("string + comment mask", e33, f"{e33_str}\n  // {e33.strip()}", (e33_err,)),
             ("nested obj mask", e33, e33_nest, (e33_err,)),
             ("dup object key", e33, e33_dup_k, ("duplicate property `disk`",)),
+            (
+                "spread override",
+                e33,
+                e33.replace("disk: 21.7,", "disk: 21.7, ...{disk: 999},", 1),
+                ("unsupported spread syntax",),
+            ),
+            (
+                "computed key",
+                e33,
+                e33.replace("disk: 21.7,", 'disk: 21.7, ["disk"]: 999,', 1),
+                ("unsupported property syntax",),
+            ),
+            (
+                "escaped dup key",
+                e33,
+                e33.replace("disk: 21.7,", r'disk: 21.7, "d\u0069sk": 999,', 1),
+                ("duplicate property `disk`",),
+            ),
+            (
+                "array spread",
+                e33,
+                f"{e33}\n  ...[{e33_bad.rstrip(',')}]",
+                ("unsupported non-object element",),
+            ),
             ("regex same-line code", p_ln, rf"const RE = /https?:\/\//; {p_ln}", ()),
             ("fitGroups dup", fit_33, fit_dup, ("duplicate fitGroups `3.3bpw`",)),
             ("string comment tokens", 'name: "EraLLM 3.3bpw"', str_tok, ()),
