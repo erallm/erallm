@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "protocol_id": "erallm-adoption-v1",
+  "sealed": false,
+  "description": "Pinned greedy OpenAI-compatible adoption benchmark protocol across EraLLM and third-party serving baselines.",
+  "decoding": {
+    "endpoint": "/v1/completions",
+    "prompt_mode": "ids",
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "top_k": 0,
+    "min_p": 0.0,
+    "seed": 20261207,
+    "max_tokens": 1024,
+    "stream": false
+  },
+  "supported_server_profiles": [
+    "erallm",
+    "llama-server",
+    "tabbyapi"
+  ],
+  "tasks": {
+    "gsm8k": {
+      "primary_metric": "acc_pct",
+      "secondary_metrics": [
+        "strict_hash_acc_pct"
+      ],
+      "diagnostics": [
+        "parse_fail",
+        "fallback_parse",
+        "trunc_cnt",
+        "loop_cnt",
+        "empty_cnt"
+      ]
+    },
+    "ifeval": {
+      "primary_metric": "prompt_strict_pct",
+      "secondary_metrics": [
+        "prompt_loose_pct",
+        "inst_strict_pct",
+        "inst_loose_pct"
+      ],
+      "langdetect_seed_reset": "per_item",
+      "diagnostics": [
+        "trunc_cnt",
+        "loop_cnt",
+        "empty_cnt"
+      ]
+    },
+    "mmlu": {
+      "primary_metric": "acc_pct",
+      "secondary_metrics": [
+        "explicit_acc_pct"
+      ],
+      "extraction_mode": "generative_choice_letter",
+      "diagnostics": [
+        "parse_fail",
+        "fallback_parse",
+        "trunc_cnt",
+        "loop_cnt",
+        "empty_cnt"
+      ]
+    }
+  },
+  "statistics": {
+    "paired_bootstrap_resamples": 2000,
+    "paired_bootstrap_seed": 20261207,
+    "confidence_level": 0.95,
+    "paired_binary_test": "exact_two_sided_mcnemar_log_space",
+    "multiplicity_adjustment": "holm_bonferroni"
+  },
+  "decontamination": {
+    "ngram_size": 16,
+    "required_overlap": 0
+  }
+}

@@ -1,8 +1,15 @@
 # erallm-eval
 
-Pinned evaluation protocol definitions and paired-bootstrap statistics tooling for [EraLLM](https://erallm.dev).
+Pinned evaluation protocol definitions, OpenAI-compatible benchmark runner, task graders, and paired statistical comparison tooling for [EraLLM](https://erallm.dev).
 
-In v0.1, `erallm-eval` ships the protocol schema, evidence record definitions, and paired-bootstrap statistics (`erallm-eval bootstrap --candidate <json> --reference <json> [--resamples N] [--seed S] [--json]`); automated third-party baseline runner integration is planned.
+## CLI Subcommands
+
+- `erallm-eval --version`: print package and format contract identifiers.
+- `erallm-eval bootstrap --candidate <json> --reference <json> [--resamples N] [--seed S] [--json]`: paired bootstrap ratio delta and 95% confidence interval.
+- `erallm-eval verify-pack --pack <jsonl> [--task gsm8k|ifeval|mmlu] [--manifest <json>] [--sha256 <hex>] [--require-prompt-ids] [--json]`: validate JSONL task pack schema, required fields, unique item IDs, and SHA-256 integrity.
+- `erallm-eval run --pack <jsonl> --output <jsonl> --base-url <url> [--server-profile erallm|llama-server|tabbyapi] [--prompt-mode ids|rendered] [--max-tokens N] [--temperature 0.0] [--seed S] [--replay-check N] [--json]`: resume-safe `/v1/completions` benchmark runner with exact `prompt_ids` parity validation and determinism replay checks.
+- `erallm-eval score --pack <jsonl> --preds <jsonl> [--task gsm8k|ifeval|mmlu] [--subject-id ID] [--max-tokens N] [--output <json>] [--json]`: grade GSM8K, IFEval (via optional `erallm-eval[ifeval]` extra with per-item `langdetect` seed reset), and generative MMLU predictions with repetition-loop and truncation diagnostics.
+- `erallm-eval compare --candidate <summary.json> --reference <summary.json> [--metrics k1,k2] [--resamples N] [--seed S] [--output <json>] [--json]`: paired bootstrap 95% CIs, overflow-safe log-space exact two-sided McNemar tests, and Holm-Bonferroni multiplicity-adjusted p-values.
 
 ## Links
 

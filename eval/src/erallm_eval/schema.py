@@ -1,0 +1,571 @@
+"""Schema validation, SHA-256 pack verification, and structured records for `erallm-eval`."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from erallm_eval.protocol import Subject
+from erallm_eval.stats import PairedDelta
+from erallm_format import open_checkpoint
+
+SUPPORTED_TASKS = frozenset({"gsm8k", "ifeval", "mmlu"})
+PROMPT_MODES = frozenset({"ids", "rendered"})
+SERVER_PROFILES = ("erallm", "llama-server", "tabbyapi")
+U32_MAX = (1 << 32) - 1
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_MMLU_LETTERS = tuple("ABCDEFGHIJ")
+
+
+def reject_nonfinite(token: str) -> Any:
+    """Reject `NaN`/`Infinity` constants when parsing JSON inputs."""
+    raise ValueError(f"non-finite JSON constant not allowed: {token!r}")
+
+
+def sha256_file(path: Path) -> str:
+    """Return lowercase hexadecimal SHA-256 digest of a file."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_json_object(path: Path, label: str = "JSON") -> dict[str, Any]:
+    """Load a JSON file and require a top-level mapping with only finite numbers."""
+    raw = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_nonfinite)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} must be a JSON object, got {type(raw).__name__}")
+    return raw
+
+
+def load_jsonl(path: Path) -> list[dict[str, Any]]:
+    """Load non-empty JSONL lines as JSON objects with strict finite-number parsing."""
+    if not path.is_file():
+        raise FileNotFoundError(f"JSONL file not found: {path}")
+    rows: list[dict[str, Any]] = []
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped, parse_constant=reject_nonfinite)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path.name}:{lineno}: invalid JSON: {exc}") from exc
+        if not isinstance(obj, dict):
+            raise ValueError(
+                f"{path.name}:{lineno}: expected JSON object, got {type(obj).__name__}"
+            )
+        rows.append(obj)
+    return rows
+
+
+def validate_prompt_ids(raw: Any, *, context: str) -> list[int]:
+    """Validate that `prompt_ids` is a non-empty list of non-negative u32 token IDs."""
+    if not isinstance(raw, list) or len(raw) == 0:
+        raise ValueError(f"{context}: prompt_ids must be a non-empty list of integers")
+    out: list[int] = []
+    for idx, tok in enumerate(raw):
+        if isinstance(tok, bool) or not isinstance(tok, int):
+            raise ValueError(f"{context}: prompt_ids[{idx}] must be an integer, got {tok!r}")
+        if tok < 0 or tok > U32_MAX:
+            raise ValueError(
+                f"{context}: prompt_ids[{idx}] out of u32 range [0, {U32_MAX}], got {tok}"
+            )
+        out.append(tok)
+    return out
+
+
+def parse_gsm8k_gold(raw: Any, *, context: str) -> float:
+    """Validate and parse a finite numeric GSM8K gold target."""
+    if isinstance(raw, bool):
+        raise ValueError(f"{context}: gsm8k gold must be numeric, got {raw!r}")
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+    elif isinstance(raw, str):
+        cleaned = raw.strip().replace(",", "").replace("$", "")
+        if not cleaned:
+            raise ValueError(f"{context}: gsm8k gold must be non-empty")
+        try:
+            val = float(cleaned)
+        except ValueError as exc:
+            raise ValueError(f"{context}: invalid gsm8k gold {raw!r}") from exc
+    else:
+        raise ValueError(f"{context}: gsm8k gold must be str or number, got {type(raw).__name__}")
+    if not math.isfinite(val):
+        raise ValueError(f"{context}: gsm8k gold must be finite, got {raw!r}")
+    return val
+
+
+def normalize_mmlu_gold(
+    item: Mapping[str, Any],
+    *,
+    context: str,
+) -> tuple[str, tuple[str, ...]]:
+    """Validate and normalize an MMLU gold answer to uppercase choice letter plus valid choices."""
+    choices = item.get("choices")
+    if choices is not None:
+        if (
+            not isinstance(choices, list)
+            or len(choices) < 2
+            or len(choices) > len(_MMLU_LETTERS)
+            or not all(isinstance(c, str) for c in choices)
+        ):
+            raise ValueError(
+                f"{context}: mmlu choices must be a list of 2..{len(_MMLU_LETTERS)} strings"
+            )
+        valid = _MMLU_LETTERS[: len(choices)]
+    else:
+        valid = ("A", "B", "C", "D")
+
+    raw_gold = item.get("gold") if "gold" in item else item.get("answer")
+    if raw_gold is None or isinstance(raw_gold, bool):
+        raise ValueError(f"{context}: mmlu item requires 'gold' or 'answer'")
+    if isinstance(raw_gold, int):
+        if raw_gold < 0 or raw_gold >= len(valid):
+            raise ValueError(
+                f"{context}: mmlu integer answer {raw_gold} out of range 0..{len(valid) - 1}"
+            )
+        return valid[raw_gold], valid
+    if isinstance(raw_gold, str):
+        letter = raw_gold.strip().upper()
+        if len(letter) == 1 and letter in _MMLU_LETTERS:
+            if choices is None and letter not in valid:
+                # Expand valid letter set for MMLU-Pro packs that omit explicit `choices`.
+                idx = _MMLU_LETTERS.index(letter)
+                valid = _MMLU_LETTERS[: max(4, idx + 1)]
+            if letter in valid:
+                return letter, valid
+    raise ValueError(f"{context}: invalid mmlu answer {raw_gold!r} (valid={list(valid)})")
+
+
+def infer_pack_task(items: list[dict[str, Any]]) -> str:
+    """Infer task type (`gsm8k`, `ifeval`, `mmlu`) from pack row schema."""
+    if not items:
+        raise ValueError("cannot infer task from empty pack")
+    sample = items[0]
+    if "instruction_id_list" in sample and "kwargs" in sample:
+        return "ifeval"
+    if "choices" in sample or "answer" in sample:
+        return "mmlu"
+    if "gold" in sample:
+        gold = sample["gold"]
+        if isinstance(gold, str) and gold.strip().upper() in _MMLU_LETTERS:
+            return "mmlu"
+        return "gsm8k"
+    raise ValueError(
+        "unable to infer pack task from schema; pass --task {gsm8k,ifeval,mmlu} explicitly"
+    )
+
+
+def _validate_ifeval_item(item: Mapping[str, Any], *, context: str) -> None:
+    key = item.get("key")
+    if (
+        isinstance(key, bool)
+        or not isinstance(key, (int, str))
+        or (isinstance(key, str) and not key.strip())
+    ):
+        raise ValueError(f"{context}: ifeval item requires int or non-empty str 'key'")
+    prompt = item.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError(f"{context}: ifeval item requires non-empty str 'prompt'")
+    inst_ids = item.get("instruction_id_list")
+    if (
+        not isinstance(inst_ids, list)
+        or not inst_ids
+        or not all(isinstance(x, str) and x.strip() for x in inst_ids)
+    ):
+        raise ValueError(
+            f"{context}: ifeval item requires non-empty list[str] 'instruction_id_list'"
+        )
+    kwargs = item.get("kwargs")
+    if not isinstance(kwargs, list) or len(kwargs) != len(inst_ids):
+        raise ValueError(
+            f"{context}: ifeval 'kwargs' must be a list matching len(instruction_id_list)"
+        )
+    for idx, kw in enumerate(kwargs):
+        if kw is not None and not isinstance(kw, dict):
+            raise ValueError(f"{context}: ifeval kwargs[{idx}] must be dict or null")
+
+
+def _extract_manifest_expectation(
+    manifest: Mapping[str, Any],
+    pack_path: Path,
+) -> tuple[str, int | None, str | None]:
+    """Return `(expected_sha256, expected_count, expected_task)` from a pack manifest."""
+    pack_name = pack_path.name
+    if "files" in manifest and isinstance(manifest["files"], Mapping):
+        files = manifest["files"]
+        entry = files.get(pack_name)
+        if entry is None:
+            raise ValueError(f"pack {pack_name!r} not found in manifest 'files'")
+        if isinstance(entry, str):
+            return entry.lower(), None, None
+        if isinstance(entry, Mapping) and isinstance(entry.get("sha256"), str):
+            cnt = entry.get("count") if "count" in entry else entry.get("item_count")
+            exp_cnt = int(cnt) if isinstance(cnt, int) and not isinstance(cnt, bool) else None
+            exp_task = entry.get("task") if isinstance(entry.get("task"), str) else None
+            return entry["sha256"].lower(), exp_cnt, exp_task
+        raise ValueError(f"manifest entry for {pack_name!r} lacks valid 'sha256'")
+
+    if "packs" in manifest and isinstance(manifest["packs"], list):
+        for row in manifest["packs"]:
+            if not isinstance(row, Mapping):
+                continue
+            fname = row.get("file") or row.get("name")
+            if fname == pack_name:
+                sha = row.get("sha256")
+                if not isinstance(sha, str):
+                    raise ValueError(f"manifest pack entry for {pack_name!r} lacks string 'sha256'")
+                cnt = row.get("count") if "count" in row else row.get("item_count")
+                exp_cnt = int(cnt) if isinstance(cnt, int) and not isinstance(cnt, bool) else None
+                exp_task = row.get("task") if isinstance(row.get("task"), str) else None
+                return sha.lower(), exp_cnt, exp_task
+        raise ValueError(f"pack {pack_name!r} not found in manifest 'packs'")
+
+    if isinstance(manifest.get("sha256"), str):
+        cnt = manifest.get("item_count") if "item_count" in manifest else manifest.get("count")
+        exp_cnt = int(cnt) if isinstance(cnt, int) and not isinstance(cnt, bool) else None
+        exp_task = manifest.get("task") if isinstance(manifest.get("task"), str) else None
+        return manifest["sha256"].lower(), exp_cnt, exp_task
+
+    raise ValueError("manifest JSON must contain 'files', 'packs', or top-level 'sha256'")
+
+
+@dataclass(frozen=True)
+class PackManifest:
+    """Validated metadata and integrity digest for a benchmark JSONL pack."""
+
+    pack_path: str
+    task: str
+    item_count: int
+    sha256: str
+    has_prompt_ids: bool
+    has_rendered: bool
+    min_prompt_tokens: int | None
+    max_prompt_tokens: int | None
+    manifest_verified: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pack_path": self.pack_path,
+            "task": self.task,
+            "item_count": self.item_count,
+            "sha256": self.sha256,
+            "has_prompt_ids": self.has_prompt_ids,
+            "has_rendered": self.has_rendered,
+            "min_prompt_tokens": self.min_prompt_tokens,
+            "max_prompt_tokens": self.max_prompt_tokens,
+            "manifest_verified": self.manifest_verified,
+        }
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    """Single item completion record emitted to resume-safe JSONL."""
+
+    id: str
+    text: str
+    finish_reason: str | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    max_tokens: int | None
+    wall_s: float | None
+    index: int | None = None
+    request_id: str | None = None
+    timings: dict[str, Any] | None = None
+    prompt_mode: str | None = None
+    server_profile: str | None = None
+    model: str | None = None
+    seed: int | None = None
+    temperature: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "text": self.text,
+            "finish_reason": self.finish_reason,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "max_tokens": self.max_tokens,
+            "wall_s": self.wall_s,
+        }
+        if self.index is not None:
+            out["index"] = self.index
+        if self.request_id is not None:
+            out["request_id"] = self.request_id
+        if self.timings is not None:
+            out["timings"] = self.timings
+        if self.prompt_mode is not None:
+            out["prompt_mode"] = self.prompt_mode
+        if self.server_profile is not None:
+            out["server_profile"] = self.server_profile
+        if self.model is not None:
+            out["model"] = self.model
+        if self.seed is not None:
+            out["seed"] = self.seed
+        if self.temperature is not None:
+            out["temperature"] = self.temperature
+        return out
+
+
+@dataclass(frozen=True)
+class ScoreSummary:
+    """Structured task grading summary and per-item binary vectors for paired comparison."""
+
+    task: str
+    subject_id: str
+    n: int
+    metrics: dict[str, float]
+    diagnostics: dict[str, int | float | None]
+    per_item: dict[str, list[int]]
+    item_ids: list[str]
+    grader_versions: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "task": self.task,
+            "subject_id": self.subject_id,
+            "n": self.n,
+            "metrics": self.metrics,
+            "diagnostics": self.diagnostics,
+            "per_item": self.per_item,
+            "item_ids": self.item_ids,
+            "grader_versions": self.grader_versions,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> ScoreSummary:
+        task = raw.get("task")
+        subject_id = raw.get("subject_id")
+        n = raw.get("n")
+        metrics = raw.get("metrics")
+        diagnostics = raw.get("diagnostics")
+        per_item = raw.get("per_item")
+        item_ids = raw.get("item_ids")
+        grader_versions = raw.get("grader_versions", {})
+        if not isinstance(task, str) or task not in SUPPORTED_TASKS:
+            raise ValueError(f"invalid ScoreSummary task: {task!r}")
+        if not isinstance(subject_id, str) or not subject_id.strip():
+            raise ValueError("ScoreSummary requires non-empty string 'subject_id'")
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise ValueError(f"ScoreSummary requires positive int 'n', got {n!r}")
+        if not isinstance(metrics, Mapping) or not isinstance(diagnostics, Mapping):
+            raise ValueError("ScoreSummary requires 'metrics' and 'diagnostics' mappings")
+        if not isinstance(per_item, Mapping) or not isinstance(item_ids, list):
+            raise ValueError("ScoreSummary requires 'per_item' mapping and 'item_ids' list")
+        if len(item_ids) != n or not all(isinstance(x, str) and x for x in item_ids):
+            raise ValueError("ScoreSummary 'item_ids' must be a list of n non-empty strings")
+        parsed_per_item: dict[str, list[int]] = {}
+        for k, v in per_item.items():
+            if not isinstance(k, str) or not isinstance(v, list) or len(v) != n:
+                raise ValueError(f"ScoreSummary per_item[{k!r}] must have length {n}")
+            parsed_per_item[k] = [int(x) for x in v]
+        return cls(
+            task=task,
+            subject_id=subject_id,
+            n=n,
+            metrics={str(k): float(v) for k, v in metrics.items()},
+            diagnostics=dict(diagnostics),
+            per_item=parsed_per_item,
+            item_ids=list(item_ids),
+            grader_versions={str(k): str(v) for k, v in dict(grader_versions).items()},
+        )
+
+
+@dataclass(frozen=True)
+class ComparisonRecord:
+    """Paired statistical comparison between two scored subjects."""
+
+    task: str
+    candidate_id: str
+    reference_id: str
+    n_boot: int
+    seed: int
+    comparisons: list[PairedDelta]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "task": self.task,
+            "candidate_id": self.candidate_id,
+            "reference_id": self.reference_id,
+            "n_boot": self.n_boot,
+            "seed": self.seed,
+            "comparisons": [c.to_dict() for c in self.comparisons],
+        }
+
+
+@dataclass(frozen=True)
+class EvidenceBundle:
+    """Immutable protocol run record tying Subject, pack SHA-256, decoding, and scores."""
+
+    schema_version: int
+    protocol_id: str
+    subject: Subject
+    pack_sha256: str
+    prompt_mode: str
+    server_profile: str
+    max_tokens: int
+    seed: int
+    temperature: float
+    summary: ScoreSummary
+    manifest_sha256: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "protocol_id": self.protocol_id,
+            "subject": {
+                "id": self.subject.id,
+                "runtime": self.subject.runtime,
+                "is_baseline": self.subject.is_baseline,
+            },
+            "pack_sha256": self.pack_sha256,
+            "prompt_mode": self.prompt_mode,
+            "server_profile": self.server_profile,
+            "max_tokens": self.max_tokens,
+            "seed": self.seed,
+            "temperature": self.temperature,
+            "manifest_sha256": self.manifest_sha256,
+            "summary": self.summary.to_dict(),
+        }
+
+
+def inspect_checkpoint_manifest(checkpoint_or_manifest: Path) -> dict[str, Any]:
+    """Read and fail-closed validate an EraLLM Checkpoint Manifest via `erallm_format`."""
+    if checkpoint_or_manifest.is_dir():
+        directory = checkpoint_or_manifest
+        manifest_path = directory / "manifest.json"
+    else:
+        manifest_path = checkpoint_or_manifest
+        directory = manifest_path.parent
+    manifest = open_checkpoint(directory)
+    return {
+        "manifest_sha256": sha256_file(manifest_path),
+        "format": manifest.format,
+        "format_version": manifest.format_version,
+        "architecture": manifest.architecture.id,
+        "tensor_count": len(manifest.tensors),
+    }
+
+
+def verify_pack(
+    pack_path: Path,
+    *,
+    task: str | None = None,
+    manifest_path: Path | None = None,
+    expected_sha256: str | None = None,
+    require_prompt_ids: bool = False,
+) -> PackManifest:
+    """Validate task pack JSONL schema, required fields, unique IDs, and SHA-256 manifest."""
+    items = load_jsonl(pack_path)
+    if not items:
+        raise ValueError(f"{pack_path.name}: pack is empty")
+
+    resolved_task = task.strip().lower() if task is not None else infer_pack_task(items)
+    if resolved_task not in SUPPORTED_TASKS:
+        raise ValueError(
+            f"unsupported task {resolved_task!r}; expected one of {sorted(SUPPORTED_TASKS)}"
+        )
+
+    seen_ids: set[str] = set()
+    prompt_lengths: list[int] = []
+    all_have_ids = True
+    all_have_rendered = True
+
+    for idx, item in enumerate(items, 1):
+        ctx = f"{pack_path.name}:{idx}"
+        item_id = item.get("id")
+        if not isinstance(item_id, str) or not item_id.strip():
+            raise ValueError(f"{ctx}: item requires non-empty string 'id'")
+        if item_id in seen_ids:
+            raise ValueError(f"{ctx}: duplicate item id {item_id!r}")
+        seen_ids.add(item_id)
+
+        has_ids = "prompt_ids" in item and item["prompt_ids"] is not None
+        if has_ids:
+            pids = validate_prompt_ids(item["prompt_ids"], context=ctx)
+            prompt_lengths.append(len(pids))
+        else:
+            all_have_ids = False
+            if require_prompt_ids:
+                raise ValueError(f"{ctx}: missing required 'prompt_ids'")
+
+        rendered = item.get("rendered")
+        prompt_text = item.get("prompt")
+        if isinstance(rendered, str) and rendered.strip():
+            pass
+        elif isinstance(prompt_text, str) and prompt_text.strip():
+            all_have_rendered = False
+        else:
+            all_have_rendered = False
+            if not has_ids:
+                raise ValueError(
+                    f"{ctx}: item requires 'prompt_ids', non-empty 'rendered', or 'prompt'"
+                )
+
+        if resolved_task == "gsm8k":
+            if "gold" not in item:
+                raise ValueError(f"{ctx}: gsm8k item missing required field 'gold'")
+            parse_gsm8k_gold(item["gold"], context=ctx)
+        elif resolved_task == "ifeval":
+            _validate_ifeval_item(item, context=ctx)
+        elif resolved_task == "mmlu":
+            normalize_mmlu_gold(item, context=ctx)
+
+    actual_sha = sha256_file(pack_path)
+    manifest_verified = False
+
+    if expected_sha256 is not None:
+        exp = expected_sha256.strip().lower()
+        if not _SHA256_RE.match(exp):
+            raise ValueError(
+                f"expected_sha256 must be 64 lowercase hex chars, got {expected_sha256!r}"
+            )
+        if actual_sha != exp:
+            raise ValueError(
+                f"{pack_path.name}: SHA-256 mismatch (expected {exp}, got {actual_sha})"
+            )
+        manifest_verified = True
+
+    if manifest_path is not None:
+        man_obj = load_json_object(manifest_path, label="pack manifest")
+        exp_sha, exp_count, exp_task = _extract_manifest_expectation(man_obj, pack_path)
+        if not _SHA256_RE.match(exp_sha):
+            raise ValueError(f"manifest sha256 must be 64 hex chars, got {exp_sha!r}")
+        if actual_sha != exp_sha:
+            raise ValueError(
+                f"{pack_path.name}: manifest SHA-256 mismatch "
+                f"(expected {exp_sha}, got {actual_sha})"
+            )
+        if exp_count is not None and len(items) != exp_count:
+            raise ValueError(
+                f"{pack_path.name}: manifest item count mismatch "
+                f"(expected {exp_count}, got {len(items)})"
+            )
+        if exp_task is not None and exp_task.strip().lower() != resolved_task:
+            raise ValueError(
+                f"{pack_path.name}: manifest task mismatch "
+                f"(expected {exp_task!r}, got {resolved_task!r})"
+            )
+        manifest_verified = True
+
+    return PackManifest(
+        pack_path=str(pack_path),
+        task=resolved_task,
+        item_count=len(items),
+        sha256=actual_sha,
+        has_prompt_ids=all_have_ids,
+        has_rendered=all_have_rendered,
+        min_prompt_tokens=min(prompt_lengths) if prompt_lengths else None,
+        max_prompt_tokens=max(prompt_lengths) if prompt_lengths else None,
+        manifest_verified=manifest_verified,
+    )
