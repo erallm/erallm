@@ -18,6 +18,7 @@ from erallm_quant.export import (
     write_safetensors_atomic,
 )
 
+from .policy import DEFAULT_LEGACY_POLICY, DenseExportPolicy, emit_aux_matrix, emit_trunk_matrix
 from .quant_ops import quantize_matrix_stq_trellis
 from .resume_io import (
     _is_stage_b_mtp_valid,
@@ -62,6 +63,7 @@ def _export_root_stage_b(
     bf16_sig: str | None = None,
     codec_sig: str | None = None,
     allowed_write_roots: Iterable[str | Path] = (),
+    policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
 ) -> dict[str, Any]:
     F = require_torch_nn_functional()
 
@@ -128,11 +130,25 @@ def _export_root_stage_b(
         _pack_affine_dict(tensors, "language_model.model.embed_tokens", emb, bits=embed_bits, gs=64)
         del emb
 
+    norm_conv = policy.norm_convention
+    norm_delta = policy.norm_delta
+
+    def _dec_aff_dev(pack: dict[str, Any], bits: int, gs: int) -> Any:
+        return capture._u16_to_bf16_tensor(
+            seq.dequant_affine_to_bf16_u16_chunked(
+                pack["weight"], pack["scales"], pack["biases"], bits=bits, group_size=gs
+            ),
+            torch_mod,
+            dev_t,
+        )
+
     t_norm = "language_model.model.hyper_connection_mixer.hc_norm.weight"
     hc_n = _read_source_bf16_u16(
         reader, ("model.language_model.hyper_connection_mixer.hc_norm.weight", t_norm)
     )
-    hc_n_folded = _maybe_fold_norm(hc_n, t_norm, source_norms_already_folded)
+    hc_n_folded = _maybe_fold_norm(
+        hc_n, t_norm, source_norms_already_folded, norm_convention=norm_conv
+    )
     tensors[t_norm] = tensor_entry(hc_n_folded, "BF16")
     hc_dn = _read_source_bf16_u16(
         reader,
@@ -161,7 +177,7 @@ def _export_root_stage_b(
         mb_lm = 8
 
         with torch_mod.no_grad():
-            if affine_gptq:
+            if policy.aux_codec == "affine" and affine_gptq:
                 H_f_dn = torch_mod.zeros((hc_d, hc_d), dtype=torch_mod.float64, device=dev_t)
                 n_t = 0
                 for s0 in range(0, n_seq, mb_lm):
@@ -169,7 +185,7 @@ def _export_root_stage_b(
                         h_cal_final[s0 : s0 + mb_lm], torch_mod, dev_t
                     ).float()
                     nrm = (
-                        capture.rms1p(hb, hc_n_dev, eps, group=d, delta=False)
+                        capture.rms1p(hb, hc_n_dev, eps, group=d, delta=norm_delta)
                         .bfloat16()
                         .float()
                         .reshape(-1, hc_d)
@@ -178,26 +194,21 @@ def _export_root_stage_b(
                     n_t += int(nrm.shape[0])
                     del hb, nrm
                 H_f_dn /= max(float(n_t), 1.0)
-                p_fdn = _pack_affine_dict(
+                hc_dn_q = emit_aux_matrix(
                     tensors,
                     "language_model.model.hyper_connection_mixer.input_mix_weight_down",
                     hc_dn,
-                    bits=8,
-                    gs=64,
+                    codec=policy.aux_codec,
+                    gs=policy.aux_group_size,
+                    affine_gptq=True,
                     H_orig=H_f_dn,
                     torch_mod=torch_mod,
                     device=dev_t,
+                    dec_aff_dev=_dec_aff_dev,
+                    gptq_ratios=gptq_ratios,
+                    ratio_key="final_hc.down",
                 )
-                if "gptq_h_ratio" in p_fdn:
-                    gptq_ratios["final_hc.down"] = float(p_fdn["gptq_h_ratio"])
                 del H_f_dn
-                hc_dn_q = capture._u16_to_bf16_tensor(
-                    seq.dequant_affine_to_bf16_u16_chunked(
-                        p_fdn["weight"], p_fdn["scales"], p_fdn["biases"], bits=8, group_size=64
-                    ),
-                    torch_mod,
-                    dev_t,
-                )
 
                 H_f_up = torch_mod.zeros((hc_lr, hc_lr), dtype=torch_mod.float64, device=dev_t)
                 n_t = 0
@@ -205,60 +216,47 @@ def _export_root_stage_b(
                     hb = capture._u16_to_bf16_tensor(
                         h_cal_final[s0 : s0 + mb_lm], torch_mod, dev_t
                     ).float()
-                    nrm = capture.rms1p(hb, hc_n_dev, eps, group=d, delta=False).bfloat16()
+                    nrm = capture.rms1p(hb, hc_n_dev, eps, group=d, delta=norm_delta).bfloat16()
                     mix = F.silu(F.linear(nrm, hc_dn_q) / float(hc)).reshape(-1, hc_lr).float()
                     H_f_up.add_((mix.T @ mix).double())
                     n_t += int(mix.shape[0])
                     del hb, nrm, mix
                 H_f_up /= max(float(n_t), 1.0)
-                p_fup = _pack_affine_dict(
+                hc_up_q = emit_aux_matrix(
                     tensors,
                     "language_model.model.hyper_connection_mixer.input_mix_weight_up",
                     hc_up,
-                    bits=8,
-                    gs=64,
+                    codec=policy.aux_codec,
+                    gs=policy.aux_group_size,
+                    affine_gptq=True,
                     H_orig=H_f_up,
                     torch_mod=torch_mod,
                     device=dev_t,
+                    dec_aff_dev=_dec_aff_dev,
+                    gptq_ratios=gptq_ratios,
+                    ratio_key="final_hc.up",
                 )
-                if "gptq_h_ratio" in p_fup:
-                    gptq_ratios["final_hc.up"] = float(p_fup["gptq_h_ratio"])
                 del H_f_up
-                hc_up_q = capture._u16_to_bf16_tensor(
-                    seq.dequant_affine_to_bf16_u16_chunked(
-                        p_fup["weight"], p_fup["scales"], p_fup["biases"], bits=8, group_size=64
-                    ),
-                    torch_mod,
-                    dev_t,
-                )
             else:
-                p_fdn = _pack_affine_dict(
+                hc_dn_q = emit_aux_matrix(
                     tensors,
                     "language_model.model.hyper_connection_mixer.input_mix_weight_down",
                     hc_dn,
-                    bits=8,
-                    gs=64,
+                    codec=policy.aux_codec,
+                    gs=policy.aux_group_size,
+                    torch_mod=torch_mod,
+                    device=dev_t,
+                    dec_aff_dev=_dec_aff_dev,
                 )
-                p_fup = _pack_affine_dict(
+                hc_up_q = emit_aux_matrix(
                     tensors,
                     "language_model.model.hyper_connection_mixer.input_mix_weight_up",
                     hc_up,
-                    bits=8,
-                    gs=64,
-                )
-                hc_dn_q = capture._u16_to_bf16_tensor(
-                    seq.dequant_affine_to_bf16_u16_chunked(
-                        p_fdn["weight"], p_fdn["scales"], p_fdn["biases"], bits=8, group_size=64
-                    ),
-                    torch_mod,
-                    dev_t,
-                )
-                hc_up_q = capture._u16_to_bf16_tensor(
-                    seq.dequant_affine_to_bf16_u16_chunked(
-                        p_fup["weight"], p_fup["scales"], p_fup["biases"], bits=8, group_size=64
-                    ),
-                    torch_mod,
-                    dev_t,
+                    codec=policy.aux_codec,
+                    gs=policy.aux_group_size,
+                    torch_mod=torch_mod,
+                    device=dev_t,
+                    dec_aff_dev=_dec_aff_dev,
                 )
 
             H_acc = torch_mod.zeros((d, d), dtype=torch_mod.float64, device=dev_t)
@@ -267,7 +265,9 @@ def _export_root_stage_b(
                 hb = capture._u16_to_bf16_tensor(
                     h_cal_final[s0 : s0 + mb_lm], torch_mod, dev_t
                 ).float()
-                (x_mb,) = capture.hc_forward(hb, hc_n_dev, hc_dn_q, hc_up_q, None, cfg, delta=False)
+                (x_mb,) = capture.hc_forward(
+                    hb, hc_n_dev, hc_dn_q, hc_up_q, None, cfg, delta=norm_delta
+                )
                 x2 = x_mb.reshape(-1, d).float()
                 H_acc.add_((x2.T @ x2).double())
                 n_lm_tok += int(x2.shape[0])
@@ -275,38 +275,43 @@ def _export_root_stage_b(
             H_lm = H_acc / max(float(n_lm_tok), 1.0)
             del hc_n_dev, hc_dn_q, hc_up_q, H_acc
     else:
-        _pack_affine_dict(
+        emit_aux_matrix(
             tensors,
             "language_model.model.hyper_connection_mixer.input_mix_weight_down",
             hc_dn,
-            bits=8,
-            gs=64,
+            codec=policy.aux_codec,
+            gs=policy.aux_group_size,
         )
-        _pack_affine_dict(
+        emit_aux_matrix(
             tensors,
             "language_model.model.hyper_connection_mixer.input_mix_weight_up",
             hc_up,
-            bits=8,
-            gs=64,
+            codec=policy.aux_codec,
+            gs=policy.aux_group_size,
         )
 
     lm_w = _read_source_bf16_u16(reader, ("lm_head.weight", "language_model.lm_head.weight"))
-    q_lm = quantize_matrix_stq_trellis(
-        lm_w,
+    _, q_lm = emit_trunk_matrix(
+        tensors,
         "language_model.lm_head",
-        qz_k6,
-        torch_mod,
-        dev_t,
+        "lm_head",
+        lm_w,
+        codec=policy.lm_head_codec,
+        gs=policy.lm_head_group_size,
+        qz_k6=qz_k6,
+        torch_mod=torch_mod,
+        device=dev_t,
         H_orig=H_lm,
-        col_chunk=col_chunk,
         out_fisher=f_lm,
+        col_chunk=col_chunk,
         cs_eps=cs_eps,
         cs_mode=cs_mode,
         cs_max_block_rms=cs_max_block_rms,
         polish_scales=polish_scales,
+        affine_gptq=affine_gptq,
+        gptq_ratios=gptq_ratios,
     )
     del lm_w
-    _pack_stq_dict(tensors, "language_model.lm_head", q_lm)
 
     sz = write_safetensors_atomic(out_st, tensors, allowed_write_roots=allowed_write_roots)
     rec = {
@@ -358,6 +363,7 @@ def _export_mtp_stage_b(
     bf16_sig: str | None = None,
     codec_sig: str | None = None,
     allowed_write_roots: Iterable[str | Path] = (),
+    policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
 ) -> dict[str, Any]:
     out_st = stage_b_dir / "mtp.safetensors"
     out_mk = stage_b_dir / "done_mtp.json"
@@ -383,6 +389,7 @@ def _export_mtp_stage_b(
             reader, (f"mtp.{rel}", f"language_model.mtp.{rel}", f"model.language_model.mtp.{rel}")
         )
 
+    norm_conv = policy.norm_convention
     tp = "language_model.mtp."
     for nrel in (
         "pre_fc_norm_embedding.weight",
@@ -391,7 +398,10 @@ def _export_mtp_stage_b(
     ):
         tk = f"{tp}{nrel}"
         tensors[tk] = tensor_entry(
-            _maybe_fold_norm(_msrc(nrel), tk, source_norms_already_folded), "BF16"
+            _maybe_fold_norm(
+                _msrc(nrel), tk, source_norms_already_folded, norm_convention=norm_conv
+            ),
+            "BF16",
         )
     for arel in (
         "fc_embedding",
@@ -406,7 +416,10 @@ def _export_mtp_stage_b(
         tk_n = f"{lp}{hc_name}.hc_norm.weight"
         tensors[tk_n] = tensor_entry(
             _maybe_fold_norm(
-                _msrc(f"layers.0.{hc_name}.hc_norm.weight"), tk_n, source_norms_already_folded
+                _msrc(f"layers.0.{hc_name}.hc_norm.weight"),
+                tk_n,
+                source_norms_already_folded,
+                norm_convention=norm_conv,
             ),
             "BF16",
         )
@@ -436,7 +449,13 @@ def _export_mtp_stage_b(
     ):
         tk_n = f"{lp}{nrel}"
         tensors[tk_n] = tensor_entry(
-            _maybe_fold_norm(_msrc(f"layers.0.{nrel}"), tk_n, source_norms_already_folded), "BF16"
+            _maybe_fold_norm(
+                _msrc(f"layers.0.{nrel}"),
+                tk_n,
+                source_norms_already_folded,
+                norm_convention=norm_conv,
+            ),
+            "BF16",
         )
 
     dense_projs = (

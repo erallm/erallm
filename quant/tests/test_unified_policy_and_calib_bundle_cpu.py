@@ -135,17 +135,17 @@ def _write_calib_bundle(
 def test_unified_policy_table_golden_points_and_monotonicity() -> None:
     """All 4 operating points resolve deterministically with monotonic bytes, PLE bits, and u_ref."""
     expected = [
-        (3.3, "3.3bpw", 3, "trellis-w15", 0, GRID_9PAIR_GU2TO4_DN2TO4, 2384, 3.0),
-        (4.2, "4.2bpw", 4, "trellis-w15", 0, GRID_5PAIR_GU4TO5_DN4TO6, 3136, 4.0),
-        (5.1, "5.1bpw", 5, "affine", 6, GRID_5PAIR_GU4TO5_DN4TO6, 3584, 4.0),
-        (6.1, "6.1bpw", 6, "affine", 6, GRID_4PAIR_GU5TO6_DN5TO6, 4480, 5.0),
+        (3.3, "3.3bpw", 3, "trellis-w15", "affine", 0, GRID_9PAIR_GU2TO4_DN2TO4, 2384, 3.0),
+        (4.2, "4.2bpw", 4, "trellis-w15", "affine", 0, GRID_5PAIR_GU4TO5_DN4TO6, 3136, 4.0),
+        (5.1, "5.1bpw", 5, "affine", "raw", 6, GRID_5PAIR_GU4TO5_DN4TO6, 3584, 4.0),
+        (6.1, "6.1bpw", 6, "affine", "raw", 6, GRID_4PAIR_GU5TO6_DN5TO6, 4480, 5.0),
     ]
     assert len(UNIFIED_POLICY_TABLE) == 4
     prev_total = 0
     prev_ple = 0
     prev_uref = 0
     fps: set[str] = set()
-    for bpw, var, ple_b, codec, prefix_l, alloc_grid, u_ref, mtp in expected:
+    for bpw, var, ple_b, codec, aux_c, prefix_l, alloc_grid, u_ref, mtp in expected:
         rec = resolve_recipe(bpw)
         assert rec.schema_version == UNIFIED_SCHEMA_VERSION
         assert rec.variant == var
@@ -153,7 +153,7 @@ def test_unified_policy_table_golden_points_and_monotonicity() -> None:
         assert rec.ple_bits == ple_b
         assert rec.trunk_codec == codec
         assert rec.lm_head_codec == codec
-        assert rec.aux_codec == "affine"
+        assert rec.aux_codec == aux_c
         assert rec.bf16_prefix_layers == prefix_l
         assert rec.allocation_pair_grid == alloc_grid
         assert rec.u_ref == u_ref
@@ -354,21 +354,24 @@ def test_schema_v1_strict_and_v2_validation_and_run_block(
     assert find_forbidden_public_terms(json.dumps(plan_out["policy"])) == []
 
     for stage in ("experts", "dense", "all"):
-        with pytest.raises(ValueError, match="schema_version=2 execution is not yet supported"):
-            cli.main(
-                [
-                    "run",
-                    "--config",
-                    str(cfg_v2_file),
-                    "--site",
-                    str(site_p),
-                    "--out-dir",
-                    str(Path(sv["candidate_root"]) / f"v2_{stage}"),
-                    "--stage",
-                    stage,
-                    "--dry-run",
-                ]
-            )
+        rc = cli.main(
+            [
+                "run",
+                "--config",
+                str(cfg_v2_file),
+                "--site",
+                str(site_p),
+                "--out-dir",
+                str(Path(sv["candidate_root"]) / f"v2_{stage}"),
+                "--stage",
+                stage,
+                "--dry-run",
+            ]
+        )
+        assert rc == 0
+        run_out = json.loads(capsys.readouterr().out)
+        if stage in ("dense", "all"):
+            assert run_out["inprocess_dense"]["policy"] == val_out["policy"]
 
 
 def test_calib_bundle_validation_decontamination_and_security(tmp_path: Path) -> None:
@@ -431,6 +434,23 @@ def test_calib_bundle_validation_decontamination_and_security(tmp_path: Path) ->
     with pytest.raises(ValueError, match="sequence length"):
         validate_calib_bundle(
             mp_un, eval_exclusion_paths=(ev_short,), allowed_read_roots=(tmp_path,)
+        )
+
+    # Multi-split eval exclusion .npz (like public_kld_blocks512.npz) validates and audits all splits.
+    ev_multi_a = rng.integers(180_000, 200_000, size=(2, DOC_LEN), dtype=np.int32)
+    ev_multi_b = rng.integers(200_000, 220_000, size=(2, DOC_LEN), dtype=np.int32)
+    ev_multi_path = tmp_path / "public_kld_blocks512.npz"
+    np.savez(ev_multi_path, wikitext2_test=ev_multi_a, flores_zh=ev_multi_b)
+    meta_m, _ = validate_calib_bundle(
+        mp_un, eval_exclusion_paths=(ev_multi_path,), allowed_read_roots=(tmp_path,)
+    )
+    assert meta_m.decontamination_audited is True
+    leaky_multi = cal_tokens.copy()
+    leaky_multi[3, 12:28] = ev_multi_b[1, 30:46]
+    mp_leak_m = _write_calib_bundle(tmp_path / "leak_multi", tokens=leaky_multi)
+    with pytest.raises(ValueError, match="overlapping 16-grams"):
+        validate_calib_bundle(
+            mp_leak_m, eval_exclusion_paths=(ev_multi_path,), allowed_read_roots=(tmp_path,)
         )
 
     # 1D and 2D eval overlap both fail closed.
@@ -501,17 +521,32 @@ def test_calib_bundle_validation_decontamination_and_security(tmp_path: Path) ->
     with pytest.raises(ValueError, match="out of vocab"):
         validate_calib_bundle(mp_u64, allowed_read_roots=(tmp_path,), allow_unaudited=True)
 
-    # Forbidden specials and OOV fail closed.
-    for bad_id, pat in (
-        (FORBIDDEN_IN_DOCS[0], "forbidden token"),
-        (SPECIAL_FLAG_CHANGED_IDS[0], "forbidden token"),
-        (VOCAB, "out of vocab"),
-    ):
+    # Chat/thinking specials (e.g. <|endoftext|>, <|im_start|>, <think>) are valid by default
+    # for on-policy calibration bundles; opt-in check_forbidden_specials=True rejects them, and
+    # out-of-vocab IDs always fail closed.
+    chat_toks = cal_tokens.copy()
+    chat_toks[0, 10:15] = [248_044, 248_045, 248_046, 248_068, 248_069]
+    mp_chat = _write_calib_bundle(tmp_path / "tok_chat_specials", tokens=chat_toks)
+    _, ids_chat = validate_calib_bundle(
+        mp_chat, allowed_read_roots=(tmp_path,), allow_unaudited=True
+    )
+    assert np.array_equal(ids_chat, chat_toks)
+    for bad_id in (FORBIDDEN_IN_DOCS[0], SPECIAL_FLAG_CHANGED_IDS[0]):
         t_bad = cal_tokens.copy()
         t_bad[0, 10] = bad_id
         mp_b = _write_calib_bundle(tmp_path / f"tok_{bad_id}", tokens=t_bad)
-        with pytest.raises(ValueError, match=pat):
-            validate_calib_bundle(mp_b, allowed_read_roots=(tmp_path,), allow_unaudited=True)
+        with pytest.raises(ValueError, match="forbidden token"):
+            validate_calib_bundle(
+                mp_b,
+                allowed_read_roots=(tmp_path,),
+                allow_unaudited=True,
+                check_forbidden_specials=True,
+            )
+    t_oov = cal_tokens.copy()
+    t_oov[0, 10] = VOCAB
+    mp_oov = _write_calib_bundle(tmp_path / f"tok_{VOCAB}", tokens=t_oov)
+    with pytest.raises(ValueError, match="out of vocab"):
+        validate_calib_bundle(mp_oov, allowed_read_roots=(tmp_path,), allow_unaudited=True)
 
     # Path traversal and symlink escaping bundle dir to another allowed root both fail closed.
     mp_trav = _write_calib_bundle(tmp_path / "trav", tokens=cal_tokens)

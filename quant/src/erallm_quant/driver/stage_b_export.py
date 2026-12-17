@@ -124,6 +124,7 @@ def run_stage_b(
         eff_assemble = (
             (not bool(d_cfg.no_assemble)) if assemble_shards is None else bool(assemble_shards)
         )
+        policy = dense.DenseExportPolicy.from_dense_config(d_cfg)
         sb_read_roots = (*allowed_r, job_p, out_p) if allowed_r else ()
 
         res = dense.run_stage_b_trunk_and_assembly(
@@ -161,6 +162,9 @@ def run_stage_b(
             allowed_read_roots=sb_read_roots,
             allowed_write_roots=eff_write_roots,
             allowed_cache_roots=cfg.site_allowed_cache_roots,
+            policy=policy,
+            calib_bundle=cfg.calib.dense_calib_bundle,
+            calib_read_roots=allowed_r,
         )
         backends = kernels.backend_usage_delta(be_before)
         return {**res, "backends": backends}
@@ -234,6 +238,7 @@ def run_export(
         _run_stack.enter_context(_scoped_inproc_env(cfg, is_cuda=(dev.type == "cuda")))
         be_before = kernels.get_backend_usage()
 
+        policy = dense.DenseExportPolicy.from_dense_config(d_cfg)
         res = dense.run_export_inprocess(
             bf16_dir=cfg.bf16_dir,
             infra_dir=cfg.infra_dir,
@@ -266,6 +271,8 @@ def run_export(
             allowed_read_roots=allowed_r,
             allowed_write_roots=eff_write_roots,
             allowed_cache_roots=cfg.site_allowed_cache_roots,
+            policy=policy,
+            calib_bundle=cfg.calib.dense_calib_bundle,
         )
         backends = kernels.backend_usage_delta(be_before)
         return {**res, "backends": backends}

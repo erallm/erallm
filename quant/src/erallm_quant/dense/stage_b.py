@@ -12,14 +12,17 @@ from typing import Any
 import numpy as np
 
 from erallm_quant import calib, capture, export, hessian, seq
+from erallm_quant.calib_bundle import load_dense_calib_bundle_from_path
 from erallm_quant.config import check_not_tmp, check_read_path
 from erallm_quant.export import (
     NW_BY_K,
+    PLE_ARM_META,
     ShardedSafetensorsWriter,
     atomic_write_json,
     compute_bf16_resume_sig,
     file_sha256,
     pack_affine_bf16_u16,
+    parse_and_verify_q4ples1_bin,
 )
 
 from .layer_bf16 import (
@@ -28,6 +31,7 @@ from .layer_bf16 import (
     _export_single_main_layer_stage_b,
 )
 from .layer_seq import _export_single_main_layer_stage_b_seq_quant
+from .policy import DEFAULT_LEGACY_POLICY, DenseExportPolicy, ple_arm_for_bits
 from .quant_ops import build_stq_tile_quantizer, verify_stage_b_fastvit_gate
 from .resume_io import (
     _capture_layer_dense_hessians,
@@ -140,13 +144,30 @@ def run_stage_b_trunk_and_assembly(
     allowed_write_roots: Iterable[str | Path] = (),
     allowed_cache_roots: Iterable[str | Path] = (),
     emit_manifest: bool = True,
+    policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
+    calib_bundle: str | Path | None = None,
+    calib_read_roots: Iterable[str | Path] | None = None,
 ) -> dict[str, Any]:
     """Stage B: per-layer resumable dense STQ-K6 + affine (RTN or GPTQ) + BF16 + MTP + final sharded assembly."""
+    _seen_roots: dict[int, tuple[str | Path, ...]] = {}
+
+    def _mat(it: Iterable[str | Path]) -> tuple[str | Path, ...]:
+        k = id(it)
+        if k not in _seen_roots:
+            _seen_roots[k] = tuple(it)
+        return _seen_roots[k]
+
+    allowed_read_roots = _mat(allowed_read_roots)
+    allowed_write_roots = _mat(allowed_write_roots)
+    allowed_cache_roots = _mat(allowed_cache_roots)
+    calib_read_roots = None if calib_read_roots is None else _mat(calib_read_roots)
     dev_t = torch_mod.device(device)
     hessian._check_cuda_tf32_off(dev_t)
     stage_b_dir = export._check_write_roots(Path(job_dir) / "stage_b", allowed_write_roots)
     stage_b_dir.mkdir(parents=True, exist_ok=True)
     n_layers = int(cfg["num_hidden_layers"])
+    if policy.bf16_prefix_layers > n_layers:
+        raise ValueError(f"bf16_prefix_layers={policy.bf16_prefix_layers} > n_layers={n_layers}")
     t0 = time.perf_counter()
 
     if dense_fisher is not None:
@@ -154,8 +175,12 @@ def run_stage_b_trunk_and_assembly(
 
         validate_dense_fisher(dense_fisher, cfg)
 
+    if calib_bundle is not None and calib_seqs == 0:
+        raise ValueError("calib_bundle requires calib_seqs >= 1, got calib_seqs=0")
     if calib_seqs != 0:
-        if infra_dir is None or not (Path(infra_dir) / "calib4x_ml_ids.npz").is_file():
+        if calib_bundle is None and (
+            infra_dir is None or not (Path(infra_dir) / "calib4x_ml_ids.npz").is_file()
+        ):
             raise FileNotFoundError(
                 f"Stage B requested calib_seqs={calib_seqs}, but calib4x_ml_ids.npz is missing under infra_dir={infra_dir!r} "
                 "(refusing to silently fall back to uncalibrated Stage B)"
@@ -208,6 +233,13 @@ def run_stage_b_trunk_and_assembly(
             raise FileNotFoundError(
                 f"Stage B requested ple_bin_path={ple_bin_resolved}, which does not exist"
             )
+        if policy.ple_bits is not None:
+            exp_bits = int(PLE_ARM_META[ple_arm_for_bits(policy.ple_bits)]["code_bits"])
+            parse_and_verify_q4ples1_bin(
+                ple_bin_resolved,
+                expected_code_bits=exp_bits,
+                allowed_read_roots=allowed_read_roots,
+            )
     ple_bin_sig = _file_content_sig(ple_bin_resolved)
     ple_strict_sig = (
         file_sha256(ple_bin_resolved)[:16]
@@ -224,56 +256,71 @@ def run_stage_b_trunk_and_assembly(
     calib_digest: str | None = None
     eff_calib_seqs = 0
     if use_calib:
-        assert infra_dir is not None
-        id_p = check_read_path(check_not_tmp(infra_dir), allowed_read_roots, "infra_dir")
-        pub_p = (
-            check_read_path(check_not_tmp(public_kld_npz), allowed_read_roots, "public_kld_npz")
-            if public_kld_npz is not None
-            else None
-        )
-        if calib_selector == calib.CALIB_SELECTOR_V3:
-            cal_ids_pre, calib_audit = calib.select_calib_sequences_audited(
-                id_p,
-                calib_seqs,
-                window_len=512,
-                public_kld_npz=pub_p,
-                allowed_read_roots=allowed_read_roots,
+        if calib_bundle is not None:
+            eff_cal_roots = allowed_read_roots if calib_read_roots is None else calib_read_roots
+            cal_ids_pre, calib_audit = load_dense_calib_bundle_from_path(
+                calib_bundle, int(calib_seqs), public_kld_npz, eff_cal_roots
             )
-            if not isinstance(calib_audit, dict):
-                raise ValueError("select_calib_sequences_audited must return a dict calib_audit")
-            if calib_audit.get("zero_leakage_verified") is not True:
-                raise ValueError(
-                    "Stage B calibration audit failed: zero_leakage_verified is not True"
-                )
-            if (
-                pub_p is not None
-                and calib_audit.get("public_kld_zero_overlap_verified") is not True
-            ):
-                raise ValueError(
-                    "Stage B calibration audit failed: public_kld_zero_overlap_verified is not True"
-                )
-            actual_cal_dig = hashlib.sha256(
-                np.ascontiguousarray(cal_ids_pre, dtype=np.int64).tobytes()
-            ).hexdigest()[:16]
-            if str(calib_audit.get("calib_digest")) != actual_cal_dig:
-                raise ValueError(
-                    f"Stage B calibration digest mismatch: audit={calib_audit.get('calib_digest')!r} != actual={actual_cal_dig!r}"
-                )
-            eff_calib_seqs = int(calib_audit["total_seqs"])
-            calib_digest = actual_cal_dig
+            eff_calib_seqs = int(cal_ids_pre.shape[0])
+            calib_digest = str(calib_audit["calib_digest"])
             atomic_write_json(
                 stage_b_dir / "calib_audit.json",
                 calib_audit,
                 allowed_write_roots=allowed_write_roots,
             )
         else:
-            cal_ids_pre = _select_calib_sequences(
-                id_p, calib_seqs, allowed_read_roots=allowed_read_roots
+            assert infra_dir is not None
+            id_p = check_read_path(check_not_tmp(infra_dir), allowed_read_roots, "infra_dir")
+            pub_p = (
+                check_read_path(check_not_tmp(public_kld_npz), allowed_read_roots, "public_kld_npz")
+                if public_kld_npz is not None
+                else None
             )
-            eff_calib_seqs = int(cal_ids_pre.shape[0])
-            calib_digest = hashlib.sha256(
-                np.ascontiguousarray(cal_ids_pre, dtype=np.int64).tobytes()
-            ).hexdigest()[:16]
+            if calib_selector == calib.CALIB_SELECTOR_V3:
+                cal_ids_pre, calib_audit = calib.select_calib_sequences_audited(
+                    id_p,
+                    calib_seqs,
+                    window_len=512,
+                    public_kld_npz=pub_p,
+                    allowed_read_roots=allowed_read_roots,
+                )
+                if not isinstance(calib_audit, dict):
+                    raise ValueError(
+                        "select_calib_sequences_audited must return a dict calib_audit"
+                    )
+                if calib_audit.get("zero_leakage_verified") is not True:
+                    raise ValueError(
+                        "Stage B calibration audit failed: zero_leakage_verified is not True"
+                    )
+                if (
+                    pub_p is not None
+                    and calib_audit.get("public_kld_zero_overlap_verified") is not True
+                ):
+                    raise ValueError(
+                        "Stage B calibration audit failed: public_kld_zero_overlap_verified is not True"
+                    )
+                actual_cal_dig = hashlib.sha256(
+                    np.ascontiguousarray(cal_ids_pre, dtype=np.int64).tobytes()
+                ).hexdigest()[:16]
+                if str(calib_audit.get("calib_digest")) != actual_cal_dig:
+                    raise ValueError(
+                        f"Stage B calibration digest mismatch: audit={calib_audit.get('calib_digest')!r} != actual={actual_cal_dig!r}"
+                    )
+                eff_calib_seqs = int(calib_audit["total_seqs"])
+                calib_digest = actual_cal_dig
+                atomic_write_json(
+                    stage_b_dir / "calib_audit.json",
+                    calib_audit,
+                    allowed_write_roots=allowed_write_roots,
+                )
+            else:
+                cal_ids_pre = _select_calib_sequences(
+                    id_p, calib_seqs, allowed_read_roots=allowed_read_roots
+                )
+                eff_calib_seqs = int(cal_ids_pre.shape[0])
+                calib_digest = hashlib.sha256(
+                    np.ascontiguousarray(cal_ids_pre, dtype=np.int64).tobytes()
+                ).hexdigest()[:16]
 
     (
         layer_upstream_sigs,
@@ -307,6 +354,7 @@ def run_stage_b_trunk_and_assembly(
         stage_a_all_sig=stage_a_all_sig,
         ple_bin_sig=ple_bin_sig,
         ple_strict_sig=ple_strict_sig,
+        policy=policy,
     )
 
     layer_cached = [
@@ -500,7 +548,7 @@ def run_stage_b_trunk_and_assembly(
                                 torch_mod,
                                 dev_t,
                                 mb=4,
-                                delta=False,
+                                delta=policy.norm_delta,
                                 use_triton=(dev_t.type == "cuda"),
                                 in_place=True,
                             )
@@ -537,6 +585,7 @@ def run_stage_b_trunk_and_assembly(
                                 codec_sig=layer_codec_sigs[l_idx],
                                 allowed_read_roots=stage_read_roots,
                                 allowed_write_roots=allowed_write_roots,
+                                policy=policy,
                             )
                         )
                     if l_idx == max_ple_lidx:
@@ -607,6 +656,7 @@ def run_stage_b_trunk_and_assembly(
                         bf16_sig=bf16_sig,
                         codec_sig=layer_codec_sigs[l_idx],
                         allowed_write_roots=allowed_write_roots,
+                        policy=policy,
                     )
                 del hess_l
                 if dev_t.type == "cuda":
@@ -669,6 +719,7 @@ def run_stage_b_trunk_and_assembly(
                     bf16_sig=bf16_sig,
                     codec_sig=root_codec_sig,
                     allowed_write_roots=allowed_write_roots,
+                    policy=policy,
                 )
             )
             del H_lm, h_cal, emb_pack_pre
@@ -689,6 +740,7 @@ def run_stage_b_trunk_and_assembly(
                     bf16_sig=bf16_sig,
                     codec_sig=mtp_codec_sig,
                     allowed_write_roots=allowed_write_roots,
+                    policy=policy,
                 )
             )
     else:
@@ -721,6 +773,7 @@ def run_stage_b_trunk_and_assembly(
             allowed_read_roots=allowed_read_roots,
             allowed_write_roots=allowed_write_roots,
             writer_cls=ShardedSafetensorsWriter,
+            policy=policy,
         )
 
     out = {

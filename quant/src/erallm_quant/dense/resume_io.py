@@ -46,8 +46,21 @@ def _read_source_bf16_u16(
 
 
 def _maybe_fold_norm(
-    arr_u16: np.ndarray, target_key: str, source_norms_already_folded: bool
+    arr_u16: np.ndarray,
+    target_key: str,
+    source_norms_already_folded: bool,
+    *,
+    norm_convention: str = "plus_one_bf16",
 ) -> np.ndarray:
+    if norm_convention == "zero_centred":
+        if source_norms_already_folded and is_rmsnorm_plus_one_key(target_key):
+            raise ValueError(
+                f"{target_key}: norm_convention='zero_centred' requires unfolded HF source norms "
+                "(source_norms_already_folded=True is incompatible)"
+            )
+        return np.ascontiguousarray(arr_u16, dtype="<u2")
+    if norm_convention != "plus_one_bf16":
+        raise ValueError(f"unsupported norm_convention={norm_convention!r}")
     if (not source_norms_already_folded) and is_rmsnorm_plus_one_key(target_key):
         return fold_rmsnorm_plus_one_u16(arr_u16)
     return np.ascontiguousarray(arr_u16, dtype="<u2")

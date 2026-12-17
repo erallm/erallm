@@ -22,6 +22,7 @@ from .layer_bf16 import (
     _export_single_main_layer_stage_b,
 )
 from .layer_seq import _export_single_main_layer_stage_b_seq_quant
+from .policy import DEFAULT_LEGACY_POLICY, DenseExportPolicy, ple_arm_for_bits
 from .quant_ops import (
     _block_ldl_fp64,
     _sign_vec_from_seed,
@@ -63,10 +64,12 @@ from .stage_b import run_stage_b_trunk_and_assembly
 
 __all__ = [
     "CALIB_SELECTOR_VERSION",
+    "DEFAULT_LEGACY_POLICY",
     "_DARWIN_RENAME_SWAP",
     "_LINUX_AT_FDCWD",
     "_LINUX_RENAME_EXCHANGE",
     "_SWAP_UNSUPPORTED_ERRNOS",
+    "DenseExportPolicy",
     "_atomic_exchange_dirs",
     "_block_ldl_fp64",
     "_capture_layer_dense_hessians",
@@ -103,6 +106,7 @@ __all__ = [
     "logger",
     "pack_affine_gptq_bf16_u16",
     "pack_layer_experts_stage_a",
+    "ple_arm_for_bits",
     "quantize_matrix_stq_trellis",
     "run_export_inprocess",
     "run_stage_a_experts",

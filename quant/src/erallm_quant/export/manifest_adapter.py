@@ -63,19 +63,23 @@ _EXPECTED_RAGGED_MOE_RE = re.compile(
     r"^" + _LAYER_PFX_RE + r"mlp\.switch_mlp\.(?:gate_proj|up_proj|down_proj)$"
 )
 _EXPECTED_AFFINE_RE = re.compile(
-    r"^(?:language_model\.model\.embed_tokens|"
+    r"^(?:language_model\.lm_head|"
+    r"language_model\.model\.embed_tokens|"
     r"language_model\.(?:model|mtp)\.hyper_connection_mixer\.input_mix_weight_(?:down|up)|"
     r"language_model\.mtp\.fc_(?:embedding|hidden)|"
     + _LAYER_PFX_RE
     + r"(?:(?:attn|mlp)_hyper_connection\.input_mix_weight_(?:down|up)|"
-    r"linear_attn\.in_proj_(?:a|b)|"
+    r"linear_attn\.(?:in_proj_qkv|in_proj_z|in_proj_a|in_proj_b|out_proj)|"
     r"ple\.(?:key|value)_proj|"
     r"self_attn\.(?:q_proj|k_proj|v_proj|o_proj|indexer\.index_qk_proj)|"
     r"mlp\.shared_expert\.(?:gate_proj|up_proj|down_proj)))$"
 )
 _EXPECTED_RAW_BF16_EXACT = frozenset(
     {
+        "language_model.lm_head.weight",
         "language_model.model.hyper_connection_mixer.hc_norm.weight",
+        "language_model.model.hyper_connection_mixer.input_mix_weight_down.weight",
+        "language_model.model.hyper_connection_mixer.input_mix_weight_up.weight",
         "language_model.mtp.pre_fc_norm_embedding.weight",
         "language_model.mtp.pre_fc_norm_hidden.weight",
         "language_model.mtp.hyper_connection_mixer.hc_norm.weight",
@@ -84,12 +88,12 @@ _EXPECTED_RAW_BF16_EXACT = frozenset(
 _EXPECTED_RAW_BF16_RE = re.compile(
     r"^"
     + _LAYER_PFX_RE
-    + r"(?:(?:attn|mlp)_hyper_connection\.(?:hc_norm|block_inject_weight)\.weight|"
-    r"linear_attn\.(?:conv1d\.weight|A_log|dt_bias|norm\.weight)|"
-    r"self_attn\.(?:q_norm|k_norm|indexer\.q_layernorm|indexer\.k_layernorm)\.weight|"
-    r"ple\.(?:(?:norm_key|norm_query|norm_conv|conv1d)\.weight|"
+    + r"(?:(?:attn|mlp)_hyper_connection\.(?:hc_norm|block_inject_weight|input_mix_weight_(?:down|up))\.weight|"
+    r"linear_attn\.(?:(?:in_proj_qkv|in_proj_z|in_proj_a|in_proj_b|out_proj|conv1d|norm)\.weight|A_log|dt_bias)|"
+    r"self_attn\.(?:q_proj|k_proj|v_proj|o_proj|indexer\.index_qk_proj|q_norm|k_norm|indexer\.q_layernorm|indexer\.k_layernorm)\.weight|"
+    r"ple\.(?:(?:key_proj|value_proj|norm_key|norm_query|norm_conv|conv1d)\.weight|"
     r"ple_embedding\.ngram_embedding\.weight_scale)|"
-    r"mlp\.(?:gate|shared_expert_gate)\.weight)$"
+    r"mlp\.(?:gate|shared_expert_gate|shared_expert\.(?:gate_proj|up_proj|down_proj))\.weight)$"
 )
 _EXPECTED_RAW_I64_RE = re.compile(
     r"^"
@@ -176,8 +180,13 @@ def build_architecture_topology(
     cfg: Mapping[str, Any],
     *,
     src_cfg: Mapping[str, Any] | None = None,
+    norm_convention: str | None = None,
 ) -> dict[str, Any]:
     """Build self-describing `architecture.topology` dictionary from model text config."""
+    if norm_convention not in (None, "plus_one_bf16", "zero_centred"):
+        raise ValueError(
+            f"unsupported norm_convention={norm_convention!r}; expected None, 'plus_one_bf16', or 'zero_centred'"
+        )
     topo: dict[str, Any] = {}
     for key, val in cfg.items():
         if key in _TOPOLOGY_SKIP_KEYS or val is None:
@@ -194,6 +203,8 @@ def build_architecture_topology(
         for extra_k in ("mtp_num_hidden_layers", "num_nextn_predict_layers", "architectures"):
             if extra_k in src_cfg and extra_k not in topo and src_cfg[extra_k] is not None:
                 topo[extra_k] = json.loads(json.dumps(src_cfg[extra_k]))
+    if norm_convention == "zero_centred":
+        topo["norm_convention"] = "zero_centred"
     return topo
 
 
@@ -215,6 +226,13 @@ def expected_affine_specs(
     *,
     embed_bits: int = 8,
     mtp_layer0_dense: str = "stq_k6",
+    trunk_codec: str = "trellis-w15",
+    trunk_group_size: int = 64,
+    lm_head_codec: str = "trellis-w15",
+    lm_head_group_size: int = 64,
+    bf16_prefix_layers: int = 0,
+    aux_codec: str = "affine",
+    aux_group_size: int = 64,
 ) -> dict[str, tuple[int, int]]:
     """Return explicit `(bits, group_size)` map for all Qwen4 affine tensors."""
     nl = int(cfg["num_hidden_layers"])
@@ -222,21 +240,41 @@ def expected_affine_specs(
     ple_lids = {int(x) for x in cfg.get("ple_layer_ids", [])}
     specs: dict[str, tuple[int, int]] = {
         "language_model.model.embed_tokens": (int(embed_bits), 64),
-        "language_model.model.hyper_connection_mixer.input_mix_weight_down": (8, 64),
-        "language_model.model.hyper_connection_mixer.input_mix_weight_up": (8, 64),
     }
+    if lm_head_codec == "affine":
+        specs["language_model.lm_head"] = (8, int(lm_head_group_size))
+    if aux_codec == "affine":
+        specs["language_model.model.hyper_connection_mixer.input_mix_weight_down"] = (
+            8,
+            int(aux_group_size),
+        )
+        specs["language_model.model.hyper_connection_mixer.input_mix_weight_up"] = (
+            8,
+            int(aux_group_size),
+        )
     for l_idx in range(nl):
         lp = f"language_model.model.layers.{l_idx}."
-        specs[f"{lp}attn_hyper_connection.input_mix_weight_down"] = (8, 64)
-        specs[f"{lp}attn_hyper_connection.input_mix_weight_up"] = (8, 64)
-        specs[f"{lp}mlp_hyper_connection.input_mix_weight_down"] = (8, 64)
-        specs[f"{lp}mlp_hyper_connection.input_mix_weight_up"] = (8, 64)
-        if layer_types[l_idx] == "linear_attention":
-            specs[f"{lp}linear_attn.in_proj_a"] = (8, 128)
-            specs[f"{lp}linear_attn.in_proj_b"] = (8, 128)
-        if (l_idx + 1) in ple_lids:
-            specs[f"{lp}ple.key_proj"] = (8, 64)
-            specs[f"{lp}ple.value_proj"] = (8, 64)
+        is_prefix = l_idx < int(bf16_prefix_layers)
+        if not is_prefix and aux_codec == "affine":
+            specs[f"{lp}attn_hyper_connection.input_mix_weight_down"] = (8, int(aux_group_size))
+            specs[f"{lp}attn_hyper_connection.input_mix_weight_up"] = (8, int(aux_group_size))
+            specs[f"{lp}mlp_hyper_connection.input_mix_weight_down"] = (8, int(aux_group_size))
+            specs[f"{lp}mlp_hyper_connection.input_mix_weight_up"] = (8, int(aux_group_size))
+            if layer_types[l_idx] == "linear_attention":
+                specs[f"{lp}linear_attn.in_proj_a"] = (8, 128)
+                specs[f"{lp}linear_attn.in_proj_b"] = (8, 128)
+            if (l_idx + 1) in ple_lids:
+                specs[f"{lp}ple.key_proj"] = (8, int(aux_group_size))
+                specs[f"{lp}ple.value_proj"] = (8, int(aux_group_size))
+        if not is_prefix and trunk_codec == "affine":
+            if layer_types[l_idx] == "linear_attention":
+                for p in ("in_proj_qkv", "in_proj_z", "out_proj"):
+                    specs[f"{lp}linear_attn.{p}"] = (8, int(trunk_group_size))
+            else:
+                for p in ("q_proj", "k_proj", "v_proj", "o_proj", "indexer.index_qk_proj"):
+                    specs[f"{lp}self_attn.{p}"] = (8, int(trunk_group_size))
+            for p in ("gate_proj", "up_proj", "down_proj"):
+                specs[f"{lp}mlp.shared_expert.{p}"] = (8, int(trunk_group_size))
     mtp = "language_model.mtp."
     specs[f"{mtp}fc_embedding"] = (8, 64)
     specs[f"{mtp}fc_hidden"] = (8, 64)

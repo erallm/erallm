@@ -18,12 +18,10 @@ from erallm_quant.export import (
 )
 
 from .layer_seq_blocks import _export_seq_layer_mixer, _export_seq_layer_ple
-from .quant_ops import quantize_matrix_stq_trellis
+from .policy import DEFAULT_LEGACY_POLICY, DenseExportPolicy, emit_aux_matrix, emit_trunk_matrix
 from .resume_io import (
     _decode_stage_a_experts_to_device,
     _maybe_fold_norm,
-    _pack_affine_dict,
-    _pack_stq_dict,
     _read_source_bf16_u16,
     _stage_a_experts_sig,
     _stage_b_fisher_digest,
@@ -62,6 +60,7 @@ def _export_single_main_layer_stage_b_seq_quant(
     codec_sig: str | None = None,
     allowed_read_roots: Iterable[str | Path] = (),
     allowed_write_roots: Iterable[str | Path] = (),
+    policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Sequential quantized-path Stage B layer export + bit-exact `h_cal` advancement."""
     F = require_torch_nn_functional()
@@ -128,6 +127,11 @@ def _export_single_main_layer_stage_b_seq_quant(
         )
         return capture._u16_to_bf16_tensor(u16, torch_mod, dev_t)
 
+    l_trunk = policy.layer_trunk_codec(layer_idx)
+    l_aux = policy.layer_aux_codec(layer_idx)
+    norm_conv = policy.norm_convention
+    norm_delta = policy.norm_delta
+
     with torch_mod.no_grad():
         ple_dev_q: dict[str, Any] | None = None
         if has_ple:
@@ -147,20 +151,25 @@ def _export_single_main_layer_stage_b_seq_quant(
                 dec_aff_dev=_dec_aff_dev,
                 tensors=tensors,
                 gptq_ratios=gptq_ratios,
+                aux_codec=l_aux,
+                aux_gs=policy.aux_group_size,
+                norm_convention=norm_conv,
             )
 
         def _hb_mb(i0: int, i1: int, ple_q: Any) -> Any:
             hb_l = capture._u16_to_bf16_tensor(h_cal[i0:i1], torch_mod, dev_t).float()
             if ple_q is not None and ple_u16 is not None:
                 pb_l = capture._u16_to_bf16_tensor(ple_u16[i0:i1], torch_mod, dev_t).float()
-                hb_l = hb_l + capture.ple_forward(hb_l, pb_l, ple_q, cfg, delta=False)
+                hb_l = hb_l + capture.ple_forward(hb_l, pb_l, ple_q, cfg, delta=norm_delta)
                 del pb_l
             return hb_l
 
         ha_norm_raw = _src("attn_hyper_connection.hc_norm.weight")
         ha_inj_raw = _src("attn_hyper_connection.block_inject_weight.weight")
         t_ha_norm = f"{tpfx}attn_hyper_connection.hc_norm.weight"
-        ha_norm_folded = _maybe_fold_norm(ha_norm_raw, t_ha_norm, source_norms_already_folded)
+        ha_norm_folded = _maybe_fold_norm(
+            ha_norm_raw, t_ha_norm, source_norms_already_folded, norm_convention=norm_conv
+        )
         tensors[t_ha_norm] = tensor_entry(ha_norm_folded, "BF16")
         tensors[f"{tpfx}attn_hyper_connection.block_inject_weight.weight"] = tensor_entry(
             ha_inj_raw, "BF16"
@@ -168,13 +177,13 @@ def _export_single_main_layer_stage_b_seq_quant(
         ha_norm_dev = capture._u16_to_bf16_tensor(ha_norm_folded, torch_mod, dev_t).float()
         ha_inj_dev = capture._u16_to_bf16_tensor(ha_inj_raw, torch_mod, dev_t)
 
-        if affine_gptq:
+        if l_aux == "affine" and affine_gptq:
             H_ha_dn = torch_mod.zeros((hc_d, hc_d), dtype=torch_mod.float64, device=dev_t)
             n_t = 0
             for i0 in range(0, n_seq, mb):
                 hb = _hb_mb(i0, min(i0 + mb, n_seq), ple_dev_q)
                 nrm = (
-                    capture.rms1p(hb, ha_norm_dev, eps, group=d, delta=False)
+                    capture.rms1p(hb, ha_norm_dev, eps, group=d, delta=norm_delta)
                     .bfloat16()
                     .float()
                     .reshape(-1, hc_d)
@@ -183,69 +192,75 @@ def _export_single_main_layer_stage_b_seq_quant(
                 n_t += int(nrm.shape[0])
                 del hb, nrm
             H_ha_dn /= max(float(n_t), 1.0)
-            p_ha_dn = _pack_affine_dict(
+            ha_dn_q = emit_aux_matrix(
                 tensors,
                 f"{tpfx}attn_hyper_connection.input_mix_weight_down",
                 _src("attn_hyper_connection.input_mix_weight_down.weight"),
-                bits=8,
-                gs=64,
+                codec=l_aux,
+                gs=policy.aux_group_size,
+                affine_gptq=True,
                 H_orig=H_ha_dn,
                 torch_mod=torch_mod,
                 device=dev_t,
+                dec_aff_dev=_dec_aff_dev,
+                gptq_ratios=gptq_ratios,
+                ratio_key="attn_hc.down",
             )
-            if "gptq_h_ratio" in p_ha_dn:
-                gptq_ratios["attn_hc.down"] = float(p_ha_dn["gptq_h_ratio"])
             del H_ha_dn
-            ha_dn_q = _dec_aff_dev(p_ha_dn, 8, 64)
 
             H_ha_up = torch_mod.zeros((hc_lr, hc_lr), dtype=torch_mod.float64, device=dev_t)
             n_t = 0
             for i0 in range(0, n_seq, mb):
                 hb = _hb_mb(i0, min(i0 + mb, n_seq), ple_dev_q)
-                nrm = capture.rms1p(hb, ha_norm_dev, eps, group=d, delta=False).bfloat16()
+                nrm = capture.rms1p(hb, ha_norm_dev, eps, group=d, delta=norm_delta).bfloat16()
                 mix = F.silu(F.linear(nrm, ha_dn_q) / float(hc)).reshape(-1, hc_lr).float()
                 H_ha_up.add_((mix.T @ mix).double())
                 n_t += int(mix.shape[0])
                 del hb, nrm, mix
             H_ha_up /= max(float(n_t), 1.0)
-            p_ha_up = _pack_affine_dict(
+            ha_up_q = emit_aux_matrix(
                 tensors,
                 f"{tpfx}attn_hyper_connection.input_mix_weight_up",
                 _src("attn_hyper_connection.input_mix_weight_up.weight"),
-                bits=8,
-                gs=64,
+                codec=l_aux,
+                gs=policy.aux_group_size,
+                affine_gptq=True,
                 H_orig=H_ha_up,
                 torch_mod=torch_mod,
                 device=dev_t,
+                dec_aff_dev=_dec_aff_dev,
+                gptq_ratios=gptq_ratios,
+                ratio_key="attn_hc.up",
             )
-            if "gptq_h_ratio" in p_ha_up:
-                gptq_ratios["attn_hc.up"] = float(p_ha_up["gptq_h_ratio"])
             del H_ha_up
-            ha_up_q = _dec_aff_dev(p_ha_up, 8, 64)
         else:
-            p_ha_dn = _pack_affine_dict(
+            ha_dn_q = emit_aux_matrix(
                 tensors,
                 f"{tpfx}attn_hyper_connection.input_mix_weight_down",
                 _src("attn_hyper_connection.input_mix_weight_down.weight"),
-                bits=8,
-                gs=64,
+                codec=l_aux,
+                gs=policy.aux_group_size,
+                torch_mod=torch_mod,
+                device=dev_t,
+                dec_aff_dev=_dec_aff_dev,
             )
-            p_ha_up = _pack_affine_dict(
+            ha_up_q = emit_aux_matrix(
                 tensors,
                 f"{tpfx}attn_hyper_connection.input_mix_weight_up",
                 _src("attn_hyper_connection.input_mix_weight_up.weight"),
-                bits=8,
-                gs=64,
+                codec=l_aux,
+                gs=policy.aux_group_size,
+                torch_mod=torch_mod,
+                device=dev_t,
+                dec_aff_dev=_dec_aff_dev,
             )
-            ha_dn_q = _dec_aff_dev(p_ha_dn, 8, 64)
-            ha_up_q = _dec_aff_dev(p_ha_up, 8, 64)
 
         H_xa = torch_mod.zeros((d, d), dtype=torch_mod.float64, device=dev_t)
         n_t = 0
         for i0 in range(0, n_seq, mb):
             hb = _hb_mb(i0, min(i0 + mb, n_seq), ple_dev_q)
             xa, _ = capture.hc_forward(
-                hb, ha_norm_dev, ha_dn_q, ha_up_q, ha_inj_dev, cfg, delta=False
+                hb, ha_norm_dev, ha_dn_q, ha_up_q, ha_inj_dev, cfg, delta=norm_delta
             )
             xa2 = xa.reshape(-1, d).float()
             H_xa.add_((xa2.T @ xa2).double())
@@ -287,6 +302,10 @@ def _export_single_main_layer_stage_b_seq_quant(
             cs_summary=cs_summary,
             polish_summary=polish_summary,
             gptq_ratios=gptq_ratios,
+            trunk_codec=l_trunk,
+            trunk_gs=policy.trunk_group_size,
+            aux_codec=l_aux,
+            norm_convention=norm_conv,
         )
         del H_xa
 
@@ -302,12 +321,12 @@ def _export_single_main_layer_stage_b_seq_quant(
         ) -> Any:
             hb_l = _hb_mb(i0, i1, ple_q)
             xa_l, ia_l = capture.hc_forward(
-                hb_l, ha_norm_d, ha_dn, ha_up, ha_inj_d, cfg, delta=False
+                hb_l, ha_norm_d, ha_dn, ha_up, ha_inj_d, cfg, delta=norm_delta
             )
             ba_l = (
                 capture.gdn_forward(xa_l, wmix, cfg, use_triton=use_triton)
                 if is_linear
-                else capture.qsa_attn_forward(xa_l, wmix, cfg, delta=False)
+                else capture.qsa_attn_forward(xa_l, wmix, cfg, delta=norm_delta)
             )
             hm_l = capture.hc_write(hb_l, ba_l, ia_l)
             del hb_l, xa_l, ia_l, ba_l
@@ -316,7 +335,9 @@ def _export_single_main_layer_stage_b_seq_quant(
         hm_norm_raw = _src("mlp_hyper_connection.hc_norm.weight")
         hm_inj_raw = _src("mlp_hyper_connection.block_inject_weight.weight")
         t_hm_norm = f"{tpfx}mlp_hyper_connection.hc_norm.weight"
-        hm_norm_folded = _maybe_fold_norm(hm_norm_raw, t_hm_norm, source_norms_already_folded)
+        hm_norm_folded = _maybe_fold_norm(
+            hm_norm_raw, t_hm_norm, source_norms_already_folded, norm_convention=norm_conv
+        )
         tensors[t_hm_norm] = tensor_entry(hm_norm_folded, "BF16")
         tensors[f"{tpfx}mlp_hyper_connection.block_inject_weight.weight"] = tensor_entry(
             hm_inj_raw, "BF16"
@@ -324,7 +345,7 @@ def _export_single_main_layer_stage_b_seq_quant(
         hm_norm_dev = capture._u16_to_bf16_tensor(hm_norm_folded, torch_mod, dev_t).float()
         hm_inj_dev = capture._u16_to_bf16_tensor(hm_inj_raw, torch_mod, dev_t)
 
-        if affine_gptq:
+        if l_aux == "affine" and affine_gptq:
             H_hm_dn = torch_mod.zeros((hc_d, hc_d), dtype=torch_mod.float64, device=dev_t)
             n_t = 0
             for i0 in range(0, n_seq, mb):
@@ -339,7 +360,7 @@ def _export_single_main_layer_stage_b_seq_quant(
                     wmix_q,
                 )
                 nrm = (
-                    capture.rms1p(hm, hm_norm_dev, eps, group=d, delta=False)
+                    capture.rms1p(hm, hm_norm_dev, eps, group=d, delta=norm_delta)
                     .bfloat16()
                     .float()
                     .reshape(-1, hc_d)
@@ -348,20 +369,21 @@ def _export_single_main_layer_stage_b_seq_quant(
                 n_t += int(nrm.shape[0])
                 del hm, nrm
             H_hm_dn /= max(float(n_t), 1.0)
-            p_hm_dn = _pack_affine_dict(
+            hm_dn_q = emit_aux_matrix(
                 tensors,
                 f"{tpfx}mlp_hyper_connection.input_mix_weight_down",
                 _src("mlp_hyper_connection.input_mix_weight_down.weight"),
-                bits=8,
-                gs=64,
+                codec=l_aux,
+                gs=policy.aux_group_size,
+                affine_gptq=True,
                 H_orig=H_hm_dn,
                 torch_mod=torch_mod,
                 device=dev_t,
+                dec_aff_dev=_dec_aff_dev,
+                gptq_ratios=gptq_ratios,
+                ratio_key="mlp_hc.down",
             )
-            if "gptq_h_ratio" in p_hm_dn:
-                gptq_ratios["mlp_hc.down"] = float(p_hm_dn["gptq_h_ratio"])
             del H_hm_dn
-            hm_dn_q = _dec_aff_dev(p_hm_dn, 8, 64)
 
             H_hm_up = torch_mod.zeros((hc_lr, hc_lr), dtype=torch_mod.float64, device=dev_t)
             n_t = 0
@@ -376,43 +398,48 @@ def _export_single_main_layer_stage_b_seq_quant(
                     ha_inj_dev,
                     wmix_q,
                 )
-                nrm = capture.rms1p(hm, hm_norm_dev, eps, group=d, delta=False).bfloat16()
+                nrm = capture.rms1p(hm, hm_norm_dev, eps, group=d, delta=norm_delta).bfloat16()
                 mix = F.silu(F.linear(nrm, hm_dn_q) / float(hc)).reshape(-1, hc_lr).float()
                 H_hm_up.add_((mix.T @ mix).double())
                 n_t += int(mix.shape[0])
                 del hm, nrm, mix
             H_hm_up /= max(float(n_t), 1.0)
-            p_hm_up = _pack_affine_dict(
+            hm_up_q = emit_aux_matrix(
                 tensors,
                 f"{tpfx}mlp_hyper_connection.input_mix_weight_up",
                 _src("mlp_hyper_connection.input_mix_weight_up.weight"),
-                bits=8,
-                gs=64,
+                codec=l_aux,
+                gs=policy.aux_group_size,
+                affine_gptq=True,
                 H_orig=H_hm_up,
                 torch_mod=torch_mod,
                 device=dev_t,
+                dec_aff_dev=_dec_aff_dev,
+                gptq_ratios=gptq_ratios,
+                ratio_key="mlp_hc.up",
             )
-            if "gptq_h_ratio" in p_hm_up:
-                gptq_ratios["mlp_hc.up"] = float(p_hm_up["gptq_h_ratio"])
             del H_hm_up
-            hm_up_q = _dec_aff_dev(p_hm_up, 8, 64)
         else:
-            p_hm_dn = _pack_affine_dict(
+            hm_dn_q = emit_aux_matrix(
                 tensors,
                 f"{tpfx}mlp_hyper_connection.input_mix_weight_down",
                 _src("mlp_hyper_connection.input_mix_weight_down.weight"),
-                bits=8,
-                gs=64,
+                codec=l_aux,
+                gs=policy.aux_group_size,
+                torch_mod=torch_mod,
+                device=dev_t,
+                dec_aff_dev=_dec_aff_dev,
             )
-            p_hm_up = _pack_affine_dict(
+            hm_up_q = emit_aux_matrix(
                 tensors,
                 f"{tpfx}mlp_hyper_connection.input_mix_weight_up",
                 _src("mlp_hyper_connection.input_mix_weight_up.weight"),
-                bits=8,
-                gs=64,
+                codec=l_aux,
+                gs=policy.aux_group_size,
+                torch_mod=torch_mod,
+                device=dev_t,
+                dec_aff_dev=_dec_aff_dev,
             )
-            hm_dn_q = _dec_aff_dev(p_hm_dn, 8, 64)
-            hm_up_q = _dec_aff_dev(p_hm_up, 8, 64)
 
         H_xm = torch_mod.zeros((d, d), dtype=torch_mod.float64, device=dev_t)
         n_t = 0
@@ -428,7 +455,7 @@ def _export_single_main_layer_stage_b_seq_quant(
                 wmix_q,
             )
             xm, _ = capture.hc_forward(
-                hm, hm_norm_dev, hm_dn_q, hm_up_q, hm_inj_dev, cfg, delta=False
+                hm, hm_norm_dev, hm_dn_q, hm_up_q, hm_inj_dev, cfg, delta=norm_delta
             )
             xm2 = xm.reshape(-1, d).float()
             H_xm.add_((xm2.T @ xm2).double())
@@ -450,26 +477,32 @@ def _export_single_main_layer_stage_b_seq_quant(
         for proj in ("gate_proj", "up_proj"):
             tbase = f"{tpfx}mlp.shared_expert.{proj}"
             fk = f"mlp.shared_expert.{proj}"
-            q = quantize_matrix_stq_trellis(
-                _src(f"{fk}.weight"),
+            w_dev, _ = emit_trunk_matrix(
+                tensors,
                 tbase,
-                qz_k6,
-                torch_mod,
-                dev_t,
+                f"shared_expert.{proj}",
+                _src(f"{fk}.weight"),
+                codec=l_trunk,
+                gs=policy.trunk_group_size,
+                qz_k6=qz_k6,
+                torch_mod=torch_mod,
+                device=dev_t,
                 H_orig=H_xm,
                 out_fisher=_f_for(fk),
                 cs_eps=cs_eps,
                 cs_mode=cs_mode,
                 cs_max_block_rms=cs_max_block_rms,
                 polish_scales=polish_scales,
+                affine_gptq=affine_gptq,
+                dec_stq_dev=_dec_stq_dev,
+                dec_aff_dev=_dec_aff_dev,
+                sqnrs=sqnrs,
+                cs_summary=cs_summary,
+                polish_summary=polish_summary,
+                gptq_ratios=gptq_ratios,
+                return_dev=True,
             )
-            _pack_stq_dict(tensors, tbase, q)
-            sqnrs[f"shared_expert.{proj}"] = q["sqnr_db"]
-            if q.get("cs_stats") is not None:
-                cs_summary[f"shared_expert.{proj}"] = q["cs_stats"]
-            if q.get("polish_stats") is not None:
-                polish_summary[f"shared_expert.{proj}"] = q["polish_stats"]
-            sh_q[proj] = _dec_stq_dev(q)
+            sh_q[proj] = w_dev
         del H_xm
 
         H_shd = torch_mod.zeros((sh_i, sh_i), dtype=torch_mod.float64, device=dev_t)
@@ -486,7 +519,7 @@ def _export_single_main_layer_stage_b_seq_quant(
                 wmix_q,
             )
             xm, _ = capture.hc_forward(
-                hm, hm_norm_dev, hm_dn_q, hm_up_q, hm_inj_dev, cfg, delta=False
+                hm, hm_norm_dev, hm_dn_q, hm_up_q, hm_inj_dev, cfg, delta=norm_delta
             )
             xm_b = xm.reshape(-1, d).bfloat16()
             sh_mid = (
@@ -499,26 +532,32 @@ def _export_single_main_layer_stage_b_seq_quant(
 
         fk = "mlp.shared_expert.down_proj"
         tbase = f"{tpfx}{fk}"
-        q_shd = quantize_matrix_stq_trellis(
-            _src(f"{fk}.weight"),
+        w_shd, _ = emit_trunk_matrix(
+            tensors,
             tbase,
-            qz_k6,
-            torch_mod,
-            dev_t,
+            "shared_expert.down_proj",
+            _src(f"{fk}.weight"),
+            codec=l_trunk,
+            gs=policy.trunk_group_size,
+            qz_k6=qz_k6,
+            torch_mod=torch_mod,
+            device=dev_t,
             H_orig=H_shd,
             out_fisher=_f_for(fk),
             cs_eps=cs_eps,
             cs_mode=cs_mode,
             cs_max_block_rms=cs_max_block_rms,
             polish_scales=polish_scales,
+            affine_gptq=affine_gptq,
+            dec_stq_dev=_dec_stq_dev,
+            dec_aff_dev=_dec_aff_dev,
+            sqnrs=sqnrs,
+            cs_summary=cs_summary,
+            polish_summary=polish_summary,
+            gptq_ratios=gptq_ratios,
+            return_dev=True,
         )
-        _pack_stq_dict(tensors, tbase, q_shd)
-        sqnrs["shared_expert.down_proj"] = q_shd["sqnr_db"]
-        if q_shd.get("cs_stats") is not None:
-            cs_summary["shared_expert.down_proj"] = q_shd["cs_stats"]
-        if q_shd.get("polish_stats") is not None:
-            polish_summary["shared_expert.down_proj"] = q_shd["polish_stats"]
-        sh_q["down_proj"] = _dec_stq_dev(q_shd)
+        sh_q["down_proj"] = w_shd
         del H_shd
 
         stage_a_exp = _decode_stage_a_experts_to_device(
@@ -542,7 +581,7 @@ def _export_single_main_layer_stage_b_seq_quant(
             i1 = min(i0 + mb, n_seq)
             hm = _hm_mb(i0, i1, ple_dev_q, ha_norm_dev, ha_dn_q, ha_up_q, ha_inj_dev, wmix_q)
             xm, im = capture.hc_forward(
-                hm, hm_norm_dev, hm_dn_q, hm_up_q, hm_inj_dev, cfg, delta=False
+                hm, hm_norm_dev, hm_dn_q, hm_up_q, hm_inj_dev, cfg, delta=norm_delta
             )
             bm = capture.moe_forward(
                 xm,
@@ -573,6 +612,7 @@ def _export_single_main_layer_stage_b_seq_quant(
         "stage_a_experts_used": True,
         "upstream_sig": upstream_sig,
         "source_norms_already_folded": bool(source_norms_already_folded),
+        **({"norm_convention": norm_conv} if norm_conv != "plus_one_bf16" else {}),
         "calibrated": True,
         "calib_seqs": int(want_calib_seqs or n_seq),
         "calib_selector": calib_selector,
