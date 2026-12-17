@@ -44,8 +44,12 @@ _MMLU_CHOICE_TOKEN = (
     r"|(?:\*\*|\*)([A-J])(?:\*\*|\*)(?![A-Za-z0-9])"
     r"|`([A-J])`"
     r"|([A-J])\)(?![A-Za-z0-9])"
-    r"|([B-HJ])(?=$|[\r\n.,;:!?)\]\s])"
-    r"|([AI])(?=$|[\r\n.,;:!?)\]]|\s+(?i:because|since|as|which|that|is|was|matches|equals|corresponds)\b)"
+    r"|([B-HJ])(?=$|[\r\n.,;:!?)\]\s*"
+    "\u2014\u2013"
+    r"])"
+    r"|([AI])(?=$|[\r\n.,;:!?)\]*"
+    "\u2014\u2013"
+    r"]|\s+(?i:because|since|as|which|that|is|was|matches|equals|corresponds)\b)"
     r")"
 )
 _MMLU_EXPLICIT_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -209,7 +213,7 @@ def extract_gsm8k_answer(text: str) -> tuple[float | None, str]:
         token_raw = match.group(1).lstrip()
         if before.endswith("/") or after.startswith("/"):
             continue
-        if re.search(r"(?:\d|\))\s*[+\-*/^]\s*(?:\(\s*)*$", before):
+        if re.search(r"(?:\d|\))\s*[+\-*/^]\s*(?:[+\-(]\s*)*$", before):
             continue
         if token_raw[:1] in "+-" and re.search(r"(?:\d|\))$", before):
             continue

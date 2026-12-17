@@ -146,6 +146,7 @@ def test_gsm8k_extractor_and_grader(tmp_path: Path) -> None:
         "1 + (2)",
         "(1) + 2",
         "1 + -2",
+        "1 + -(2)",
         "We compute 1 + 2",
         "We compute 1-2",
         "No numbers here at all.",
@@ -224,6 +225,9 @@ def test_mmlu_generative_extractor_and_grader(tmp_path: Path) -> None:
         "A",
         "explicit",
     )
+    assert extract_mmlu_answer("**Final answer: B**") == ("B", "explicit")
+    assert extract_mmlu_answer("**Final answer: A**") == ("A", "explicit")
+    assert extract_mmlu_answer("The answer is B—because it fits.") == ("B", "explicit")
     assert extract_mmlu_answer("Answer: C") == ("C", "explicit")
     assert extract_mmlu_answer("Final answer: E.", valid_choices=tuple("ABCDEFGHIJ")) == (
         "E",
