@@ -361,13 +361,13 @@ pub(crate) fn try_reserve_layer_mask(len: usize, label: &str) -> Result<Vec<bool
 pub fn parse_layer_is_linear(tc: &Value, config: &ModelConfig) -> Result<Vec<bool>> {
     let num_layers = config.num_layers;
     check_layer_count_bounds(num_layers, "layer_is_linear")?;
+    if config.full_attn_interval == 0 {
+        return Err(RuntimeError::Config(
+            "full_attn_interval must be > 0".into(),
+        ));
+    }
     let arr = match tc.get("layer_types") {
         None | Some(Value::Null) => {
-            if config.full_attn_interval == 0 {
-                return Err(RuntimeError::Config(
-                    "full_attn_interval must be > 0".into(),
-                ));
-            }
             let mut mask = try_reserve_layer_mask(num_layers, "layer_is_linear")?;
             for l in 0..num_layers {
                 mask.push(!config.is_full_attn_layer(l));

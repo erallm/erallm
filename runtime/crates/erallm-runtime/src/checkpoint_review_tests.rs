@@ -377,4 +377,16 @@ fn explicit_ple_layer_ids_enforce_one_based_range_while_defaults_pass() {
     );
     let bounds = open_ckpt("ple_bounds", 4, Some(json!([4, 1])), true).unwrap();
     assert_eq!(bounds.layer_has_ple(), &[true, false, false, true]);
+
+    // 4. Direct `parse_layer_is_linear` rejects `full_attn_interval == 0` even with explicit `layer_types`.
+    let mut zero_iv_cfg = ModelConfig::qwen4_35b();
+    zero_iv_cfg.num_layers = 2;
+    zero_iv_cfg.full_attn_interval = 0;
+    let err = crate::checkpoint::parse_layer_is_linear(
+        &json!({"layer_types": ["linear_attention", "full_attention"]}),
+        &zero_iv_cfg,
+    )
+    .expect_err("direct parse_layer_is_linear must reject full_attn_interval == 0");
+    assert!(matches!(err, RuntimeError::Config(_)), "{err:?}");
+    assert!(err.to_string().contains("full_attn_interval"), "{err}");
 }

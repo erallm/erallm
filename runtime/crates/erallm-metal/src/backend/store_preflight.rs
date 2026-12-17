@@ -28,7 +28,17 @@ const PLE_ALL_SUFFIXES: [&str; 13] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PleProjFamily {
-    Affine,
+    Affine {
+        k: usize,
+        bits: usize,
+        gs: usize,
+    },
+    AffineFrt {
+        np: usize,
+        nc: usize,
+        ng: usize,
+        origin: usize,
+    },
     RawBf16,
     Trellis,
 }
@@ -374,6 +384,7 @@ fn classify_effective_ple_proj<'a, M>(
     label: &str,
     ov_ok: impl Fn(&str) -> bool + Copy,
     get: impl Fn(&'a M, &str) -> Option<TensorShapeDesc<'a>> + Copy,
+    gs_hint: impl Fn(TensorOrigin, &str) -> Option<usize> + Copy,
 ) -> Result<Option<PleProjFamily>> {
     let fetch = |suffix: &str| {
         resolve_layer_tensor_with_origin(
@@ -438,7 +449,33 @@ fn classify_effective_ple_proj<'a, M>(
                     w_d.dtype, s_d.dtype, b_d.dtype
                 )));
             }
-            return Ok(Some(PleProjFamily::Affine));
+            if has_frt_any {
+                return validate_ple_frt_planes(base_name, label, &fetch).map(Some);
+            }
+            if w_d.shape.len() != 2
+                || s_d.shape.len() != 2
+                || b_d.shape.len() != 2
+                || w_d.shape[0] != s_d.shape[0]
+                || s_d.shape != b_d.shape
+            {
+                return Err(RuntimeError::Format(format!(
+                    "{label}: {base_name}: invalid affine PLE shapes (weight={:?}, scales={:?}, biases={:?})",
+                    w_d.shape, s_d.shape, b_d.shape
+                )));
+            }
+            let (wc, ng) = (w_d.shape[1], s_d.shape[1]);
+            let hint = gs_hint(w_o, base_name);
+            let Some((gs, bits)) = crate::st::infer_affine_gs_bits(wc, ng, hint) else {
+                return Err(RuntimeError::Format(format!(
+                    "{label}: {base_name}: cannot infer affine (gs, bits) from wc={wc}, ng={ng}, hint={hint:?}"
+                )));
+            };
+            let k = ng.checked_mul(gs).ok_or_else(|| {
+                RuntimeError::Format(format!(
+                    "{label}: {base_name}: affine input dimension overflow (ng={ng}, gs={gs})"
+                ))
+            })?;
+            return Ok(Some(PleProjFamily::Affine { k, bits, gs }));
         }
         if has_frt_any {
             return Err(RuntimeError::Format(format!(
@@ -462,9 +499,64 @@ fn classify_effective_ple_proj<'a, M>(
     Ok(None)
 }
 
+fn validate_ple_frt_planes<'a>(
+    base_name: &str,
+    label: &str,
+    fetch: &impl Fn(&str) -> Option<(TensorOrigin, TensorShapeDesc<'a>)>,
+) -> Result<PleProjFamily> {
+    let (pn, dn, np) = if fetch("p4").is_some() {
+        ("p4", "s4", 4usize)
+    } else if fetch("p3").is_some() {
+        ("p3", "d3", 3usize)
+    } else {
+        return Err(RuntimeError::Format(format!(
+            "{label}: {base_name}: incomplete FRT PLE overlay (expected .{pn} + .{dn} or .p4 + .s4)",
+            pn = "p3",
+            dn = "d3"
+        )));
+    };
+    let (Some((p_o, p_d)), Some((d_o, d_d))) = (fetch(pn), fetch(dn)) else {
+        return Err(RuntimeError::Format(format!(
+            "{label}: {base_name}: incomplete FRT PLE overlay (.{pn} present without .{dn})"
+        )));
+    };
+    let TensorOrigin::Overlay(origin) = p_o else {
+        return Err(RuntimeError::Format(format!(
+            "{label}: {base_name}: FRT plane .{pn} must reside in an overlay store"
+        )));
+    };
+    if d_o != TensorOrigin::Overlay(origin) {
+        return Err(RuntimeError::Format(format!(
+            "{label}: {base_name}: mixed-origin FRT PLE overlay (.{pn}={}, .{dn}={})",
+            p_o.label(),
+            d_o.label()
+        )));
+    }
+    if p_d.shape.len() != 3
+        || d_d.shape.len() != 2
+        || p_d.shape[0] != np
+        || p_d.shape[1] == 0
+        || p_d.shape[2] == 0
+        || d_d.shape[0] == 0
+        || d_d.shape[1] != p_d.shape[2]
+    {
+        return Err(RuntimeError::Format(format!(
+            "{label}: {base_name}: invalid FRT PLE shapes (.{pn}={:?}, .{dn}={:?})",
+            p_d.shape, d_d.shape
+        )));
+    }
+    Ok(PleProjFamily::AffineFrt {
+        np,
+        nc: p_d.shape[1],
+        ng: d_d.shape[0],
+        origin,
+    })
+}
+
 /// Verify that every trunk layer `0..layer_has_ple.len()` has PLE `key_proj`/`value_proj`
 /// projections in the effective store (overlays respecting `ov_ok` and precedence, then base) on
 /// exactly the layers where `layer_has_ple[layer]` is `true`. Keeps `language_model.mtp.*` separate.
+#[cfg(test)]
 pub(crate) fn validate_effective_ple_membership_with<'a, M>(
     base: &'a M,
     overlays: &[&'a M],
@@ -472,6 +564,26 @@ pub(crate) fn validate_effective_ple_membership_with<'a, M>(
     label: &str,
     ov_ok: impl Fn(&str) -> bool + Copy,
     get: impl Fn(&'a M, &str) -> Option<TensorShapeDesc<'a>> + Copy,
+) -> Result<()> {
+    validate_effective_ple_membership_with_hints(
+        base,
+        overlays,
+        layer_has_ple,
+        label,
+        ov_ok,
+        get,
+        |_, _| None,
+    )
+}
+
+pub(crate) fn validate_effective_ple_membership_with_hints<'a, M>(
+    base: &'a M,
+    overlays: &[&'a M],
+    layer_has_ple: &[bool],
+    label: &str,
+    ov_ok: impl Fn(&str) -> bool + Copy,
+    get: impl Fn(&'a M, &str) -> Option<TensorShapeDesc<'a>> + Copy,
+    gs_hint: impl Fn(TensorOrigin, &str) -> Option<usize> + Copy,
 ) -> Result<()> {
     for (layer, &expected) in layer_has_ple.iter().enumerate() {
         let pfx = format!("language_model.model.layers.{layer}.ple");
@@ -505,13 +617,15 @@ pub(crate) fn validate_effective_ple_membership_with<'a, M>(
             }
             continue;
         }
-        let k_fam = classify_effective_ple_proj(&k_base, overlays, base, label, ov_ok, get)?;
-        let v_fam = classify_effective_ple_proj(&v_base, overlays, base, label, ov_ok, get)?;
+        let k_fam =
+            classify_effective_ple_proj(&k_base, overlays, base, label, ov_ok, get, gs_hint)?;
+        let v_fam =
+            classify_effective_ple_proj(&v_base, overlays, base, label, ov_ok, get, gs_hint)?;
         match (k_fam, v_fam) {
             (Some(kf), Some(vf)) if kf == vf => {}
             (Some(kf), Some(vf)) => {
                 return Err(RuntimeError::Format(format!(
-                    "{label}: {pfx}: PLE key_proj ({kf:?}) and value_proj ({vf:?}) mix projection families"
+                    "{label}: {pfx}: PLE key_proj ({kf:?}) and value_proj ({vf:?}) mix projection families or quantization"
                 )));
             }
             (None, None) => {
@@ -545,13 +659,19 @@ pub(crate) fn validate_effective_ple_membership(
 ) -> Result<()> {
     let ov_refs: Vec<&crate::st::Store> = overlays.iter().collect();
     let label = checkpoint_dir.display().to_string();
-    validate_effective_ple_membership_with(
+    validate_effective_ple_membership_with_hints(
         store,
         &ov_refs,
         layer_has_ple,
         &label,
         crate::eng::ov_layer_ok,
         store_tensor_desc,
+        |origin, base_name| match origin {
+            TensorOrigin::Base => store.affine_gs_hint(base_name),
+            TensorOrigin::Overlay(idx) => {
+                overlays.get(idx).and_then(|o| o.affine_gs_hint(base_name))
+            }
+        },
     )
 }
 

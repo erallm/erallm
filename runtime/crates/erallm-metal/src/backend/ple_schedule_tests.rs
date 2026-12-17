@@ -625,3 +625,93 @@ fn loaded_ple_mask_and_metal_layer_schedule_resolution() {
         ..step.find("struct LockedMetalLoad").unwrap()];
     assert!(vf.contains("validate_loaded_ple_mask(checkpoint.layer_has_ple(), &actual_ple_mask)?"));
 }
+
+#[test]
+fn ple_membership_rejects_mixed_frt_overlay_and_mismatched_affine_quant() {
+    let kb = ple_base(1, "key_proj");
+    let vb = ple_base(1, "value_proj");
+    let mut base = FakeStore::default();
+    base.put_affine(&kb); // 8-bit g64 (k=64)
+    base.put_affine(&vb); // 8-bit g64 (k=64)
+
+    // 1. P1 #1a: overlay with only `key_proj.p3` (incomplete FRT) fails preflight.
+    let mut ov_p3_only = FakeStore::default();
+    ov_p3_only.put(&format!("{kb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
+    assert_format_err(
+        validate_effective_ple_membership_with(
+            &base,
+            &[&ov_p3_only],
+            &[false, true],
+            "frt_p3_only",
+            |_| true,
+            FakeStore::desc,
+        ),
+        &["incomplete FRT PLE overlay", ".p3 present without .d3"],
+    );
+
+    // 2. P1 #1b: overlay with complete FRT on `key_proj` only (mixed 3-bit FRT / 8-bit affine) fails.
+    let mut ov_half_frt = FakeStore::default();
+    ov_half_frt.put(&format!("{kb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
+    ov_half_frt.put(&format!("{kb}.d3"), "BF16", &[1, 64], 128);
+    assert_format_err(
+        validate_effective_ple_membership_with(
+            &base,
+            &[&ov_half_frt],
+            &[false, true],
+            "frt_half",
+            |_| true,
+            FakeStore::desc,
+        ),
+        &["mix projection families or quantization", "AffineFrt"],
+    );
+
+    // 3. Control: matching complete FRT on both key_proj and value_proj passes cleanly.
+    let mut ov_full_frt = ov_half_frt;
+    ov_full_frt.put(&format!("{vb}.p3"), "U32", &[3, 2, 64], 3 * 2 * 64 * 4);
+    ov_full_frt.put(&format!("{vb}.d3"), "BF16", &[1, 64], 128);
+    validate_effective_ple_membership_with(
+        &base,
+        &[&ov_full_frt],
+        &[false, true],
+        "frt_full",
+        |_| true,
+        FakeStore::desc,
+    )
+    .expect("matching FRT overlay pair passes");
+
+    // 4. P1 #2: overlay replacing only `key_proj` with 4-bit g64 while base `value_proj` stays 8-bit g64 fails.
+    let mut ov_k4 = FakeStore::default();
+    ov_k4.put(&format!("{kb}.weight"), "U32", &[64, 8], 2048);
+    ov_k4.put(&format!("{kb}.scales"), "BF16", &[64, 1], 128);
+    ov_k4.put(&format!("{kb}.biases"), "BF16", &[64, 1], 128);
+    assert_format_err(
+        validate_effective_ple_membership_with(
+            &base,
+            &[&ov_k4],
+            &[false, true],
+            "mixed_4b_8b",
+            |_| true,
+            FakeStore::desc,
+        ),
+        &[
+            "mix projection families or quantization",
+            "bits: 4",
+            "bits: 8",
+        ],
+    );
+
+    // 5. Control: matching 4-bit g64 overlay on both key_proj and value_proj passes cleanly.
+    let mut ov_both4 = ov_k4;
+    ov_both4.put(&format!("{vb}.weight"), "U32", &[64, 8], 2048);
+    ov_both4.put(&format!("{vb}.scales"), "BF16", &[64, 1], 128);
+    ov_both4.put(&format!("{vb}.biases"), "BF16", &[64, 1], 128);
+    validate_effective_ple_membership_with(
+        &base,
+        &[&ov_both4],
+        &[false, true],
+        "both_4b",
+        |_| true,
+        FakeStore::desc,
+    )
+    .expect("matching 4-bit affine overlay pair passes");
+}
