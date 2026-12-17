@@ -15,10 +15,11 @@ from erallm_quant.cli_alloc import (
     _cli_arm_overrides,
     _merge_backends,
     _public_bpw_dry_run_spec,
-    _reject_export_job_inside_out,
     _with_public_preset,
+    build_export_stage_spec,
     build_plan,
     run_inline_allocate,
+    run_v2_atomic_all,
 )
 from erallm_quant.cli_presets import run_presets_cmd
 from erallm_quant.config import (
@@ -32,11 +33,9 @@ from erallm_quant.config import (
     check_not_tmp,
     check_read_path,
     check_write_dest,
-    default_export_job_dir,
     load_config,
     resolve_bpw_preset,
     resolve_site_profile,
-    validate_safe_component,
 )
 
 PACKAGE_VERSION = __version__
@@ -61,11 +60,6 @@ def build_launch_spec(
     stop_after: str | None = None,
 ) -> dict[str, Any]:
     """Build deterministic in-process execution spec with strict path and budget validation."""
-    if cfg.schema_version == UNIFIED_SCHEMA_VERSION:
-        raise ValueError(
-            "schema_version=2 execution is not yet supported in run stages "
-            "(use 'validate' or 'plan' until unified exporter wiring lands)"
-        )
     if stage not in ("experts", "allocate", "dense", "all", "export"):
         raise ValueError(f"unknown stage {stage!r}")
     if stop_after is not None:
@@ -171,7 +165,12 @@ def build_launch_spec(
         }
         inproc_stages.append("allocate")
 
-    if stage in ("dense", "all"):
+    v2_atomic_all = (
+        stage == "all"
+        and cfg.schema_version == UNIFIED_SCHEMA_VERSION
+        and not cfg.dense.no_assemble
+    )
+    if stage in ("dense", "all") and not v2_atomic_all:
         sb_job = check_write_dest(
             job_dir if job_dir is not None else (out_p / "stage_b_job"),
             cfg.launch.candidate_root,
@@ -209,55 +208,24 @@ def build_launch_spec(
             "cs_max_block_rms": float(d_cfg.cs_max_block_rms),
             "dense_fisher_npz": d_cfg.dense_fisher_npz,
             "ple_bin_path": d_cfg.ple_bin_path,
+            "policy": cfg.policy_summary(),
         }
         inproc_stages.append("dense")
 
-    if stage == "export":
-        assert experts_dir is not None
-        cfg.validate_export_budget()
-        eff_exp_arm = validate_safe_component(
-            expert_variant if expert_variant is not None else cfg.dense.expert_arm, "expert_variant"
+    if stage == "export" or v2_atomic_all:
+        spec["inprocess_export"] = build_export_stage_spec(
+            cfg,
+            out_p=out_p,
+            v2_atomic_all=v2_atomic_all,
+            experts_dir=experts_dir,
+            job_dir=job_dir,
+            expert_variant=expert_variant,
+            ple_variant=ple_variant,
+            reuse_ple_bin=reuse_ple_bin,
+            no_reuse_ple_bin=no_reuse_ple_bin,
+            forbidden=forbidden,
+            allowed_w=allowed_w,
         )
-        eff_ple_arm = validate_safe_component(
-            ple_variant if ple_variant is not None else cfg.dense.ple_arm, "ple_variant"
-        )
-        w3_p = check_read_path(
-            check_not_tmp(experts_dir), cfg.site_allowed_read_roots, "experts_dir"
-        )
-        exp_job = check_write_dest(
-            job_dir if job_dir is not None else default_export_job_dir(out_p),
-            cfg.launch.candidate_root,
-            forbidden_roots=forbidden,
-            allowed_write_roots=allowed_w,
-        )
-        _reject_export_job_inside_out(exp_job, out_p)
-        eff_reuse = (
-            None
-            if no_reuse_ple_bin
-            else (reuse_ple_bin if reuse_ple_bin is not None else cfg.dense.ple_bin_path)
-        )
-        if eff_reuse is not None:
-            eff_reuse = str(
-                check_read_path(
-                    check_not_tmp(eff_reuse), cfg.site_allowed_read_roots, "reuse_ple_bin"
-                )
-            )
-        d_cfg = cfg.dense
-        spec["inprocess_export"] = {
-            "experts_dir": str(w3_p),
-            "job_dir": str(exp_job),
-            "out_dir": str(out_p),
-            "expert_variant": eff_exp_arm,
-            "ple_variant": eff_ple_arm,
-            "embed_bits": int(d_cfg.embed_bits),
-            "mtp_expert_bpw": float(d_cfg.mtp_expert_bpw),
-            "expert_max_k": int(d_cfg.expert_max_k),
-            "calib_seqs": int(cfg.calib.dense_calib_seqs),
-            "sequential_quant_path": bool(d_cfg.sequential_quant_path),
-            "affine_gptq": bool(d_cfg.affine_gptq),
-            "polish_scales": bool(d_cfg.polish_scales),
-            "reuse_ple_bin": eff_reuse,
-        }
         inproc_stages.append("export")
 
     if stage == "allocate" and cfg.allocation.mode == "inline":
@@ -669,6 +637,25 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if stage == "all":
+            if "inprocess_export" in spec:
+                payload = run_v2_atomic_all(
+                    cfg,
+                    spec,
+                    eff_out_dir=eff_out_dir,
+                    layers=args.layers,
+                    force=args.force,
+                    driver_mod=driver,
+                )
+                print(
+                    json.dumps(
+                        _with_public_preset(
+                            payload, resolved_preset, cfg, _cli_arm_overrides(args)
+                        ),
+                        indent=2,
+                        allow_nan=False,
+                    )
+                )
+                return 0
             sb_info = spec["inprocess_dense"]
             raw_out_p = Path(eff_out_dir).expanduser()
             raw_sb_job = (

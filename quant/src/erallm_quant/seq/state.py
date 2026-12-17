@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import math
 import os
 from collections.abc import Iterable
@@ -47,6 +48,38 @@ def _file_stat_sig(path: Path) -> str:
     return f"{path.resolve()}:{st.st_size}:{st.st_mtime_ns}"
 
 
+def resolve_norm_delta(norm_convention: Any) -> bool:
+    """Resolve RMSNorm `+1.0` offset flag from `norm_convention` (absent/plus_one_bf16 -> False, zero_centred -> True)."""
+    if norm_convention is None or norm_convention == "plus_one_bf16":
+        return False
+    if norm_convention == "zero_centred":
+        return True
+    raise ValueError(
+        f"unsupported norm_convention={norm_convention!r} (expected 'plus_one_bf16' or 'zero_centred')"
+    )
+
+
+def resolve_override_norm_delta(
+    ov_dir: Path, n_layers: int, *, default_delta: bool = False
+) -> bool:
+    """Resolve consistent RMSNorm `delta` from Stage B override `done_L*.json` markers (fail closed on mix)."""
+    seen: set[bool] = set()
+    for l_idx in range(int(n_layers)):
+        mk = ov_dir / f"done_L{l_idx:02d}.json"
+        if mk.is_file():
+            obj = json.loads(mk.read_text(encoding="utf-8"))
+            if not isinstance(obj, dict):
+                raise ValueError(f"invalid Stage B marker JSON object: {mk}")
+            seen.add(resolve_norm_delta(obj.get("norm_convention")))
+    if not seen:
+        return bool(default_delta)
+    if len(seen) > 1:
+        raise ValueError(
+            f"override_stage_b_dir {ov_dir} mixes plus_one_bf16 and zero_centred layer markers"
+        )
+    return next(iter(seen))
+
+
 @dataclass
 class SeqQuantState:
     h_q: Any
@@ -56,6 +89,7 @@ class SeqQuantState:
     q_cfg: dict[str, Any]
     q_quant: dict[str, Any]
     q_reader: capture.ShardedSafetensorsReader | None = None
+    norm_delta: bool = False
 
     def close(self) -> None:
         if self.q_reader is not None:
@@ -180,8 +214,13 @@ def init_seq_state(
     d_hid = int(q_cfg["hidden_size"])
 
     ov_dir: Path | None = None
+    base_delta = resolve_norm_delta(manifest.architecture.topology.get("norm_convention"))
+    norm_delta = base_delta
     if override_stage_b_dir is not None:
         ov_dir = check_read_path(check_not_tmp(override_stage_b_dir), roots, "override_stage_b_dir")
+        norm_delta = resolve_override_norm_delta(
+            ov_dir, int(q_cfg["num_hidden_layers"]), default_delta=base_delta
+        )
 
     q_reader = capture.ShardedSafetensorsReader.from_files(
         [base_p / s for s in shard_names], allowed_read_roots=base_roots
@@ -307,6 +346,8 @@ def init_seq_state(
                 sf_b = base_p / sf_name
                 if sf_b.is_file():
                     sb_parts.append(f"base_shard={_file_stat_sig(sf_b)}")
+        if norm_delta:
+            sb_parts.append("norm_delta=1")
         base_sig = hashlib.sha256("|".join(sb_parts).encode("utf-8")).hexdigest()[:20]
     except BaseException:
         q_reader.close()
@@ -320,6 +361,7 @@ def init_seq_state(
         q_cfg=q_cfg,
         q_quant=q_quant,
         q_reader=q_reader,
+        norm_delta=norm_delta,
     )
 
 
@@ -396,7 +438,7 @@ def capture_and_advance_layer(
             torch_mod,
             dev,
             mb=mb,
-            delta=False,
+            delta=state.norm_delta,
             use_triton=use_triton,
             advance_hidden=False,
             capture_router=w_rtr_bf16_dev,
@@ -428,7 +470,7 @@ def capture_and_advance_layer(
             torch_mod,
             dev,
             mb=mb,
-            delta=False,
+            delta=state.norm_delta,
             use_triton=use_triton,
             in_place=True,
         )

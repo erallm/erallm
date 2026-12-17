@@ -26,12 +26,15 @@ from erallm_quant.config import (
     validate_safe_component,
 )
 from erallm_quant.export import (
+    PLE_ARM_META,
     atomic_copy_file,
     atomic_write_json,
+    parse_and_verify_q4ples1_bin,
     run_stage_c_ple,
     verify_exported_checkpoint,
 )
 
+from .policy import DEFAULT_LEGACY_POLICY, DenseExportPolicy, ple_arm_for_bits
 from .stage_a import run_stage_a_experts
 from .stage_b import run_stage_b_trunk_and_assembly
 
@@ -303,12 +306,29 @@ def run_export_inprocess(
     allowed_read_roots: Iterable[str | Path] = (),
     allowed_write_roots: Iterable[str | Path] = (),
     allowed_cache_roots: Iterable[str | Path] = (),
+    policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
+    calib_override: tuple[np.ndarray, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run full native `erallm-checkpoint` v1 export in process (Stages A, B, C, manifest, Stage D)."""
     torch = require_torch()
 
     validate_safe_component(expert_arm, "expert_arm")
     validate_safe_component(ple_arm, "ple_arm")
+    if policy.ple_bits is not None:
+        exp_ple_arm = ple_arm_for_bits(policy.ple_bits)
+        if ple_arm != exp_ple_arm:
+            raise ValueError(
+                f"ple_arm={ple_arm!r} conflicts with policy.ple_bits={policy.ple_bits} (expected {exp_ple_arm!r})"
+            )
+        if reuse_ple_bin:
+            rp_pre = check_read_path(
+                check_not_tmp(reuse_ple_bin), allowed_read_roots, "reuse_ple_bin"
+            )
+            parse_and_verify_q4ples1_bin(
+                rp_pre,
+                expected_code_bits=int(PLE_ARM_META[ple_arm]["code_bits"]),
+                allowed_read_roots=allowed_read_roots,
+            )
     if isinstance(embed_bits, bool) or not isinstance(embed_bits, int) or embed_bits != 8:
         raise ValueError(f"embed_bits must be integer 8, got {embed_bits!r}")
     if isinstance(calib_seqs, bool) or not isinstance(calib_seqs, int) or calib_seqs < 0:
@@ -434,6 +454,8 @@ def run_export_inprocess(
             allowed_write_roots=allowed_write_roots,
             allowed_cache_roots=allowed_cache_roots,
             emit_manifest=bool(run_c_first),
+            policy=policy,
+            calib_override=calib_override,
         )
 
         max_active_gib = budget.max_active_non_ple_gib if budget is not None else None
@@ -470,9 +492,20 @@ def run_export_inprocess(
                 model_dir=model_p,
                 allowed_read_roots=((*allowed_read_roots, model_p) if allowed_read_roots else ()),
             )
-            topo = export.build_architecture_topology(cfg, src_cfg=src_cfg)
+            topo = export.build_architecture_topology(
+                cfg, src_cfg=src_cfg, norm_convention=policy.norm_convention
+            )
             aff_specs = export.expected_affine_specs(
-                cfg, embed_bits=int(embed_bits), mtp_layer0_dense="stq_k6"
+                cfg,
+                embed_bits=int(embed_bits),
+                mtp_layer0_dense="stq_k6",
+                trunk_codec=policy.trunk_codec,
+                trunk_group_size=policy.trunk_group_size,
+                lm_head_codec=policy.lm_head_codec,
+                lm_head_group_size=policy.lm_head_group_size,
+                bf16_prefix_layers=policy.bf16_prefix_layers,
+                aux_codec=policy.aux_codec,
+                aux_group_size=policy.aux_group_size,
             )
             man_path, man_obj = export.write_and_validate_checkpoint_manifest(
                 stage_out_p,

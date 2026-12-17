@@ -46,6 +46,13 @@ STQ_SUPPORTED_RATES: tuple[int, ...] = (32, 42, 48, 52, 56, 64, 72, 80, 96)
 NW_BY_K: dict[int, int] = dict(trellis.NW_BY_K)
 
 PLE_ARM_META: dict[str, dict[str, Any]] = {
+    "u_6p10_f6": {
+        "canon": "ours_unif_6p10",
+        "code_bits": 768,
+        "code_bytes": 96,
+        "row_bytes": 97,
+        "uniform_f": 6,
+    },
     "u_5p10_f5": {
         "canon": "ours_unif_5p10",
         "code_bits": 640,

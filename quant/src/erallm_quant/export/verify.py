@@ -243,6 +243,12 @@ def _verify_qwen4_completeness(
         raise ValueError("ModelCfg tiling invariants violated")
     if len(layer_types) != nl:
         raise ValueError(f"layer_types len {len(layer_types)} != num_hidden_layers {nl}")
+    norm_conv = tc.get("norm_convention")
+    if norm_conv not in (None, "plus_one_bf16", "zero_centred"):
+        raise ValueError(
+            f"unsupported architecture.topology.norm_convention={norm_conv!r} "
+            "(expected 'plus_one_bf16' or 'zero_centred')"
+        )
 
     tensors = manifest.tensors
     expected_keys: set[str] = set()
@@ -287,6 +293,46 @@ def _verify_qwen4_completeness(
         expected_keys.add(key)
         return int(sp.bits)
 
+    def _require_dense_matrix(key: str) -> None:
+        raw_key = f"{key}.weight"
+        sp_q = tensors.get(key)
+        sp_r = tensors.get(raw_key)
+        if sp_q is not None and sp_r is not None:
+            raise ValueError(f"{key}: cannot declare both quantized {key} and raw {raw_key}")
+        exp_kn = expected_dense_stq_kn(key, tc)
+        exp_shape = (exp_kn[1], exp_kn[0]) if exp_kn is not None else None
+        if sp_r is not None:
+            if sp_r.codec != CODEC_RAW or sp_r.dtype != "BF16":
+                raise ValueError(f"{raw_key}: expected raw BF16, got {sp_r}")
+            if exp_shape is not None and sp_r.shape != exp_shape:
+                raise ValueError(f"{raw_key}: shape {sp_r.shape} != expected {exp_shape}")
+            expected_keys.add(raw_key)
+            return
+        if sp_q is None:
+            raise KeyError(f"missing required dense tensor {key}")
+        if sp_q.codec == CODEC_TRELLIS_W15:
+            if sp_q.groups is not None or sp_q.rate_n != 96:
+                raise ValueError(f"{key}: expected dense trellis-w15 rate_n=96, got {sp_q}")
+        elif sp_q.codec == CODEC_AFFINE:
+            if sp_q.bits != 8 or sp_q.group_size != 64:
+                raise ValueError(f"{key}: expected dense affine 8-bit gs=64, got {sp_q}")
+        else:
+            raise ValueError(f"{key}: unsupported dense codec {sp_q.codec!r}")
+        if exp_shape is not None and sp_q.shape != exp_shape:
+            raise ValueError(f"{key}: shape {sp_q.shape} != expected {exp_shape}")
+        expected_keys.add(key)
+
+    def _require_aux_matrix(key: str, exp_n: int, exp_k: int, exp_gs: int) -> None:
+        raw_key = f"{key}.weight"
+        sp_q = tensors.get(key)
+        sp_r = tensors.get(raw_key)
+        if sp_q is not None and sp_r is not None:
+            raise ValueError(f"{key}: cannot declare both affine {key} and raw {raw_key}")
+        if sp_r is not None:
+            _require_raw(raw_key, "BF16", (exp_n, exp_k))
+            return
+        _require_affine(key, exp_n, exp_k, exp_gs)
+
     def _require_moe_layer(pfx: str) -> dict[str, Any]:
         g_sp = tensors.get(f"{pfx}gate_proj")
         u_sp = tensors.get(f"{pfx}up_proj")
@@ -311,15 +357,17 @@ def _verify_qwen4_completeness(
             "rates_d": [g.rate_n for g in d_sp.groups],
         }
 
-    _require_dense_k6("language_model.lm_head")
+    _require_dense_matrix("language_model.lm_head")
     emb_bits = _require_affine(
         "language_model.model.embed_tokens", vocab, d, exp_gs=64, allowed_bits=(4, 8)
     )
     _require_raw("language_model.model.hyper_connection_mixer.hc_norm.weight", "BF16", (h,))
-    _require_affine(
+    _require_aux_matrix(
         "language_model.model.hyper_connection_mixer.input_mix_weight_down", hc_lr, h, 64
     )
-    _require_affine("language_model.model.hyper_connection_mixer.input_mix_weight_up", h, hc_lr, 64)
+    _require_aux_matrix(
+        "language_model.model.hyper_connection_mixer.input_mix_weight_up", h, hc_lr, 64
+    )
 
     gdn_nv = int(tc["linear_num_value_heads"])
     gdn_dv = int(tc["linear_value_head_dim"])
@@ -335,27 +383,27 @@ def _verify_qwen4_completeness(
         for hc_n in ("attn_hyper_connection", "mlp_hyper_connection"):
             _require_raw(f"{lp}{hc_n}.hc_norm.weight", "BF16", (h,))
             _require_raw(f"{lp}{hc_n}.block_inject_weight.weight", "BF16", (hc, h))
-            _require_affine(f"{lp}{hc_n}.input_mix_weight_down", hc_lr, h, 64)
-            _require_affine(f"{lp}{hc_n}.input_mix_weight_up", h, hc_lr, 64)
+            _require_aux_matrix(f"{lp}{hc_n}.input_mix_weight_down", hc_lr, h, 64)
+            _require_aux_matrix(f"{lp}{hc_n}.input_mix_weight_up", h, hc_lr, 64)
         if layer_types[l_idx] == "linear_attention":
             for p in ("in_proj_qkv", "in_proj_z", "out_proj"):
-                _require_dense_k6(f"{lp}linear_attn.{p}")
+                _require_dense_matrix(f"{lp}linear_attn.{p}")
             for p in ("in_proj_a", "in_proj_b"):
-                _require_affine(f"{lp}linear_attn.{p}", gdn_nv, d, 128)
+                _require_aux_matrix(f"{lp}linear_attn.{p}", gdn_nv, d, 128)
             _require_raw(f"{lp}linear_attn.conv1d.weight", "BF16", (gdn_ch, gdn_ck, 1))
             _require_raw(f"{lp}linear_attn.A_log", "BF16", (gdn_nv,))
             _require_raw(f"{lp}linear_attn.dt_bias", "BF16", (gdn_nv,))
             _require_raw(f"{lp}linear_attn.norm.weight", "BF16", (gdn_dv,))
         else:
             for p in ("q_proj", "k_proj", "v_proj", "o_proj", "indexer.index_qk_proj"):
-                _require_dense_k6(f"{lp}self_attn.{p}")
+                _require_dense_matrix(f"{lp}self_attn.{p}")
             _require_raw(f"{lp}self_attn.q_norm.weight", "BF16", (qsa_hd,))
             _require_raw(f"{lp}self_attn.k_norm.weight", "BF16", (qsa_hd,))
             _require_raw(f"{lp}self_attn.indexer.q_layernorm.weight", "BF16", (idx_hd,))
             _require_raw(f"{lp}self_attn.indexer.k_layernorm.weight", "BF16", (idx_hd,))
         if (l_idx + 1) in tc.get("ple_layer_ids", []):
-            _require_affine(f"{lp}ple.key_proj", h, ple_dim, 64)
-            _require_affine(f"{lp}ple.value_proj", d, ple_dim, 64)
+            _require_aux_matrix(f"{lp}ple.key_proj", h, ple_dim, 64)
+            _require_aux_matrix(f"{lp}ple.value_proj", d, ple_dim, 64)
             _require_raw(f"{lp}ple.norm_key.weight", "BF16", (h,))
             _require_raw(f"{lp}ple.norm_query.weight", "BF16", (h,))
             _require_raw(f"{lp}ple.norm_conv.weight", "BF16", (h,))
@@ -369,7 +417,7 @@ def _verify_qwen4_completeness(
         _require_raw(f"{lp}mlp.gate.weight", "BF16", (ne, d))
         _require_raw(f"{lp}mlp.shared_expert_gate.weight", "BF16", (1, d))
         for p in ("gate_proj", "up_proj", "down_proj"):
-            _require_dense_k6(f"{lp}mlp.shared_expert.{p}")
+            _require_dense_matrix(f"{lp}mlp.shared_expert.{p}")
         mp = _require_moe_layer(f"{lp}mlp.switch_mlp.")
         moe_group_hist[mp["n_groups_g"]] = moe_group_hist.get(mp["n_groups_g"], 0) + 1
 

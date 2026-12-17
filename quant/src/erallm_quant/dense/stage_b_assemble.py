@@ -16,6 +16,8 @@ from erallm_quant.export import (
     read_all_tensors_raw,
 )
 
+from .policy import DEFAULT_LEGACY_POLICY, DenseExportPolicy
+
 
 def _compute_stage_b_resume_sigs(
     *,
@@ -44,13 +46,17 @@ def _compute_stage_b_resume_sigs(
     stage_a_all_sig: str | None,
     ple_bin_sig: str | None,
     ple_strict_sig: str | None,
+    policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
 ) -> tuple[list[str | None], str | None, list[str], str, str]:
     layer_upstream_sigs: list[str | None] = [None] * n_layers
     root_upstream_sig: str | None = None
+    pol_global_tag = (
+        f"|pol={policy.root_policy_sig()}" if policy.root_policy_sig() is not None else ""
+    )
     if sequential_quant_path:
         cur_sig = hashlib.sha256(
             f"embed={embed_bits}|ple={ple_bin_sig}|cal={calib_selector}:{eff_calib_seqs}:{calib_digest}"
-            f"|folded={source_norms_already_folded}|gptq={affine_gptq}|pol={polish_scales}".encode()
+            f"|folded={source_norms_already_folded}|gptq={affine_gptq}|pol={polish_scales}{pol_global_tag}".encode()
         ).hexdigest()[:16]
         for l_idx in range(n_layers):
             layer_upstream_sigs[l_idx] = cur_sig
@@ -60,8 +66,10 @@ def _compute_stage_b_resume_sigs(
                 if l_cs_used
                 else "none"
             )
+            l_pol_sig = policy.layer_policy_sig(l_idx)
+            l_pol_tag = f"|lpol={l_pol_sig}" if l_pol_sig is not None else ""
             cur_sig = hashlib.sha256(
-                f"{cur_sig}|L{l_idx:02d}|perm={perm_shas[l_idx]}|sa={stage_a_sigs[l_idx]}|cs={l_cs_str}".encode()
+                f"{cur_sig}|L{l_idx:02d}|perm={perm_shas[l_idx]}|sa={stage_a_sigs[l_idx]}|cs={l_cs_str}{l_pol_tag}".encode()
             ).hexdigest()[:16]
         root_upstream_sig = cur_sig
 
@@ -97,12 +105,18 @@ def _compute_stage_b_resume_sigs(
                     "stage_a_sig": (stage_a_sigs[l_idx] if sequential_quant_path else None),
                     "upstream_sig": layer_upstream_sigs[l_idx],
                     "ple_strict_sig": ple_strict_sig,
+                    **(
+                        {"policy_sig": policy.layer_policy_sig(l_idx)}
+                        if policy.layer_policy_sig(l_idx) is not None
+                        else {}
+                    ),
                 },
                 sort_keys=True,
             ).encode()
         ).hexdigest()[:20]
         for l_idx in range(n_layers)
     ]
+    root_pol = policy.root_policy_sig()
     root_codec_sig = hashlib.sha256(
         json.dumps(
             {
@@ -131,10 +145,12 @@ def _compute_stage_b_resume_sigs(
                 "stage_a_all_sig": (stage_a_all_sig if sequential_quant_path else None),
                 "upstream_sig": root_upstream_sig,
                 "ple_strict_sig": ple_strict_sig,
+                **({"policy_sig": root_pol} if root_pol is not None else {}),
             },
             sort_keys=True,
         ).encode()
     ).hexdigest()[:20]
+    mtp_pol = policy.mtp_policy_sig()
     mtp_codec_sig = hashlib.sha256(
         json.dumps(
             {
@@ -144,6 +160,7 @@ def _compute_stage_b_resume_sigs(
                 "mtp_expert_bpw": float(mtp_expert_bpw),
                 "mtp_layer0_dense": str(mtp_layer0_dense),
                 "source_norms_already_folded": bool(source_norms_already_folded),
+                **({"policy_sig": mtp_pol} if mtp_pol is not None else {}),
             },
             sort_keys=True,
         ).encode()
@@ -171,6 +188,7 @@ def _assemble_stage_b_shards(
     allowed_read_roots: Iterable[str | Path],
     allowed_write_roots: Iterable[str | Path],
     writer_cls: Any,
+    policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
     od = export._check_write_roots(Path(out_dir), allowed_write_roots)
     shard_meta = {"format": "pt", "codec": CODEC_ID}
@@ -226,9 +244,20 @@ def _assemble_stage_b_shards(
     manifest_info: dict[str, Any] | None = None
     if emit_manifest:
         arch_id = str(src_cfg.get("model_type") or cfg.get("model_type") or "erallm_moe")
-        topo = export.build_architecture_topology(cfg, src_cfg=src_cfg)
+        topo = export.build_architecture_topology(
+            cfg, src_cfg=src_cfg, norm_convention=policy.norm_convention
+        )
         aff_specs = export.expected_affine_specs(
-            cfg, embed_bits=int(embed_bits), mtp_layer0_dense=str(mtp_layer0_dense)
+            cfg,
+            embed_bits=int(embed_bits),
+            mtp_layer0_dense=str(mtp_layer0_dense),
+            trunk_codec=policy.trunk_codec,
+            trunk_group_size=policy.trunk_group_size,
+            lm_head_codec=policy.lm_head_codec,
+            lm_head_group_size=policy.lm_head_group_size,
+            bf16_prefix_layers=policy.bf16_prefix_layers,
+            aux_codec=policy.aux_codec,
+            aux_group_size=policy.aux_group_size,
         )
         man_path, man_obj = export.write_and_validate_checkpoint_manifest(
             od,

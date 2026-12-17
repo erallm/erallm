@@ -443,7 +443,7 @@ def _advance_seq_quant_layer(
         torch_mod,
         dev,
         mb=4,
-        delta=False,
+        delta=seq_state.norm_delta,
         use_triton=use_tr,
         in_place=True,
     )

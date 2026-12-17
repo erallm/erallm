@@ -36,6 +36,7 @@ from erallm_quant.config import (
     validate_safe_component,
 )
 
+from .calib_wiring import load_expert_calib_bundle
 from .env_lock import (
     _STATE_MMAP_THRESHOLD_BYTES,
     _atomic_write_json,
@@ -242,8 +243,9 @@ def run_experts(
         )
 
         # Calibration selection
-        if calib_override is not None:
-            seqs_ordered, offs, cal_audit = calib_override
+        eff_cal_ov = calib_override or load_expert_calib_bundle(cfg, pub_npz, allowed_r)
+        if eff_cal_ov is not None:
+            seqs_ordered, offs, cal_audit = eff_cal_ov
         else:
             seqs_ordered, offs, cal_audit = calib.select_calib_sequences_domain_ordered(
                 infra_dir,

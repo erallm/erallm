@@ -282,6 +282,8 @@ def dequant_exported_dense_or_affine(
                 tr, su, sv, torch_mod, device, col_chunk=col_chunk, cache=stq_cache
             )
         return decode_stq_u16_matrix_bf16_u16_cpu(tr, su, sv)
+    if f"{base}.scales" not in reader.weight_map and f"{base}.biases" not in reader.weight_map:
+        return reader.read_tensor(f"{base}.weight", "BF16")
     w = reader.read_tensor(f"{base}.weight", "U32")
     sc = reader.read_tensor(f"{base}.scales", "BF16")
     bi = reader.read_tensor(f"{base}.biases", "BF16")

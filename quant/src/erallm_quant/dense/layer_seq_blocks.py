@@ -10,8 +10,8 @@ import numpy as np
 from erallm_quant import capture
 from erallm_quant.export import tensor_entry
 
-from .quant_ops import quantize_matrix_stq_trellis
-from .resume_io import _maybe_fold_norm, _pack_affine_dict, _pack_stq_dict
+from .policy import emit_aux_matrix, emit_trunk_matrix
+from .resume_io import _maybe_fold_norm
 
 
 def _export_seq_layer_ple(
@@ -31,9 +31,12 @@ def _export_seq_layer_ple(
     dec_aff_dev: Callable[[dict[str, Any], int, int], Any],
     tensors: dict[str, tuple[str, list[int], bytes]],
     gptq_ratios: dict[str, float],
+    aux_codec: str = "affine",
+    aux_gs: int = 64,
+    norm_convention: str = "plus_one_bf16",
 ) -> dict[str, Any] | None:
     H_ple = None
-    if affine_gptq and ple_u16 is not None:
+    if aux_codec == "affine" and affine_gptq and ple_u16 is not None:
         ple_d = int(ple_u16.shape[-1])
         H_ple = torch_mod.zeros((ple_d, ple_d), dtype=torch_mod.float64, device=dev_t)
         n_pt = 0
@@ -47,30 +50,34 @@ def _export_seq_layer_ple(
             n_pt += int(pb.shape[0])
             del pb
         H_ple /= max(float(n_pt), 1.0)
-    pk = _pack_affine_dict(
+    key_dev = emit_aux_matrix(
         tensors,
         f"{tpfx}ple.key_proj",
         src_fn("ple.key_proj.weight"),
-        bits=8,
-        gs=64,
+        codec=aux_codec,
+        gs=aux_gs,
+        affine_gptq=affine_gptq,
         H_orig=H_ple,
         torch_mod=torch_mod,
         device=dev_t,
+        dec_aff_dev=(dec_aff_dev if ple_u16 is not None else None),
+        gptq_ratios=gptq_ratios,
+        ratio_key="ple.key_proj",
     )
-    pv = _pack_affine_dict(
+    val_dev = emit_aux_matrix(
         tensors,
         f"{tpfx}ple.value_proj",
         src_fn("ple.value_proj.weight"),
-        bits=8,
-        gs=64,
+        codec=aux_codec,
+        gs=aux_gs,
+        affine_gptq=affine_gptq,
         H_orig=H_ple,
         torch_mod=torch_mod,
         device=dev_t,
+        dec_aff_dev=(dec_aff_dev if ple_u16 is not None else None),
+        gptq_ratios=gptq_ratios,
+        ratio_key="ple.value_proj",
     )
-    if "gptq_h_ratio" in pk:
-        gptq_ratios["ple.key_proj"] = float(pk["gptq_h_ratio"])
-    if "gptq_h_ratio" in pv:
-        gptq_ratios["ple.value_proj"] = float(pv["gptq_h_ratio"])
     del H_ple
 
     ple_norms_dev: dict[str, Any] = {}
@@ -80,7 +87,9 @@ def _export_seq_layer_ple(
         ("ple.norm_conv.weight", "norm_conv"),
     ):
         tk_norm = f"{tpfx}{nrel}"
-        folded_n = _maybe_fold_norm(src_fn(nrel), tk_norm, source_norms_already_folded)
+        folded_n = _maybe_fold_norm(
+            src_fn(nrel), tk_norm, source_norms_already_folded, norm_convention=norm_convention
+        )
         tensors[tk_norm] = tensor_entry(folded_n, "BF16")
         ple_norms_dev[short_k] = capture._u16_to_bf16_tensor(folded_n, torch_mod, dev_t).float()
     pcw = src_fn("ple.conv1d.weight")
@@ -111,8 +120,8 @@ def _export_seq_layer_ple(
     ple_dev_q: dict[str, Any] | None = None
     if ple_u16 is not None:
         ple_dev_q = {
-            "key_proj": dec_aff_dev(pk, 8, 64),
-            "value_proj": dec_aff_dev(pv, 8, 64),
+            "key_proj": key_dev,
+            "value_proj": val_dev,
             "conv1d": capture._u16_to_bf16_tensor(pcw_packed, torch_mod, dev_t).float(),
             **ple_norms_dev,
         }
@@ -155,46 +164,58 @@ def _export_seq_layer_mixer(
     cs_summary: dict[str, Any],
     polish_summary: dict[str, Any],
     gptq_ratios: dict[str, float],
+    trunk_codec: str = "trellis-w15",
+    trunk_gs: int = 64,
+    aux_codec: str = "affine",
+    norm_convention: str = "plus_one_bf16",
 ) -> dict[str, Any]:
+    norm_delta = norm_convention == "zero_centred"
     wmix_q: dict[str, Any] = {}
     if is_linear:
         for proj in ("in_proj_qkv", "in_proj_z"):
             tbase = f"{tpfx}linear_attn.{proj}"
             fk = f"linear_attn.{proj}"
-            q = quantize_matrix_stq_trellis(
-                src_fn(f"linear_attn.{proj}.weight"),
+            w_dev, _ = emit_trunk_matrix(
+                tensors,
                 tbase,
-                qz_k6,
-                torch_mod,
-                dev_t,
+                fk,
+                src_fn(f"linear_attn.{proj}.weight"),
+                codec=trunk_codec,
+                gs=trunk_gs,
+                qz_k6=qz_k6,
+                torch_mod=torch_mod,
+                device=dev_t,
                 H_orig=H_xa,
                 out_fisher=f_for_fn(fk),
                 cs_eps=cs_eps,
                 cs_mode=cs_mode,
                 cs_max_block_rms=cs_max_block_rms,
                 polish_scales=polish_scales,
+                affine_gptq=affine_gptq,
+                dec_stq_dev=dec_stq_dev,
+                dec_aff_dev=dec_aff_dev,
+                sqnrs=sqnrs,
+                cs_summary=cs_summary,
+                polish_summary=polish_summary,
+                gptq_ratios=gptq_ratios,
+                return_dev=True,
             )
-            _pack_stq_dict(tensors, tbase, q)
-            sqnrs[fk] = q["sqnr_db"]
-            if q.get("cs_stats") is not None:
-                cs_summary[fk] = q["cs_stats"]
-            if q.get("polish_stats") is not None:
-                polish_summary[fk] = q["polish_stats"]
-            wmix_q[proj] = dec_stq_dev(q)
+            wmix_q[proj] = w_dev
         for proj in ("in_proj_a", "in_proj_b"):
-            p_ab = _pack_affine_dict(
+            wmix_q[proj] = emit_aux_matrix(
                 tensors,
                 f"{tpfx}linear_attn.{proj}",
                 src_fn(f"linear_attn.{proj}.weight"),
-                bits=8,
+                codec=aux_codec,
                 gs=128,
-                H_orig=(H_xa if affine_gptq else None),
+                affine_gptq=affine_gptq,
+                H_orig=H_xa,
                 torch_mod=torch_mod,
                 device=dev_t,
+                dec_aff_dev=dec_aff_dev,
+                gptq_ratios=gptq_ratios,
+                ratio_key=f"linear_attn.{proj}",
             )
-            if "gptq_h_ratio" in p_ab:
-                gptq_ratios[f"linear_attn.{proj}"] = float(p_ab["gptq_h_ratio"])
-            wmix_q[proj] = dec_aff_dev(p_ab, 8, 128)
         del H_xa
 
         cw = src_fn("linear_attn.conv1d.weight")
@@ -224,7 +245,7 @@ def _export_seq_layer_mixer(
         for i0 in range(0, n_seq, mb):
             hb = hb_mb_fn(i0, min(i0 + mb, n_seq), ple_dev_q)
             xa, _ = capture.hc_forward(
-                hb, ha_norm_dev, ha_dn_q, ha_up_q, ha_inj_dev, cfg, delta=False
+                hb, ha_norm_dev, ha_dn_q, ha_up_q, ha_inj_dev, cfg, delta=norm_delta
             )
             bsz_b, sl_b, _ = xa.shape
             mixed_qkv = (xa.bfloat16() @ wmix_q["in_proj_qkv"].T).float()
@@ -265,52 +286,64 @@ def _export_seq_layer_mixer(
 
         fk = "linear_attn.out_proj"
         tbase = f"{tpfx}{fk}"
-        q_out = quantize_matrix_stq_trellis(
-            src_fn(f"{fk}.weight"),
+        w_out, _ = emit_trunk_matrix(
+            tensors,
             tbase,
-            qz_k6,
-            torch_mod,
-            dev_t,
+            fk,
+            src_fn(f"{fk}.weight"),
+            codec=trunk_codec,
+            gs=trunk_gs,
+            qz_k6=qz_k6,
+            torch_mod=torch_mod,
+            device=dev_t,
             H_orig=H_out,
             out_fisher=f_for_fn(fk),
             cs_eps=cs_eps,
             cs_mode=cs_mode,
             cs_max_block_rms=cs_max_block_rms,
             polish_scales=polish_scales,
+            affine_gptq=affine_gptq,
+            dec_stq_dev=dec_stq_dev,
+            dec_aff_dev=dec_aff_dev,
+            sqnrs=sqnrs,
+            cs_summary=cs_summary,
+            polish_summary=polish_summary,
+            gptq_ratios=gptq_ratios,
+            return_dev=True,
         )
-        _pack_stq_dict(tensors, tbase, q_out)
-        sqnrs[fk] = q_out["sqnr_db"]
-        if q_out.get("cs_stats") is not None:
-            cs_summary[fk] = q_out["cs_stats"]
-        if q_out.get("polish_stats") is not None:
-            polish_summary[fk] = q_out["polish_stats"]
-        wmix_q["out_proj"] = dec_stq_dev(q_out)
+        wmix_q["out_proj"] = w_out
         del H_out
     else:
         for proj in ("q_proj", "k_proj", "v_proj", "indexer.index_qk_proj"):
             tbase = f"{tpfx}self_attn.{proj}"
             fk = f"self_attn.{proj}"
-            q = quantize_matrix_stq_trellis(
-                src_fn(f"self_attn.{proj}.weight"),
+            w_dev, _ = emit_trunk_matrix(
+                tensors,
                 tbase,
-                qz_k6,
-                torch_mod,
-                dev_t,
+                fk,
+                src_fn(f"self_attn.{proj}.weight"),
+                codec=trunk_codec,
+                gs=trunk_gs,
+                qz_k6=qz_k6,
+                torch_mod=torch_mod,
+                device=dev_t,
                 H_orig=H_xa,
                 out_fisher=f_for_fn(fk, optional=(proj == "indexer.index_qk_proj")),
                 cs_eps=cs_eps,
                 cs_mode=cs_mode,
                 cs_max_block_rms=cs_max_block_rms,
                 polish_scales=polish_scales,
+                affine_gptq=affine_gptq,
+                dec_stq_dev=dec_stq_dev,
+                dec_aff_dev=dec_aff_dev,
+                sqnrs=sqnrs,
+                cs_summary=cs_summary,
+                polish_summary=polish_summary,
+                gptq_ratios=gptq_ratios,
+                return_dev=(proj in ("q_proj", "k_proj", "v_proj")),
             )
-            _pack_stq_dict(tensors, tbase, q)
-            sqnrs[fk] = q["sqnr_db"]
-            if q.get("cs_stats") is not None:
-                cs_summary[fk] = q["cs_stats"]
-            if q.get("polish_stats") is not None:
-                polish_summary[fk] = q["polish_stats"]
             if proj in ("q_proj", "k_proj", "v_proj"):
-                wmix_q[proj] = dec_stq_dev(q)
+                wmix_q[proj] = w_dev
         del H_xa
 
         for nrel in (
@@ -320,7 +353,9 @@ def _export_seq_layer_mixer(
             "self_attn.indexer.k_layernorm.weight",
         ):
             tk_norm = f"{tpfx}{nrel}"
-            folded_n = _maybe_fold_norm(src_fn(nrel), tk_norm, source_norms_already_folded)
+            folded_n = _maybe_fold_norm(
+                src_fn(nrel), tk_norm, source_norms_already_folded, norm_convention=norm_convention
+            )
             tensors[tk_norm] = tensor_entry(folded_n, "BF16")
             if nrel == "self_attn.q_norm.weight":
                 wmix_q["q_norm"] = capture._u16_to_bf16_tensor(folded_n, torch_mod, dev_t).float()
@@ -342,12 +377,14 @@ def _export_seq_layer_mixer(
         for i0 in range(0, n_seq, mb):
             hb = hb_mb_fn(i0, min(i0 + mb, n_seq), ple_dev_q)
             xa, _ = capture.hc_forward(
-                hb, ha_norm_dev, ha_dn_q, ha_up_q, ha_inj_dev, cfg, delta=False
+                hb, ha_norm_dev, ha_dn_q, ha_up_q, ha_inj_dev, cfg, delta=norm_delta
             )
             bsz_b, sl_b, _ = xa.shape
             qp = (xa.bfloat16() @ wmix_q["q_proj"].T).float().reshape(bsz_b, sl_b, nq, 2 * hd)
             queries = capture.apply_partial_rope(
-                capture.rms1p(qp[..., :hd], wmix_q["q_norm"], eps, delta=False).transpose(1, 2),
+                capture.rms1p(qp[..., :hd], wmix_q["q_norm"], eps, delta=norm_delta).transpose(
+                    1, 2
+                ),
                 rot_dim,
                 theta,
             )
@@ -357,7 +394,7 @@ def _export_seq_layer_mixer(
                     (xa.bfloat16() @ wmix_q["k_proj"].T).float().reshape(bsz_b, sl_b, nkv, hd),
                     wmix_q["k_norm"],
                     eps,
-                    delta=False,
+                    delta=norm_delta,
                 ).transpose(1, 2),
                 rot_dim,
                 theta,
@@ -384,25 +421,31 @@ def _export_seq_layer_mixer(
 
         fk = "self_attn.o_proj"
         tbase = f"{tpfx}{fk}"
-        q_out = quantize_matrix_stq_trellis(
-            src_fn(f"{fk}.weight"),
+        w_out, _ = emit_trunk_matrix(
+            tensors,
             tbase,
-            qz_k6,
-            torch_mod,
-            dev_t,
+            fk,
+            src_fn(f"{fk}.weight"),
+            codec=trunk_codec,
+            gs=trunk_gs,
+            qz_k6=qz_k6,
+            torch_mod=torch_mod,
+            device=dev_t,
             H_orig=H_out,
             out_fisher=f_for_fn(fk),
             cs_eps=cs_eps,
             cs_mode=cs_mode,
             cs_max_block_rms=cs_max_block_rms,
             polish_scales=polish_scales,
+            affine_gptq=affine_gptq,
+            dec_stq_dev=dec_stq_dev,
+            dec_aff_dev=dec_aff_dev,
+            sqnrs=sqnrs,
+            cs_summary=cs_summary,
+            polish_summary=polish_summary,
+            gptq_ratios=gptq_ratios,
+            return_dev=True,
         )
-        _pack_stq_dict(tensors, tbase, q_out)
-        sqnrs[fk] = q_out["sqnr_db"]
-        if q_out.get("cs_stats") is not None:
-            cs_summary[fk] = q_out["cs_stats"]
-        if q_out.get("polish_stats") is not None:
-            polish_summary[fk] = q_out["polish_stats"]
-        wmix_q["o_proj"] = dec_stq_dev(q_out)
+        wmix_q["o_proj"] = w_out
         del H_out
     return wmix_q

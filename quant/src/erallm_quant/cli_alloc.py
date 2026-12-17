@@ -21,7 +21,9 @@ from erallm_quant.config import (
     check_read_path,
     check_write_dest,
     check_write_path_strict,
+    default_export_job_dir,
     find_forbidden_public_terms,
+    validate_safe_component,
 )
 
 
@@ -399,6 +401,7 @@ def _public_bpw_dry_run_spec(
             "cs_eps": raw_sb["cs_eps"],
             "cs_max_block_rms": raw_sb["cs_max_block_rms"],
             "dense_fisher_configured": bool(raw_sb.get("dense_fisher_npz")),
+            **({"policy": raw_sb["policy"]} if "policy" in raw_sb else {}),
         }
     if "inprocess_export" in spec:
         raw_ex = spec["inprocess_export"]
@@ -416,6 +419,7 @@ def _public_bpw_dry_run_spec(
             "affine_gptq": raw_ex["affine_gptq"],
             "polish_scales": raw_ex["polish_scales"],
             "reuse_ple_configured": bool(raw_ex.get("reuse_ple_bin")),
+            **({"policy": raw_ex["policy"]} if "policy" in raw_ex else {}),
         }
     if "inprocess_allocate" in spec:
         raw_al = spec["inprocess_allocate"]
@@ -510,3 +514,130 @@ def build_plan(
     if cfg.inline_needs_non_orig_pass():
         plan["inprocess_allocate"] = True
     return plan
+
+
+def build_export_stage_spec(
+    cfg: RecipeConfig,
+    *,
+    out_p: Path,
+    v2_atomic_all: bool,
+    experts_dir: str | Path | None,
+    job_dir: str | Path | None,
+    expert_variant: str | None,
+    ple_variant: str | None,
+    reuse_ple_bin: str | Path | None,
+    no_reuse_ple_bin: bool,
+    forbidden: tuple[Path, ...],
+    allowed_w: tuple[str, ...],
+) -> dict[str, Any]:
+    """Build and path-validate `inprocess_export` launch spec for `export` or v2 atomic `all`."""
+    cfg.validate_export_budget()
+    eff_exp_arm = validate_safe_component(
+        expert_variant if expert_variant is not None else cfg.dense.expert_arm, "expert_variant"
+    )
+    eff_ple_arm = validate_safe_component(
+        ple_variant if ple_variant is not None else cfg.dense.ple_arm, "ple_variant"
+    )
+    exp_job = check_write_dest(
+        job_dir if job_dir is not None else default_export_job_dir(out_p),
+        cfg.launch.candidate_root,
+        forbidden_roots=forbidden,
+        allowed_write_roots=allowed_w,
+    )
+    _reject_export_job_inside_out(exp_job, out_p)
+    if v2_atomic_all:
+        w3_p = check_write_dest(
+            exp_job / "experts",
+            cfg.launch.candidate_root,
+            forbidden_roots=forbidden,
+            allowed_write_roots=allowed_w,
+        )
+    else:
+        assert experts_dir is not None
+        w3_p = check_read_path(
+            check_not_tmp(experts_dir), cfg.site_allowed_read_roots, "experts_dir"
+        )
+    eff_reuse = (
+        None
+        if no_reuse_ple_bin
+        else (reuse_ple_bin if reuse_ple_bin is not None else cfg.dense.ple_bin_path)
+    )
+    if eff_reuse is not None:
+        eff_reuse = str(
+            check_read_path(check_not_tmp(eff_reuse), cfg.site_allowed_read_roots, "reuse_ple_bin")
+        )
+    d_cfg = cfg.dense
+    return {
+        "experts_dir": str(w3_p),
+        "job_dir": str(exp_job),
+        "out_dir": str(out_p),
+        "expert_variant": eff_exp_arm,
+        "ple_variant": eff_ple_arm,
+        "embed_bits": int(d_cfg.embed_bits),
+        "mtp_expert_bpw": float(d_cfg.mtp_expert_bpw),
+        "expert_max_k": int(d_cfg.expert_max_k),
+        "calib_seqs": int(cfg.calib.dense_calib_seqs),
+        "sequential_quant_path": bool(d_cfg.sequential_quant_path),
+        "affine_gptq": bool(d_cfg.affine_gptq),
+        "polish_scales": bool(d_cfg.polish_scales),
+        "reuse_ple_bin": eff_reuse,
+        "policy": cfg.policy_summary(),
+    }
+
+
+def run_v2_atomic_all(
+    cfg: RecipeConfig,
+    spec: dict[str, Any],
+    *,
+    eff_out_dir: str | Path,
+    layers: str | None,
+    force: bool,
+    driver_mod: Any,
+) -> dict[str, Any]:
+    """Execute unified schema_version=2 atomic `--stage all` (experts/repack -> export) under one lock."""
+    ex_info = spec["inprocess_export"]
+    exp_dir = Path(ex_info["experts_dir"])
+    exp_job = Path(ex_info["job_dir"])
+    ran_inproc: list[str] = []
+    backends_all: dict[str, int] = {}
+    with driver_mod.acquire_site_lock(cfg):
+        if cfg.allocation.mode == "inline":
+            res_e = driver_mod.run_experts(
+                cfg,
+                out_dir=exp_dir,
+                layers=layers,
+                arm_name=cfg.dense.expert_arm,
+                force=force,
+                acquire_lock=False,
+            )
+            ran_inproc.append("experts")
+            backends_all = _merge_backends(backends_all, res_e["backends"])
+        else:
+            res_r = driver_mod.run_repack(
+                cfg,
+                out_dir=exp_dir,
+                layers=layers,
+                arm_name=cfg.dense.expert_arm,
+                acquire_lock=False,
+            )
+            ran_inproc.append("allocate")
+            backends_all = _merge_backends(backends_all, res_r["backends"])
+        res_ex = driver_mod.run_export(
+            cfg,
+            wave3_experts_dir=exp_dir,
+            out_dir=eff_out_dir,
+            job_dir=exp_job,
+            acquire_lock=False,
+            force=force,
+        )
+        ran_inproc.append("export")
+        backends_all = _merge_backends(backends_all, res_ex["backends"])
+    return {
+        "ok": True,
+        "fingerprint": cfg.fingerprint(),
+        "allocation_mode": cfg.allocation.mode,
+        "stages": ran_inproc,
+        "out_dir": ex_info["out_dir"],
+        "verdict": res_ex["stage_d"]["verdict"],
+        "backends": backends_all,
+    }

@@ -135,17 +135,17 @@ def _write_calib_bundle(
 def test_unified_policy_table_golden_points_and_monotonicity() -> None:
     """All 4 operating points resolve deterministically with monotonic bytes, PLE bits, and u_ref."""
     expected = [
-        (3.3, "3.3bpw", 3, "trellis-w15", 0, GRID_9PAIR_GU2TO4_DN2TO4, 2384, 3.0),
-        (4.2, "4.2bpw", 4, "trellis-w15", 0, GRID_5PAIR_GU4TO5_DN4TO6, 3136, 4.0),
-        (5.1, "5.1bpw", 5, "affine", 6, GRID_5PAIR_GU4TO5_DN4TO6, 3584, 4.0),
-        (6.1, "6.1bpw", 6, "affine", 6, GRID_4PAIR_GU5TO6_DN5TO6, 4480, 5.0),
+        (3.3, "3.3bpw", 3, "trellis-w15", "affine", 0, GRID_9PAIR_GU2TO4_DN2TO4, 2384, 3.0),
+        (4.2, "4.2bpw", 4, "trellis-w15", "affine", 0, GRID_5PAIR_GU4TO5_DN4TO6, 3136, 4.0),
+        (5.1, "5.1bpw", 5, "affine", "raw", 6, GRID_5PAIR_GU4TO5_DN4TO6, 3584, 4.0),
+        (6.1, "6.1bpw", 6, "affine", "raw", 6, GRID_4PAIR_GU5TO6_DN5TO6, 4480, 5.0),
     ]
     assert len(UNIFIED_POLICY_TABLE) == 4
     prev_total = 0
     prev_ple = 0
     prev_uref = 0
     fps: set[str] = set()
-    for bpw, var, ple_b, codec, prefix_l, alloc_grid, u_ref, mtp in expected:
+    for bpw, var, ple_b, codec, aux_c, prefix_l, alloc_grid, u_ref, mtp in expected:
         rec = resolve_recipe(bpw)
         assert rec.schema_version == UNIFIED_SCHEMA_VERSION
         assert rec.variant == var
@@ -153,7 +153,7 @@ def test_unified_policy_table_golden_points_and_monotonicity() -> None:
         assert rec.ple_bits == ple_b
         assert rec.trunk_codec == codec
         assert rec.lm_head_codec == codec
-        assert rec.aux_codec == "affine"
+        assert rec.aux_codec == aux_c
         assert rec.bf16_prefix_layers == prefix_l
         assert rec.allocation_pair_grid == alloc_grid
         assert rec.u_ref == u_ref
@@ -354,21 +354,24 @@ def test_schema_v1_strict_and_v2_validation_and_run_block(
     assert find_forbidden_public_terms(json.dumps(plan_out["policy"])) == []
 
     for stage in ("experts", "dense", "all"):
-        with pytest.raises(ValueError, match="schema_version=2 execution is not yet supported"):
-            cli.main(
-                [
-                    "run",
-                    "--config",
-                    str(cfg_v2_file),
-                    "--site",
-                    str(site_p),
-                    "--out-dir",
-                    str(Path(sv["candidate_root"]) / f"v2_{stage}"),
-                    "--stage",
-                    stage,
-                    "--dry-run",
-                ]
-            )
+        rc = cli.main(
+            [
+                "run",
+                "--config",
+                str(cfg_v2_file),
+                "--site",
+                str(site_p),
+                "--out-dir",
+                str(Path(sv["candidate_root"]) / f"v2_{stage}"),
+                "--stage",
+                stage,
+                "--dry-run",
+            ]
+        )
+        assert rc == 0
+        run_out = json.loads(capsys.readouterr().out)
+        if stage in ("dense", "all"):
+            assert run_out["inprocess_dense"]["policy"] == val_out["policy"]
 
 
 def test_calib_bundle_validation_decontamination_and_security(tmp_path: Path) -> None:

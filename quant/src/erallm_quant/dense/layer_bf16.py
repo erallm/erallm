@@ -16,12 +16,10 @@ from erallm_quant.export import (
     write_safetensors_atomic,
 )
 
-from .quant_ops import quantize_matrix_stq_trellis
+from .policy import DEFAULT_LEGACY_POLICY, DenseExportPolicy, emit_aux_matrix, emit_trunk_matrix
 from .resume_io import (
     _is_stage_b_layer_valid,
     _maybe_fold_norm,
-    _pack_affine_dict,
-    _pack_stq_dict,
     _read_source_bf16_u16,
     _stage_b_fisher_digest,
     _write_stage_b_sidecar,
@@ -60,6 +58,7 @@ def _export_single_main_layer_stage_b(
     bf16_sig: str | None = None,
     codec_sig: str | None = None,
     allowed_write_roots: Iterable[str | Path] = (),
+    policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
 ) -> dict[str, Any]:
     """Quantize and stage all non-routed-expert tensors for main layer `layer_idx` (BF16-path mode)."""
     out_st = stage_b_dir / f"dense_L{layer_idx:02d}.safetensors"
@@ -116,61 +115,69 @@ def _export_single_main_layer_stage_b(
     def _src(rel: str) -> np.ndarray:
         return _read_source_bf16_u16(reader, (spfx + rel, tpfx + rel))
 
+    l_trunk = policy.layer_trunk_codec(layer_idx)
+    l_aux = policy.layer_aux_codec(layer_idx)
+    norm_conv = policy.norm_convention
+
     for hc_name in ("attn_hyper_connection", "mlp_hyper_connection"):
         t_hc_norm = f"{tpfx}{hc_name}.hc_norm.weight"
         tensors[t_hc_norm] = tensor_entry(
             _maybe_fold_norm(
-                _src(f"{hc_name}.hc_norm.weight"), t_hc_norm, source_norms_already_folded
+                _src(f"{hc_name}.hc_norm.weight"),
+                t_hc_norm,
+                source_norms_already_folded,
+                norm_convention=norm_conv,
             ),
             "BF16",
         )
         tensors[f"{tpfx}{hc_name}.block_inject_weight.weight"] = tensor_entry(
             _src(f"{hc_name}.block_inject_weight.weight"), "BF16"
         )
-        _pack_affine_dict(
+        emit_aux_matrix(
             tensors,
             f"{tpfx}{hc_name}.input_mix_weight_down",
             _src(f"{hc_name}.input_mix_weight_down.weight"),
-            bits=8,
-            gs=64,
+            codec=l_aux,
+            gs=policy.aux_group_size,
         )
-        _pack_affine_dict(
+        emit_aux_matrix(
             tensors,
             f"{tpfx}{hc_name}.input_mix_weight_up",
             _src(f"{hc_name}.input_mix_weight_up.weight"),
-            bits=8,
-            gs=64,
+            codec=l_aux,
+            gs=policy.aux_group_size,
         )
 
     if is_linear:
         for proj, h_key in (("in_proj_qkv", "xa"), ("in_proj_z", "xa"), ("out_proj", "out")):
             tbase = f"{tpfx}linear_attn.{proj}"
             fk = f"linear_attn.{proj}"
-            q = quantize_matrix_stq_trellis(
-                _src(f"linear_attn.{proj}.weight"),
+            emit_trunk_matrix(
+                tensors,
                 tbase,
-                qz_k6,
-                torch_mod,
-                device,
+                fk,
+                _src(f"linear_attn.{proj}.weight"),
+                codec=l_trunk,
+                gs=policy.trunk_group_size,
+                qz_k6=qz_k6,
+                torch_mod=torch_mod,
+                device=device,
                 H_orig=(hess[h_key] if hess is not None else None),
                 out_fisher=_f_for(fk),
                 cs_eps=cs_eps,
                 cs_mode=cs_mode,
                 cs_max_block_rms=cs_max_block_rms,
                 polish_scales=polish_scales,
+                sqnrs=sqnrs,
+                cs_summary=cs_summary,
+                polish_summary=polish_summary,
             )
-            _pack_stq_dict(tensors, tbase, q)
-            sqnrs[fk] = q["sqnr_db"]
-            if q.get("cs_stats") is not None:
-                cs_summary[fk] = q["cs_stats"]
-            if q.get("polish_stats") is not None:
-                polish_summary[fk] = q["polish_stats"]
         for proj in ("in_proj_a", "in_proj_b"):
-            _pack_affine_dict(
+            emit_aux_matrix(
                 tensors,
                 f"{tpfx}linear_attn.{proj}",
                 _src(f"linear_attn.{proj}.weight"),
-                bits=8,
+                codec=l_aux,
                 gs=128,
             )
         cw = _src("linear_attn.conv1d.weight")
@@ -195,25 +202,26 @@ def _export_single_main_layer_stage_b(
         ):
             tbase = f"{tpfx}self_attn.{proj}"
             fk = f"self_attn.{proj}"
-            q = quantize_matrix_stq_trellis(
-                _src(f"self_attn.{proj}.weight"),
+            emit_trunk_matrix(
+                tensors,
                 tbase,
-                qz_k6,
-                torch_mod,
-                device,
+                fk,
+                _src(f"self_attn.{proj}.weight"),
+                codec=l_trunk,
+                gs=policy.trunk_group_size,
+                qz_k6=qz_k6,
+                torch_mod=torch_mod,
+                device=device,
                 H_orig=(hess[h_key] if hess is not None else None),
                 out_fisher=_f_for(fk, optional=(proj == "indexer.index_qk_proj")),
                 cs_eps=cs_eps,
                 cs_mode=cs_mode,
                 cs_max_block_rms=cs_max_block_rms,
                 polish_scales=polish_scales,
+                sqnrs=sqnrs,
+                cs_summary=cs_summary,
+                polish_summary=polish_summary,
             )
-            _pack_stq_dict(tensors, tbase, q)
-            sqnrs[fk] = q["sqnr_db"]
-            if q.get("cs_stats") is not None:
-                cs_summary[fk] = q["cs_stats"]
-            if q.get("polish_stats") is not None:
-                polish_summary[fk] = q["polish_stats"]
         for nrel in (
             "self_attn.q_norm.weight",
             "self_attn.k_norm.weight",
@@ -222,20 +230,34 @@ def _export_single_main_layer_stage_b(
         ):
             tk_norm = f"{tpfx}{nrel}"
             tensors[tk_norm] = tensor_entry(
-                _maybe_fold_norm(_src(nrel), tk_norm, source_norms_already_folded), "BF16"
+                _maybe_fold_norm(
+                    _src(nrel), tk_norm, source_norms_already_folded, norm_convention=norm_conv
+                ),
+                "BF16",
             )
 
     if has_ple:
-        _pack_affine_dict(
-            tensors, f"{tpfx}ple.key_proj", _src("ple.key_proj.weight"), bits=8, gs=64
+        emit_aux_matrix(
+            tensors,
+            f"{tpfx}ple.key_proj",
+            _src("ple.key_proj.weight"),
+            codec=l_aux,
+            gs=policy.aux_group_size,
         )
-        _pack_affine_dict(
-            tensors, f"{tpfx}ple.value_proj", _src("ple.value_proj.weight"), bits=8, gs=64
+        emit_aux_matrix(
+            tensors,
+            f"{tpfx}ple.value_proj",
+            _src("ple.value_proj.weight"),
+            codec=l_aux,
+            gs=policy.aux_group_size,
         )
         for nrel in ("ple.norm_key.weight", "ple.norm_query.weight", "ple.norm_conv.weight"):
             tk_norm = f"{tpfx}{nrel}"
             tensors[tk_norm] = tensor_entry(
-                _maybe_fold_norm(_src(nrel), tk_norm, source_norms_already_folded), "BF16"
+                _maybe_fold_norm(
+                    _src(nrel), tk_norm, source_norms_already_folded, norm_convention=norm_conv
+                ),
+                "BF16",
             )
         pcw = _src("ple.conv1d.weight")
         tensors[f"{tpfx}ple.conv1d.weight"] = tensor_entry(
@@ -279,25 +301,26 @@ def _export_single_main_layer_stage_b(
     for proj, h_key in (("gate_proj", "xm"), ("up_proj", "xm"), ("down_proj", "shd")):
         tbase = f"{tpfx}mlp.shared_expert.{proj}"
         fk = f"mlp.shared_expert.{proj}"
-        q = quantize_matrix_stq_trellis(
-            _src(f"mlp.shared_expert.{proj}.weight"),
+        emit_trunk_matrix(
+            tensors,
             tbase,
-            qz_k6,
-            torch_mod,
-            device,
+            f"shared_expert.{proj}",
+            _src(f"mlp.shared_expert.{proj}.weight"),
+            codec=l_trunk,
+            gs=policy.trunk_group_size,
+            qz_k6=qz_k6,
+            torch_mod=torch_mod,
+            device=device,
             H_orig=(hess[h_key] if hess is not None else None),
             out_fisher=_f_for(fk),
             cs_eps=cs_eps,
             cs_mode=cs_mode,
             cs_max_block_rms=cs_max_block_rms,
             polish_scales=polish_scales,
+            sqnrs=sqnrs,
+            cs_summary=cs_summary,
+            polish_summary=polish_summary,
         )
-        _pack_stq_dict(tensors, tbase, q)
-        sqnrs[f"shared_expert.{proj}"] = q["sqnr_db"]
-        if q.get("cs_stats") is not None:
-            cs_summary[f"shared_expert.{proj}"] = q["cs_stats"]
-        if q.get("polish_stats") is not None:
-            polish_summary[f"shared_expert.{proj}"] = q["polish_stats"]
 
     sz = write_safetensors_atomic(out_st, tensors, allowed_write_roots=allowed_write_roots)
     rec = {
@@ -307,6 +330,7 @@ def _export_single_main_layer_stage_b(
         "n_tensors": len(tensors),
         "perm_sha256": perm_sha,
         "source_norms_already_folded": bool(source_norms_already_folded),
+        **({"norm_convention": norm_conv} if norm_conv != "plus_one_bf16" else {}),
         "calibrated": bool(hess is not None),
         "calib_seqs": int(want_calib_seqs or 0) if (hess is not None) else 0,
         "calib_selector": calib_selector if (hess is not None) else None,
