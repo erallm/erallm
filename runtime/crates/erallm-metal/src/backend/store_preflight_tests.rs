@@ -553,16 +553,17 @@ fn p1_1_staged_overlays_and_failed_reconciliation_never_mutate_emb_bits() {
     // 1a. Single conflicting 8-bit overlay against sentinel 4 cannot be masked by a second overlay.
     let ov8_str = ov8_dir.to_string_lossy().into_owned();
     let ov4_str = ov4_dir.to_string_lossy().into_owned();
-    let (_, single_ov) =
+    let (_, single_ov, frt_none) =
         open_overlay_stores_from_lookup(|k| (k == "Q38_DENSE4").then(|| ov8_str.clone())).unwrap();
     assert_eq!(single_ov.len(), 1);
+    assert_eq!(frt_none, None);
     assert_eq!(EMB_BITS.load(Ordering::Relaxed), 4);
     assert_eq!(emb_bits(), 4);
     drop(single_ov);
 
     // 1b. Two-overlay open against distinct uninitialized sentinel 0 (neither 8 nor 4 can restore 0).
     set_emb_bits(0);
-    let (_, overlays) = open_overlay_stores_from_lookup(|k| {
+    let (_, overlays, frt_idx) = open_overlay_stores_from_lookup(|k| {
         if k == "Q38_DENSE4" {
             Some(ov8_str.clone())
         } else if k == "Q38_DENSE3" {
@@ -573,6 +574,7 @@ fn p1_1_staged_overlays_and_failed_reconciliation_never_mutate_emb_bits() {
     })
     .unwrap();
     assert_eq!(overlays.len(), 2);
+    assert_eq!(frt_idx, Some(1));
     assert_eq!(EMB_BITS.load(Ordering::Relaxed), 0);
 
     // 2. Effective resolution picks Q38_DENSE4 (8-bit) over Q38_DENSE3 (4-bit) and base (4-bit).

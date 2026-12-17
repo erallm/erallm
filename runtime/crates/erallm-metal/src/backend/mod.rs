@@ -10,6 +10,10 @@ pub(crate) mod guards;
 pub(crate) mod open_guards;
 #[cfg(target_os = "macos")]
 pub(crate) mod open_ple_guards;
+#[cfg(target_os = "macos")]
+mod ple_preflight;
+#[cfg(all(test, target_os = "macos"))]
+mod ple_preflight_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod ple_schedule_tests;
 pub(crate) mod prefix;

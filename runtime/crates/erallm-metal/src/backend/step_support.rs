@@ -16,6 +16,10 @@ use super::open_ple_guards::{
     dir_contains_suffix, probe_loaded_ngram_bounds, validate_loaded_ple_runtime,
     validate_ple_config_and_coverage, ParsedMoeMix, VerifiedPleMetadata,
 };
+use super::ple_preflight::{
+    validate_effective_ple_membership, validate_loaded_ple_mask, validate_metal_single_ple,
+    PleProjDims,
+};
 pub(crate) use super::prefix_io::collect_memory_stats;
 use super::spec_exec::{
     eval_head_from_h0, prefill_prefix_pure, w6_open_gate, zero_toks_from, CbSink, MetalSpecBuffers,
@@ -28,8 +32,7 @@ pub(crate) use super::spec_verify::{run_mtp2_serial, run_standard_decode};
 #[cfg(test)]
 pub(crate) use super::store_preflight::open_mix_overlay_store;
 use super::store_preflight::{
-    parse_emb_q8_env, store_tensor_desc, validate_effective_ple_membership,
-    validate_loaded_ple_mask, validate_store_tensors, StorePreflight,
+    parse_emb_q8_env, store_tensor_desc, validate_store_tensors, StorePreflight,
 };
 use super::{preflight_metal_max_seq, resolve_metal_max_context};
 
@@ -191,6 +194,12 @@ fn validate_checkpoint_model_cfg(
             config.vocab, config.hidden_size, mcfg.vocab, mcfg.d
         )));
     }
+    if config.ple_layer_ids != mcfg.ple_layer_ids {
+        return Err(RuntimeError::Format(format!(
+            "checkpoint ple_layer_ids {:?} != Metal ModelCfg ple_layer_ids {:?}",
+            config.ple_layer_ids, mcfg.ple_layer_ids
+        )));
+    }
     Ok(mcfg)
 }
 
@@ -271,10 +280,13 @@ fn inspect_process_profile(
         ple_label,
         |k, n| store_read_i64_tensor(store, k, n),
     )?;
+    let ple_dims = PleProjDims::from_model_cfg(&mcfg)?;
     validate_effective_ple_membership(
         store,
         &preflight.overlays,
+        preflight.frt_overlay_idx,
         checkpoint.layer_has_ple(),
+        ple_dims,
         &spec.checkpoint_dir,
     )?;
     Ok((
@@ -652,12 +664,12 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     preflight_qsa_env(|k| std::env::var(k))?;
     let w4 = preflight_wave4_env(|k| std::env::var(k))?;
     let w6d = crate::stq_kern::wave6d_cfg::w6d_preflight_metal(spec.prefill_m)?;
-    reap_quarantined_devices();
 
     // One validated open per load; the configuration is passed explicitly from here on.
     let checkpoint = std::sync::Arc::new(erallm_runtime::CheckpointConfig::open(
         &spec.checkpoint_dir,
     )?);
+    validate_metal_single_ple(checkpoint.layer_has_ple())?;
     if !checkpoint.norm_topk_prob() {
         return Err(RuntimeError::Format(
             "Metal backend requires architecture.topology.norm_topk_prob=true (unnormalized top-k routing is not implemented)"
@@ -675,8 +687,9 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     let spec_cfg =
         super::speculative_resolve::resolve_metal_speculative(spec, &checkpoint, env_cfg)?;
 
-    // M-B2: Validate `ModelCfg`, rotary geometry, and dimensions BEFORE opening shards or touching globals.
+    // M-B2: Validate `ModelCfg`, rotary geometry, and dimensions BEFORE reaping/opening shards or touching globals.
     let mcfg = validate_checkpoint_model_cfg(&spec.checkpoint_dir, checkpoint.document(), &config)?;
+    reap_quarantined_devices();
     let store = crate::st::Store::try_open_checkpoint(std::sync::Arc::clone(&checkpoint))
         .map_err(RuntimeError::Format)?;
     // B3/M-B3a/M-B3b/R6-B1/R2-P0.1: Validate effective overlay-resolved embedding triplet & head shapes BEFORE loading.
