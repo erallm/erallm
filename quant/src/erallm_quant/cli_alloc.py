@@ -342,6 +342,8 @@ def _public_bpw_dry_run_spec(
         "setup_dirs": [_red(p) for p in spec["setup_dirs"]],
         "env": {k: _red(v) for k, v in spec["env"].items()},
     }
+    if cfg is not None:
+        out["policy"] = cfg.policy_summary()
     if "inprocess_experts" in spec:
         raw_e = spec["inprocess_experts"]
         alloc = raw_e["allocation"]
@@ -498,6 +500,7 @@ def build_plan(
         "units_source": e.units_by_layer_json
         or (f"uniform:{e.units_per_layer}" if e.units_per_layer else "inline"),
         "allocation": cfg.to_dict()["allocation"],
+        "policy": cfg.policy_summary(),
         "stages": stages,
         "out_dir": str(qe_out),
         "lock_path": cfg.launch.lock_path,

@@ -14,12 +14,16 @@ from erallm_quant.recipe import Allocation, Recipe
 
 from .guards import (
     _INTERNAL_RECIPE_FIELDS,
+    _V2_ONLY_CALIB_KEYS,
+    _V2_ONLY_DENSE_KEYS,
     ALLOWED_LAUNCH_ENV_KEYS,
     PAIR_GRID_PAIRS,
     PATH_ENV_KEYS,
     PROD_MAX_GROUPS,
     PROD_N_LAYERS,
     SCHEMA_VERSION,
+    SUPPORTED_SCHEMA_VERSIONS,
+    UNIFIED_SCHEMA_VERSION,
     VALID_DEVICES,
     VALID_IMPLS,
     _check_bools,
@@ -118,6 +122,8 @@ class RecipeConfig:
                 roots.append(_resolve(p))
         for fp in (
             self.calib.public_kld_npz,
+            self.calib.expert_calib_bundle,
+            self.calib.dense_calib_bundle,
             self.experts.units_by_layer_json,
             self.dense.dense_fisher_npz,
             self.dense.ple_bin_path,
@@ -247,8 +253,8 @@ class RecipeConfig:
 
     def __post_init__(self) -> None:
         _req(
-            _is_int(self.schema_version) and self.schema_version == SCHEMA_VERSION,
-            f"schema_version must be {SCHEMA_VERSION}",
+            _is_int(self.schema_version) and self.schema_version in SUPPORTED_SCHEMA_VERSIONS,
+            f"schema_version must be in {SUPPORTED_SCHEMA_VERSIONS}, got {self.schema_version!r}",
         )
         _check_strs(self, "config", ("name", "parity_scope", "bf16_dir", "infra_dir"))
         validate_safe_component(self.name, "name")
@@ -256,6 +262,28 @@ class RecipeConfig:
             _is_int(self.n_layers) and self.n_layers == PROD_N_LAYERS,
             f"n_layers must be {PROD_N_LAYERS}, got {self.n_layers!r}",
         )
+        _req(
+            self.dense.bf16_prefix_layers <= self.n_layers,
+            f"dense.bf16_prefix_layers={self.dense.bf16_prefix_layers} exceeds n_layers={self.n_layers}",
+        )
+        if self.schema_version == UNIFIED_SCHEMA_VERSION:
+            _req(
+                self.dense.norm_convention == "zero_centred",
+                "schema_version=2 requires dense.norm_convention='zero_centred'",
+            )
+            _req(
+                self.dense.ple_bits is not None,
+                "schema_version=2 requires explicit dense.ple_bits in (3, 4, 5, 6)",
+            )
+        else:
+            _req(
+                not self.dense.has_unified_overrides(),
+                "unified dense policy fields (norm_convention, codec overrides, bf16_prefix_layers, ple_bits) require schema_version=2",
+            )
+            _req(
+                self.calib.expert_calib_bundle is None and self.calib.dense_calib_bundle is None,
+                "calib.expert_calib_bundle and calib.dense_calib_bundle require schema_version=2",
+            )
         if self.experts.units_by_layer is not None:
             _req(
                 len(self.experts.units_by_layer) == self.n_layers,
@@ -315,6 +343,8 @@ class RecipeConfig:
                 ("bf16_dir", self.bf16_dir),
                 ("infra_dir", self.infra_dir),
                 ("calib.public_kld_npz", self.calib.public_kld_npz),
+                ("calib.expert_calib_bundle", self.calib.expert_calib_bundle),
+                ("calib.dense_calib_bundle", self.calib.dense_calib_bundle),
                 ("experts.units_by_layer_json", self.experts.units_by_layer_json),
                 ("experts.fisher_dir", self.experts.fisher_dir),
                 ("experts.base_ckpt", self.experts.base_ckpt),
@@ -371,6 +401,23 @@ class RecipeConfig:
                 allowed_write_roots=self.site_allowed_write_roots,
             )
 
+    def policy_summary(self) -> dict[str, Any]:
+        """Return a clean, JSON-serializable summary of dense/norm/PLE/calib policy fields."""
+        return {
+            "schema_version": int(self.schema_version),
+            "norm_convention": self.dense.norm_convention,
+            "ple_bits": self.dense.ple_bits,
+            "trunk_codec": self.dense.trunk_codec,
+            "trunk_group_size": int(self.dense.trunk_group_size),
+            "lm_head_codec": self.dense.lm_head_codec,
+            "lm_head_group_size": int(self.dense.lm_head_group_size),
+            "bf16_prefix_layers": int(self.dense.bf16_prefix_layers),
+            "aux_codec": self.dense.aux_codec,
+            "aux_group_size": int(self.dense.aux_group_size),
+            "expert_calib_bundle_configured": self.calib.expert_calib_bundle is not None,
+            "dense_calib_bundle_configured": self.calib.dense_calib_bundle is not None,
+        }
+
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         for k in _INTERNAL_RECIPE_FIELDS:
@@ -391,8 +438,12 @@ class RecipeConfig:
             d["allocation"].pop("cross_layer", None)
         else:
             d["allocation"]["cross_layer"] = self.allocation.cross_layer.to_dict()
-        if not self.dense.stage_c_before_stage_b:
-            d["dense"].pop("stage_c_before_stage_b", None)
+        d["dense"] = self.dense.to_dict(
+            include_unified=(self.schema_version == UNIFIED_SCHEMA_VERSION)
+        )
+        if self.schema_version == SCHEMA_VERSION:
+            d["calib"].pop("expert_calib_bundle", None)
+            d["calib"].pop("dense_calib_bundle", None)
         if self.budget is None:
             d.pop("budget", None)
         d["launch"]["env"] = self.launch.env_dict()
@@ -448,6 +499,17 @@ def parse_config(
         )
         exp_raw["units_by_layer"] = tuple(exp_raw["units_by_layer"])
     den_raw = _check_keys(top["dense"], DenseConfig, "dense")
+    if _is_int(top["schema_version"]) and top["schema_version"] == SCHEMA_VERSION:
+        bad_den = sorted(set(den_raw) & _V2_ONLY_DENSE_KEYS)
+        _req(
+            not bad_den,
+            f"schema_version=1 forbids schema_version=2 dense keys: {bad_den}",
+        )
+        bad_cal = sorted(set(cal_raw) & _V2_ONLY_CALIB_KEYS)
+        _req(
+            not bad_cal,
+            f"schema_version=1 forbids schema_version=2 calib keys: {bad_cal}",
+        )
     lau_raw = dict(_check_keys(top["launch"], RuntimeConfig, "launch"))
     for req in ("lock_path", "candidate_root", "env"):
         _req(req in lau_raw, f"launch: missing required key {req!r}")
