@@ -1,7 +1,9 @@
 //! Unit tests for the `erallm` binary entrypoint.
 
 use super::*;
-use crate::cli::{parse_args, HelpTopic, LoadArgs, DEPRECATION_DEFAULT_HELLO_PROMPT};
+use crate::cli::{
+    parse_args, HelpTopic, LoadArgs, DEPRECATION_DEFAULT_HELLO_PROMPT, MAX_BENCH_PROMPT_LEN,
+};
 use erallm_runtime::SpeculativeMode;
 
 fn vec_s(items: &[&str]) -> Vec<String> {
@@ -150,15 +152,15 @@ fn check_self_test_and_mock_run_execute_0gpu() {
     .expect("0-gpu mock bench json");
 
     assert_eq!(
-        build_bench_prompt_ids(5, Some(&[10, 20, 30])).unwrap(),
+        build_bench_prompt_ids(5, None, Some(&[10, 20, 30])).unwrap(),
         vec![10, 20, 30, 10, 20]
     );
     assert_eq!(
-        build_bench_prompt_ids(2, Some(&[10, 20, 30])).unwrap(),
+        build_bench_prompt_ids(2, None, Some(&[10, 20, 30])).unwrap(),
         vec![10, 20]
     );
-    assert!(build_bench_prompt_ids(4, Some(&[])).is_err());
-    assert!(build_bench_prompt_ids(0, None).is_err());
+    assert!(build_bench_prompt_ids(4, None, Some(&[])).is_err());
+    assert!(build_bench_prompt_ids(0, None, None).is_err());
 
     match parse_args(&vec_s(&[
         "bench",
@@ -353,4 +355,122 @@ fn check_native_checkpoint_contract_0gpu() {
         }
         other => panic!("unexpected: {other:?}"),
     }
+}
+
+#[test]
+fn bench_prompt_bounds_reject_before_allocation_and_preserve_pattern() {
+    // Normal synthetic pattern matches prior `((i % 200) + 32) as u32` across wraparound.
+    let synthetic = build_bench_prompt_ids(205, Some(205), None).unwrap();
+    let expected: Vec<u32> = (0..205).map(|i| ((i % 200) + 32) as u32).collect();
+    assert_eq!(synthetic, expected);
+
+    // Cyclic file token pattern at exact max_context boundary succeeds cleanly.
+    assert_eq!(
+        build_bench_prompt_ids(6, Some(6), Some(&[7, 8, 9, 10])).unwrap(),
+        vec![7, 8, 9, 10, 7, 8]
+    );
+
+    // Lengths exceeding driver max_context fail with ContextLengthExceeded before allocation.
+    for huge in [65usize, 1 << 30, usize::MAX] {
+        let err = build_bench_prompt_ids(huge, Some(64), None).unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<RuntimeError>(),
+                Some(RuntimeError::ContextLengthExceeded {
+                    prompt_tokens,
+                    max_context: 64
+                }) if *prompt_tokens == huge
+            ),
+            "{huge}: {err:#}"
+        );
+    }
+
+    // Lengths exceeding MAX_BENCH_PROMPT_LEN fail with InvalidInput even when max_context is None
+    // or absurdly large.
+    for huge in [MAX_BENCH_PROMPT_LEN + 1, 1 << 30, usize::MAX] {
+        for ctx in [None, Some(usize::MAX)] {
+            let err = build_bench_prompt_ids(huge, ctx, None).unwrap_err();
+            assert!(
+                matches!(
+                    err.downcast_ref::<RuntimeError>(),
+                    Some(RuntimeError::InvalidInput(_))
+                ),
+                "{huge}/{ctx:?}: {err:#}"
+            );
+        }
+    }
+
+    // Direct fallible reservation proves try_reserve_exact maps capacity overflow cleanly.
+    let res_err = try_reserve_prompt_tokens(usize::MAX).unwrap_err();
+    assert!(
+        matches!(res_err, RuntimeError::InvalidInput(_)),
+        "{res_err}"
+    );
+
+    // End-to-end run_bench rejects over-context and over-ceiling prompts BEFORE reading
+    // --prompt-file or allocating the prompt buffer.
+    let bounded_load = LoadArgs {
+        backend: "mock".into(),
+        max_seq: 16,
+        max_seq_explicit: true,
+        ..Default::default()
+    };
+    for huge in [17usize, 1 << 30, usize::MAX] {
+        let err = run_bench(&BenchCmd {
+            load: bounded_load.clone(),
+            prompt_len: huge,
+            prompt_file: Some(std::path::PathBuf::from("/nonexistent/never_read.txt")),
+            gen_len: 1,
+            reps: 1,
+            prefix_cache: false,
+            json: false,
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<RuntimeError>(),
+                Some(RuntimeError::ContextLengthExceeded {
+                    prompt_tokens,
+                    max_context: 16
+                }) if *prompt_tokens == huge
+            ),
+            "{huge}: {err:#}"
+        );
+    }
+
+    let unbounded_load = LoadArgs {
+        backend: "mock".into(),
+        ..Default::default()
+    };
+    for huge in [MAX_BENCH_PROMPT_LEN + 1, 1 << 30, usize::MAX] {
+        let err = run_bench(&BenchCmd {
+            load: unbounded_load.clone(),
+            prompt_len: huge,
+            prompt_file: Some(std::path::PathBuf::from("/nonexistent/never_read.txt")),
+            gen_len: 1,
+            reps: 1,
+            prefix_cache: false,
+            json: false,
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<RuntimeError>(),
+                Some(RuntimeError::InvalidInput(_))
+            ),
+            "{huge}: {err:#}"
+        );
+    }
+
+    // Exact max_context boundary succeeds end-to-end on mock backend.
+    run_bench(&BenchCmd {
+        load: bounded_load,
+        prompt_len: 16,
+        prompt_file: None,
+        gen_len: 1,
+        reps: 1,
+        prefix_cache: false,
+        json: false,
+    })
+    .expect("exact max_context bench succeeds");
 }

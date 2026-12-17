@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use anyhow::{bail, Context, Result};
 use erallm_runtime::{
-    parse_num_speculative_tokens, BackendLoadSpec, SamplingParams, SpeculativeMode,
+    parse_num_speculative_tokens, BackendLoadSpec, RuntimeError, SamplingParams, SpeculativeMode,
     DEFAULT_PREFILL_M,
 };
 use erallm_tokenizer::{normalize_reasoning_effort, resolve_reasoning_effort};
@@ -30,6 +30,35 @@ pub const DEPRECATION_SERVED_NAME: &str =
 /// Deprecation warning emitted on stderr when `erallm run` defaults to `"Hello"`.
 pub const DEPRECATION_DEFAULT_HELLO_PROMPT: &str =
     "warning: defaulting prompt to \"Hello\" is deprecated and will require an explicit prompt or stdin in v0.2.0";
+/// Maximum `--prompt-len` accepted by `erallm bench` (1M tokens, matching Qwen4 max context).
+pub const MAX_BENCH_PROMPT_LEN: usize = 1_048_576;
+
+/// Validate `erallm bench --prompt-len` against positivity, optional active context capacity,
+/// and the CLI prompt-buffer ceiling before allocating prompt tokens.
+pub fn validate_bench_prompt_len(
+    prompt_len: usize,
+    max_context: Option<usize>,
+) -> std::result::Result<(), RuntimeError> {
+    if prompt_len == 0 {
+        return Err(RuntimeError::InvalidInput(
+            "--prompt-len must be >= 1".into(),
+        ));
+    }
+    if let Some(max_context) = max_context {
+        if prompt_len > max_context {
+            return Err(RuntimeError::ContextLengthExceeded {
+                prompt_tokens: prompt_len,
+                max_context,
+            });
+        }
+    }
+    if prompt_len > MAX_BENCH_PROMPT_LEN {
+        return Err(RuntimeError::InvalidInput(format!(
+            "--prompt-len={prompt_len} exceeds maximum supported benchmark prompt length ({MAX_BENCH_PROMPT_LEN})"
+        )));
+    }
+    Ok(())
+}
 
 /// Top-level `erallm` CLI command.
 #[derive(Clone, Debug, PartialEq)]
@@ -233,6 +262,14 @@ impl LoadArgs {
             bail!("missing <MODEL> (a local Checkpoint directory; see `erallm <COMMAND> --help`)");
         }
         Ok(())
+    }
+
+    /// Explicitly requested positive context limit (`--max-model-len` / `--max-seq`), if set.
+    pub fn explicit_max_context(&self) -> Option<usize> {
+        self.max_seq_explicit
+            .then(|| usize::try_from(self.max_seq).ok())
+            .flatten()
+            .filter(|&n| n > 0)
     }
 
     /// Resolved **Checkpoint** directory (`.` for the mock backend without `<MODEL>`).
@@ -660,9 +697,7 @@ fn parse_bench(args: &[String]) -> Result<Command> {
         }
         i += 1;
     }
-    if prompt_len == 0 {
-        bail!("--prompt-len must be >= 1");
-    }
+    validate_bench_prompt_len(prompt_len, None)?;
     if gen_len == 0 {
         bail!("--gen-len must be >= 1");
     }

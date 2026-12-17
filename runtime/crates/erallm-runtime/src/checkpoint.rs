@@ -18,7 +18,7 @@ use std::sync::Arc;
 use erallm_format::{AuxContainerSpec, Manifest, CODEC_AFFINE, CONTAINER_Q4PLES1};
 use serde_json::{Map, Value};
 
-use crate::{ModelConfig, Result, RuntimeError};
+use crate::{ModelConfig, Result, RuntimeError, MAX_MODEL_LAYERS};
 
 /// Root **Manifest** file name inside every native **Checkpoint** directory.
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -330,31 +330,66 @@ fn quantization_object(default: QuantHint, hints: &HashMap<String, QuantHint>) -
     Value::Object(q)
 }
 
-fn parse_layer_is_linear(tc: &Value, config: &ModelConfig) -> Result<Vec<bool>> {
+fn check_layer_count_bounds(num_layers: usize, label: &str) -> Result<()> {
+    if num_layers == 0 || num_layers > MAX_MODEL_LAYERS {
+        return Err(RuntimeError::Config(format!(
+            "num_layers={num_layers} out of range 1..={MAX_MODEL_LAYERS} ({label})"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn try_reserve_layer_mask(len: usize, label: &str) -> Result<Vec<bool>> {
+    let mut mask = Vec::new();
+    mask.try_reserve_exact(len).map_err(|e| {
+        RuntimeError::Config(format!("failed to allocate {label} for {len} layers: {e}"))
+    })?;
+    Ok(mask)
+}
+
+pub(crate) fn parse_layer_is_linear(tc: &Value, config: &ModelConfig) -> Result<Vec<bool>> {
+    let num_layers = config.num_layers;
+    check_layer_count_bounds(num_layers, "layer_is_linear")?;
     let Some(arr) = tc.get("layer_types").and_then(Value::as_array) else {
-        return Ok((0..config.num_layers)
-            .map(|l| !config.is_full_attn_layer(l))
-            .collect());
+        let mut mask = try_reserve_layer_mask(num_layers, "layer_is_linear")?;
+        for l in 0..num_layers {
+            mask.push(!config.is_full_attn_layer(l));
+        }
+        return Ok(mask);
     };
-    if arr.len() != config.num_layers {
+    if arr.len() != num_layers {
         return Err(RuntimeError::Config(format!(
             "architecture.topology.layer_types length {} != num_layers {}",
             arr.len(),
-            config.num_layers
+            num_layers
         )));
     }
-    arr.iter()
-        .enumerate()
-        .map(|(idx, item)| {
-            item.as_str()
-                .map(|s| s == "linear_attention")
-                .ok_or_else(|| {
-                    RuntimeError::Config(format!(
-                        "architecture.topology.layer_types[{idx}] is not a string"
-                    ))
-                })
-        })
-        .collect()
+    let mut mask = try_reserve_layer_mask(num_layers, "layer_is_linear")?;
+    for (idx, item) in arr.iter().enumerate() {
+        let is_linear = item
+            .as_str()
+            .map(|s| s == "linear_attention")
+            .ok_or_else(|| {
+                RuntimeError::Config(format!(
+                    "architecture.topology.layer_types[{idx}] is not a string"
+                ))
+            })?;
+        mask.push(is_linear);
+    }
+    Ok(mask)
+}
+
+pub(crate) fn build_layer_has_ple(config: &ModelConfig) -> Result<Vec<bool>> {
+    let num_layers = config.num_layers;
+    check_layer_count_bounds(num_layers, "ple_layer_mask")?;
+    let mut layer_has_ple = try_reserve_layer_mask(num_layers, "ple_layer_mask")?;
+    layer_has_ple.resize(num_layers, false);
+    for &pid in &config.ple_layer_ids {
+        if (1..=num_layers).contains(&pid) {
+            layer_has_ple[pid - 1] = true;
+        }
+    }
+    Ok(layer_has_ple)
 }
 
 fn opt_u32(tc: &Value, key: &str) -> Result<Option<u32>> {
@@ -453,12 +488,7 @@ impl CheckpointConfig {
         meta_gate(&meta)?;
 
         let layer_is_linear = parse_layer_is_linear(&tc, &meta.config)?;
-        let mut layer_has_ple = vec![false; meta.config.num_layers];
-        for &pid in &meta.config.ple_layer_ids {
-            if (1..=meta.config.num_layers).contains(&pid) {
-                layer_has_ple[pid - 1] = true;
-            }
-        }
+        let layer_has_ple = build_layer_has_ple(&meta.config)?;
         let norm_topk_prob = tc
             .get("norm_topk_prob")
             .and_then(Value::as_bool)
