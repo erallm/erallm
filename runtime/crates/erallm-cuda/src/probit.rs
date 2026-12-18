@@ -2,22 +2,27 @@
 //!
 //! The option contract is shared with Metal via [`erallm_assets::probit`]: `BackendLoadSpec::extra` keys
 //! `probit_sigma=<f>` (linear depth ramp `sigma * (0.25 + 0.75 * l / max(1, nl - 1))`), `probit_sigmas=<csv>` (one
-//! `sigma_l` per trunk layer) and `probit_tau=<f>` (default [`DEFAULT_TAU`]); `ERALLM_PROBIT_{SIGMA,SIGMAS,TAU}` are
-//! read only when `extra` carries no probit key. With probit routing the engine routes `K + 1 = 9` experts per token
-//! and blends slots `K - 1` / `K` by `q = Phi(delta / (sqrt(2) * sigma_l)) = 0.5 * (1 + erf(delta / (2 * sigma_l)))`
-//! (`delta` = router-logit gap of the K-th and (K+1)-th selection) while `delta < tau * sigma_l`. Otherwise (and
-//! always for the MTP layer, `sigma_l = 0`) the router emits the hard top-K weights and the dead-slot sentinel
-//! [`SENTINEL_EID`] with weight 0 in slot `K`.
+//! `sigma_l` per trunk layer), `probit_tau=<f>` (default [`DEFAULT_TAU`]), `probit_mode=ref|cheap`, and
+//! `probit_taper_lo=<f>` (`C^1` cubic Hermite cutoff taper); `ERALLM_PROBIT_*` env vars are read only when `extra`
+//! carries no probit key. With probit routing the engine routes `K + 1 = 9` experts per token and blends slots
+//! `K - 1` / `K` by `q = Phi(delta / (sqrt(2) * sigma_l)) = 0.5 * (1 + erf(delta / (2 * sigma_l)))` (optionally
+//! tapered smoothly to `1` over `(taper_lo, tau)`) while `delta < tau * sigma_l`. Otherwise (and always for the MTP
+//! layer, `sigma_l = 0`) the router emits the hard top-K weights and the dead-slot sentinel [`SENTINEL_EID`] with
+//! weight 0 in slot `K`.
 //!
-//! Probit OFF: [`ProbitRequest::parse`] returns `Ok(None)`, the `_v4` view carries null / 0 / 0 probit fields and
+//! Probit OFF: [`ProbitRequest::parse`] returns `Ok(None)`, the `_v5` view carries null / 0 probit fields and
 //! the engine launches exactly the hard-router kernels with their original arguments.
 
-use erallm_assets::probit::{
-    blend_in_band_f32, check_stq_moe_store, MTP_LAYER_PREFIX, TRUNK_LAYER_PREFIX,
-};
+use std::collections::BTreeMap;
+
 pub use erallm_assets::probit::{
-    erf_pos_as, is_in_band, probit_q, ProbitCfg, ProbitRequest, ProbitSigma, BASE_TOPK,
-    DEFAULT_TAU, ENV_SIGMA, ENV_SIGMAS, ENV_TAU, EXTRA_KEYS, KEY_SIGMA, KEY_SIGMAS, KEY_TAU,
+    blend_in_band_f32, erf_pos_as, is_in_band, parse_stats_env, probit_q, probit_q_tapered,
+    ProbitCfg, ProbitDispatchStats, ProbitMode, ProbitRequest, ProbitSigma, BASE_TOPK, DEFAULT_TAU,
+    ENV_MODE, ENV_SIGMA, ENV_SIGMAS, ENV_STATS, ENV_TAPER_LO, ENV_TAU, EXTRA_KEYS, KEY_MODE,
+    KEY_SIGMA, KEY_SIGMAS, KEY_TAPER_LO, KEY_TAU,
+};
+use erallm_assets::probit::{
+    blend_in_band_with_f32, check_stq_moe_store, MTP_LAYER_PREFIX, TRUNK_LAYER_PREFIX,
 };
 use erallm_runtime::{Result, RuntimeError};
 
@@ -63,6 +68,18 @@ pub fn check_store(
     check_stq_moe_store(has_tensor, tensor_dtype, TRUNK_PREFIX, MTP_LAYER_PREFIX, nl)
 }
 
+/// Parse probit routing options plus `ERALLM_PROBIT_STATS` at device open, before any IO or CUDA call.
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+pub(crate) fn parse_open_options(
+    extra: &BTreeMap<String, String>,
+) -> Result<(Option<ProbitRequest>, bool)> {
+    let req = ProbitRequest::parse(extra, |k| std::env::var(k).ok())
+        .map_err(RuntimeError::InvalidInput)?;
+    let stats_print = parse_stats_env(std::env::var(ENV_STATS).ok().as_deref())
+        .map_err(RuntimeError::InvalidInput)?;
+    Ok((req, stats_print))
+}
+
 /// Resolve a parsed request against an opened checkpoint: geometry + store gates, then per-layer sigmas.
 /// Runs on host metadata only, before any CUDA call or GPU allocation.
 pub fn resolve_for_bundle(req: &ProbitRequest, bundle: &CheckpointBundle) -> Result<ProbitCfg> {
@@ -80,26 +97,64 @@ pub fn resolve_for_bundle(req: &ProbitRequest, bundle: &CheckpointBundle) -> Res
         .map_err(RuntimeError::Config)
 }
 
+/// Optional wrapper over [`resolve_for_bundle`] for `CudaStepDevice::open`.
+#[cfg(feature = "cuda")]
+pub(crate) fn resolve_opt(
+    req: Option<&ProbitRequest>,
+    bundle: &CheckpointBundle,
+) -> Result<Option<ProbitCfg>> {
+    req.map(|r| resolve_for_bundle(r, bundle)).transpose()
+}
+
+/// Query exact native 9th-expert dispatch stats from the CUDA engine and append them to `MemoryStats::metadata`.
+#[cfg(feature = "cuda")]
+pub(crate) fn append_probit_metadata(
+    eng: *mut crate::ffi::ErallmCudaEngine,
+    cfg: Option<&ProbitCfg>,
+    meta: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let Some(cfg) = cfg else {
+        return Ok(());
+    };
+    let mut raw = crate::ffi::ErallmCudaProbitStats::default();
+    let mut err_buf = [0 as std::ffi::c_char; 512];
+    // SAFETY: `eng` is a live `ErallmCudaEngine*` and `raw` / `err_buf` are valid writable buffers.
+    let rc = unsafe {
+        crate::ffi::erallm_cuda_probit_stats(eng, &mut raw, 0, err_buf.as_mut_ptr(), err_buf.len())
+    };
+    if rc != 0 {
+        return Err(RuntimeError::Ffi(crate::ffi::decode_c_err_buf(&err_buf)));
+    }
+    let stats = ProbitDispatchStats {
+        extra_dispatches: raw.extra_dispatches,
+        total_token_layers: raw.total_token_layers,
+    };
+    stats.insert_metadata(cfg, meta);
+    Ok(())
+}
+
 #[inline]
 fn bf16_round_f32(x: f32) -> f32 {
     erallm_assets::bf16_to_f32(erallm_assets::f32_to_bf16_u16(x))
 }
 
-/// Host reference of the CUDA device `probit::probit_write` (`csrc/src/probit_router.cuh`),
-/// preserving `bf16_round_f32` weight rounding, out-of-band `inv_w = 1.0 / smk` multiplication,
-/// and [`SENTINEL_EID`] whenever out-of-band or the BF16-rounded ninth weight is not `> 0.0`.
-pub fn probit_write_ref(
+/// Host reference of the CUDA device `probit::probit_write` (`csrc/src/probit_router.cuh`) for
+/// arbitrary `(mode, taper_lo)`, preserving `bf16_round_f32` weight rounding, out-of-band
+/// `inv_w = 1.0 / smk`, and [`SENTINEL_EID`] whenever out-of-band or the BF16-rounded ninth weight is not `> 0.0`.
+pub fn probit_write_ref_with(
     sk: &[u32; BASE_TOPK + 1],
     pk: &[f32; BASE_TOPK + 1],
     delta: f32,
     sigma_l: f32,
     tau: f32,
+    mode: ProbitMode,
+    taper_lo: Option<f32>,
 ) -> ([i32; BASE_TOPK + 1], [f32; BASE_TOPK + 1]) {
     let smk: f32 = pk[..BASE_TOPK].iter().copied().sum();
     let mut ids = [SENTINEL_EID; BASE_TOPK + 1];
     let mut wts = [0.0f32; BASE_TOPK + 1];
     if is_in_band(delta, sigma_l, tau) {
-        let raw = blend_in_band_f32(pk, smk, delta, sigma_l);
+        let raw = blend_in_band_with_f32(pk, smk, delta, sigma_l, tau, mode, taper_lo);
         for k in 0..BASE_TOPK {
             ids[k] = sk[k] as i32;
             wts[k] = bf16_round_f32(raw[k]);
@@ -117,6 +172,17 @@ pub fn probit_write_ref(
         }
     }
     (ids, wts)
+}
+
+/// Default `v0.1.5` (`ProbitMode::Ref`, hard cutoff) host reference of CUDA `probit::probit_write`.
+pub fn probit_write_ref(
+    sk: &[u32; BASE_TOPK + 1],
+    pk: &[f32; BASE_TOPK + 1],
+    delta: f32,
+    sigma_l: f32,
+    tau: f32,
+) -> ([i32; BASE_TOPK + 1], [f32; BASE_TOPK + 1]) {
+    probit_write_ref_with(sk, pk, delta, sigma_l, tau, ProbitMode::Ref, None)
 }
 
 #[cfg(test)]

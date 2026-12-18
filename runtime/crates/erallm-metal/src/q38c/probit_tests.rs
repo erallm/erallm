@@ -261,6 +261,10 @@ fn probit_erf_constants_and_writer_match_metal_msl() {
     }
     assert!(msl.contains("return 1.0f - poly * exp(-x * x);"));
     assert!(msl.contains("0.5f * (1.0f + stq_probit_erf_pos(delta / (2.0f * sigma_l)))"));
+    assert!(msl.contains("if (STQ_PROBIT_TAPER_ON != 0u)"));
+    assert!(msl.contains("const float h = t * t * (3.0f - 2.0f * t);"));
+    assert!(msl.contains("if (STQ_PROBIT_CHEAP != 0u)"));
+    assert!(msl.contains("static inline void stq_probit_stats_add("));
     assert!(msl.contains("if (sigma_l > 0.0f && delta < STQ_PROBIT_TAU * sigma_l)"));
     assert!(msl.contains("eid_out[K] = (w9 > 0.0f) ? sk[K] : 0xFFFFFFFFu;"));
     assert!(msl.contains("ew_out[k] = (smk > 0.0f) ? (pk[k] / smk) : (1.0f / float(K));"));
@@ -439,6 +443,9 @@ fn probit_msl_has_one_shared_helper_and_every_router_calls_it() {
     for (name, src) in [("main", &main), ("w6h", &w6h)] {
         assert!(src.contains("STQ_PROBIT_ON = 1u;"), "{name}");
         assert!(src.contains("STQ_PROBIT_TAU = 1.5f;"), "{name}");
+        assert!(src.contains("STQ_PROBIT_CHEAP = 0u;"), "{name}");
+        assert!(src.contains("STQ_PROBIT_TAPER_ON = 0u;"), "{name}");
+        assert!(src.contains("STQ_PROBIT_TAPER_LO = 0.0f;"), "{name}");
         assert!(
             src.contains("constant constexpr uint STQ_TOPK = 9u;"),
             "{name}"
@@ -463,6 +470,97 @@ fn probit_msl_has_one_shared_helper_and_every_router_calls_it() {
     assert!(!main.contains("ew[t * STQ_TOPK + k] = p[sel[k]] / sm;"));
     assert_eq!(w6h.matches("stq_probit_write(sel, sw, delta,").count(), 1);
     assert!(!w6h.contains("(sm > 0.0f) ? (sw[lane] / sm)"));
+
+    let cheap_req = parse(&[
+        (KEY_SIGMA, "1.0"),
+        (KEY_TAU, "2.0"),
+        (KEY_MODE, "cheap"),
+        (KEY_TAPER_LO, "1.0"),
+    ])
+    .unwrap()
+    .unwrap();
+    let cheap_cfg = ModelCfg::qwen4_35b().with_probit(&cheap_req).unwrap();
+    let cheap_consts = consts_msl(&cheap_cfg);
+    assert!(cheap_consts.contains("STQ_PROBIT_TAU = 2.0f;"));
+    assert!(cheap_consts.contains("STQ_PROBIT_CHEAP = 1u;"));
+    assert!(cheap_consts.contains("STQ_PROBIT_TAPER_ON = 1u;"));
+    assert!(cheap_consts.contains("STQ_PROBIT_TAPER_LO = 1.0f;"));
+    #[cfg(target_os = "macos")]
+    {
+        let p_ref = crate::backend::open_guards::KernelModelProfile::from_model_cfg(&cfg);
+        let p_cheap = crate::backend::open_guards::KernelModelProfile::from_model_cfg(&cheap_cfg);
+        assert_ne!(p_ref.probit, p_cheap.probit);
+        assert_eq!(stats_buf_offset(0, 40), 0);
+        assert_eq!(stats_buf_offset(39, 40), 0);
+        assert_eq!(stats_buf_offset(40, 40), 16);
+    }
+}
+
+#[test]
+fn probit_write_ref_with_cheap_and_taper_lo_fixtures() {
+    let sk = [10u32, 11, 12, 13, 14, 15, 16, 17, 18];
+    let pk = [0.25f32, 0.15, 0.12, 0.10, 0.08, 0.07, 0.06, 0.05, 0.04];
+    let smk: f32 = pk[..BASE_TOPK].iter().copied().sum();
+    let (ids_c, wts_c) = probit_write_ref_with(&sk, &pk, 0.5, 1.0, 2.0, ProbitMode::Cheap, None);
+    assert_eq!(ids_c, sk);
+    let q = probit_q_tapered(0.5, 1.0, 2.0, None);
+    for k in 0..BASE_TOPK - 1 {
+        assert!((wts_c[k] - pk[k] / smk).abs() < 1e-6);
+    }
+    let wk = pk[BASE_TOPK - 1] / smk;
+    assert!((wts_c[BASE_TOPK - 1] - q * wk).abs() < 1e-6);
+    assert!((wts_c[BASE_TOPK] - (1.0 - q) * wk).abs() < 1e-6);
+    assert!((wts_c.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+
+    // At u = 1.5 with taper_lo = 1.0, tau = 2.0, h(0.5) = 0.5, so q_taper > q_raw and w9_taper < w9_raw.
+    let (_, w_raw) = probit_write_ref_with(&sk, &pk, 1.5, 1.0, 2.0, ProbitMode::Cheap, None);
+    let (_, w_tap) = probit_write_ref_with(&sk, &pk, 1.5, 1.0, 2.0, ProbitMode::Cheap, Some(1.0));
+    assert!(w_tap[BASE_TOPK] > 0.0 && w_tap[BASE_TOPK] < w_raw[BASE_TOPK]);
+    assert!((w_tap.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+
+    // At u == tau = 2.0 -> hard cutoff sentinel.
+    let (ids_cut, w_cut) =
+        probit_write_ref_with(&sk, &pk, 2.0, 1.0, 2.0, ProbitMode::Cheap, Some(1.0));
+    assert_eq!(ids_cut[BASE_TOPK], SENTINEL_EID);
+    assert_eq!(w_cut[BASE_TOPK].to_bits(), 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn probit_on_libraries_compile_offline_with_zero_warnings() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../target/ref_audit/probit_msl_test");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (tag, kv) in [
+        ("ref", vec![(KEY_SIGMA, "1.0"), (KEY_TAU, "2.0")]),
+        (
+            "cheap_taper",
+            vec![
+                (KEY_SIGMA, "1.0"),
+                (KEY_TAU, "2.0"),
+                (KEY_MODE, "cheap"),
+                (KEY_TAPER_LO, "1.0"),
+            ],
+        ),
+    ] {
+        let req = parse(&kv).unwrap().unwrap();
+        let cfg = ModelCfg::qwen4_35b().with_probit(&req).unwrap();
+        for (kind, src) in [
+            ("stq", stq_msl_for(&cfg)),
+            ("w6h", wave6h_cfg::library(&cfg)),
+        ] {
+            let name = format!("probit_{tag}_{kind}.metal");
+            let path = dir.join(&name);
+            std::fs::write(&path, src).unwrap();
+            match crate::tests_offline_metal::compile(&path) {
+                None => {
+                    eprintln!("note: xcrun metal unavailable; skipped offline compile of {name}")
+                }
+                Some((ok, stderr)) => assert!(ok && stderr.is_empty(), "{name}: {stderr}"),
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

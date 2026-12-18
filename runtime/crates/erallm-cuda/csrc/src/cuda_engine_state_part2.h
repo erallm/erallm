@@ -160,6 +160,8 @@ struct LayerWeightsGpu {
   // Opt-in probit routing: this layer's calibrated `sigma_l` (`0` = hard top-K + dead-slot sentinel; always `0` for
   // the MTP layer). Read only when the engine's `probit_on`; a scalar kernel argument (CUDA Graph safe).
   float probit_sigma = 0.0f;
+  // `true` for trunk layers `0..nl` (counted in `probit_stats_dev`); `false` for the MTP draft layer.
+  bool probit_is_trunk = false;
 };
 
 struct HeadWeightsGpu {
@@ -262,9 +264,15 @@ struct ErallmCudaEngine {
   uint32_t sk_gdn_in = 1, sk_gdn_out = 1, sk_qsa_in = 1, sk_qsa_out = 1, sk_lm = 1;
   uint32_t sk_gu = 4, sk_dn = 4;
   uint32_t moe_bmm_bucket = 64;
-  // Opt-in probit routing (`_v4` view): `topk = 8 + 1` routed slots, `probit_tau` > 0. Off: hard top-K kernels only.
+  // Opt-in probit routing (`_v5` view): `topk = 8 + 1` routed slots, `probit_tau` > 0, optional cheap / C1 taper.
   bool probit_on = false;
   float probit_tau = 0.0f;
+  uint32_t probit_flags = 0u;  // kernel flags only: ERALLM_CUDA_PROBIT_FLAG_{CHEAP,TAPER}
+  float probit_taper_lo = 0.0f;
+  bool probit_stats_print = false;
+  erallm::DeviceBuf<unsigned long long>
+      probit_stats_dev;  // [extra_dispatches, total_token_layers] when probit_on
+  erallm::PinnedBuf<unsigned long long> probit_stats_pin;
   bool hc_a8_ok = false;
   bool has_ple_any = false;
   bool has_ple_l1 = false;
@@ -404,14 +412,16 @@ struct ErallmCudaEngine {
   // kernels with `lw.probit_sigma`. Decode / verify / MTP: ids / wts `[M, topk + 1]` (shared expert in slot `topk`).
   cudaError_t launch_router_m(const erallm::LayerWeightsGpu& lw, const uint16_t* x_bf16_m,
                               float* logits_m, float* sh_logit_m, int32_t* ids_m, float* wts_m,
-                              uint32_t M, cudaStream_t stream) const;
+                              uint32_t M, cudaStream_t stream);
   // Prefill router (`r_idx` / `r_sc` `[T, topk]`) and combine (dead probit slots skipped, never read).
   cudaError_t launch_prefill_router(const erallm::LayerWeightsGpu& lw, const uint16_t* r_logits_bf,
                                     const uint16_t* sh_logits_bf, int32_t* r_idx, float* r_sc,
-                                    float* sh_g, uint32_t T, cudaStream_t stream) const;
+                                    float* sh_g, uint32_t T, cudaStream_t stream);
   cudaError_t launch_prefill_moe_sum(const float* y_slots, const int32_t* r_idx, const float* sh_g,
                                      const float* sd, float* out, uint32_t T,
                                      cudaStream_t stream) const;
+  ErallmCudaProbitStats read_probit_stats(bool zero_after);
+  void print_probit_stats(const char* phase);
 
   // Decode & CUDA Graphs (`cuda_engine_decode.cu`)
   void destroy_graphs() noexcept;

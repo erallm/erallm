@@ -21,6 +21,12 @@ enum {
   ERALLM_CUDA_DTYPE_U8 = 7
 };
 
+enum {
+  ERALLM_CUDA_PROBIT_FLAG_CHEAP = 1u << 0,
+  ERALLM_CUDA_PROBIT_FLAG_TAPER = 1u << 1,
+  ERALLM_CUDA_PROBIT_FLAG_STATS = 1u << 2
+};
+
 typedef struct ErallmCudaTensorView {
   const char* name;
   const uint8_t* data;
@@ -104,16 +110,24 @@ typedef struct ErallmCudaBundleView {
   // further disable it (dev knob).
   int32_t mtp_enabled;
   int32_t reserved_flags;  // must be 0
-  // Opt-in calibrated probit soft-boundary MoE routing (`_v4`). Off: `probit_sigmas == NULL`,
-  // `probit_num_sigmas == 0`, `probit_tau == 0` (hard top-K, identical kernels to `_v3`). On:
-  // `probit_num_sigmas == num_hidden_layers` per-layer `sigma_l` (finite, >= 0, at least one > 0), `probit_tau`
-  // finite > 0; requires `num_experts_per_tok == 8`, `norm_topk_prob == 1`, `num_experts >= 9`. The engine then
-  // routes `num_experts_per_tok + 1` experts per token; the MTP layer stays hard top-K (`sigma_l = 0`).
+  // Opt-in calibrated probit soft-boundary MoE routing (`_v5`). Off: `probit_sigmas == NULL`,
+  // `probit_num_sigmas == 0`, `probit_tau == 0`, `probit_flags == 0`, `probit_taper_lo == 0` (hard top-K).
+  // On: `probit_num_sigmas == num_hidden_layers` per-layer `sigma_l` (finite, >= 0, at least one > 0), `probit_tau`
+  // finite > 0, `probit_flags` subset of `ERALLM_CUDA_PROBIT_FLAG_*`, `probit_taper_lo` in `[0, probit_tau)` when
+  // `ERALLM_CUDA_PROBIT_FLAG_TAPER` is set (else 0); requires `num_experts_per_tok == 8`, `norm_topk_prob == 1`,
+  // `num_experts >= 9`. The engine then routes `num_experts_per_tok + 1` experts per token; MTP stays hard top-K.
   const float* probit_sigmas;
   size_t probit_num_sigmas;
   float probit_tau;
-  int32_t reserved_probit;  // must be 0
+  uint32_t probit_flags;
+  float probit_taper_lo;
+  uint32_t reserved_probit;  // must be 0
 } ErallmCudaBundleView;
+
+typedef struct ErallmCudaProbitStats {
+  uint64_t extra_dispatches;
+  uint64_t total_token_layers;
+} ErallmCudaProbitStats;
 
 typedef struct ErallmCudaMemStats {
   double vram_weights_gib;
@@ -125,10 +139,10 @@ typedef struct ErallmCudaMemStats {
   int32_t reserved;
 } ErallmCudaMemStats;
 
-/* `_v4`: 272-byte ErallmCudaBundleView (144-byte config; probit routing fields appended). The `_v3` (248-byte
- * view) and `_v2` symbols are intentionally not exported, so a stale caller fails to link instead of reading
- * shifted pointers. */
-ErallmCudaEngine* erallm_cuda_engine_create_v4(const ErallmCudaBundleView* view, char* err_buf,
+/* `_v5`: 280-byte ErallmCudaBundleView (144-byte config; probit mode/taper/stats fields appended). The `_v4`
+ * (272-byte), `_v3` (248-byte), and `_v2` symbols are intentionally not exported, so a stale caller fails to link
+ * instead of reading shifted pointers. */
+ErallmCudaEngine* erallm_cuda_engine_create_v5(const ErallmCudaBundleView* view, char* err_buf,
                                                size_t err_cap);
 
 void erallm_cuda_engine_destroy(ErallmCudaEngine* eng);
@@ -152,6 +166,11 @@ int32_t erallm_cuda_decode_step_logits(ErallmCudaEngine* eng, uint32_t token_id,
  * memory_stats -> -1 with a message, vocab_size -> 0, has_mtp -> -1, mtp_max_drafts -> 0. */
 int32_t erallm_cuda_memory_stats(const ErallmCudaEngine* eng, ErallmCudaMemStats* out_stats,
                                  char* err_buf, size_t err_cap);
+
+/* Exact native 9th-expert dispatch telemetry accumulated across routed trunk token-layers.
+ * Returns {0, 0} without touching CUDA when probit routing is off; if `reset != 0`, zeros the counters after read. */
+int32_t erallm_cuda_probit_stats(ErallmCudaEngine* eng, ErallmCudaProbitStats* out_stats,
+                                 int32_t reset, char* err_buf, size_t err_cap);
 
 int32_t erallm_cuda_vocab_size(const ErallmCudaEngine* eng);
 

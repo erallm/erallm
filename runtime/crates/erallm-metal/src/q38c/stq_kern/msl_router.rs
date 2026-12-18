@@ -4,6 +4,16 @@ pub(super) fn emit_rtr_bf16_topk(s: &mut String, cfg: &ModelCfg) {
     let d_f4 = cfg.h_f4();
     let rtr_tgs = cfg.rtr_tgs();
     let single_pass = cfg.ne <= 256;
+    let pstats_m = if cfg.probit.is_some() {
+        "\n    device atomic_uint* pstats [[buffer(8)]],"
+    } else {
+        ""
+    };
+    let pstats_m32 = if cfg.probit.is_some() {
+        "\n    device atomic_uint* pstats [[buffer(7)]],"
+    } else {
+        ""
+    };
     emit_topk_helpers(s, single_pass);
     s.push_str(crate::probit::helper_msl(cfg));
     let start = s.len();
@@ -22,7 +32,7 @@ kernel void k_rtr_bf16_topk_m{w}(
     device float* ew [[buffer(4)]],
     device atomic_uint* ctr [[buffer(5)]],
     device const uint* ctl [[buffer(6)]],
-    constant uint4& cfg [[buffer(7)]],
+    constant uint4& cfg [[buffer(7)]],{pstats_m}
     uint tg [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
@@ -109,7 +119,7 @@ kernel void k_rtr_bf16_topk_m32(
     device uint* eid [[buffer(3)]],
     device float* ew [[buffer(4)]],
     device atomic_uint* ctr [[buffer(5)]],
-    constant uint4& cfg [[buffer(6)]],
+    constant uint4& cfg [[buffer(6)]],{pstats_m32}
     uint tg [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
@@ -326,7 +336,7 @@ __attribute__((always_inline)) static inline void stq_simd_best(thread float& bv
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::probit::{ProbitCfg, ProbitRequest, ProbitSigma};
+    use crate::probit::{ProbitCfg, ProbitMode, ProbitRequest, ProbitSigma};
 
     fn fnv1a64(bytes: &[u8]) -> u64 {
         bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
@@ -339,53 +349,61 @@ mod tests {
         let req = ProbitRequest {
             sigma: ProbitSigma::Ramp(1.0),
             tau: 1.5,
+            mode: ProbitMode::Ref,
+            taper_lo: None,
         };
         let cfg256_on = ModelCfg::qwen4_35b().with_probit(&req).unwrap();
         let mut cfg512_on = ModelCfg::qwen38_125b();
         cfg512_on.probit = Some(ProbitCfg {
             tau: 1.5,
             sigmas: vec![1.0; cfg512_on.nl],
+            mode: ProbitMode::Ref,
+            taper_lo: None,
         });
-        // Pinned `(len, ieee_crc32, fnv1a64)` from unmodified `origin/main` (9b9ba98) before tail extraction.
-        let cases = [
+        // Probit-OFF hashes stay pinned byte-for-byte to unmodified `origin/main` (9b9ba98).
+        let cases: [(&str, ModelCfg, &str, bool, Option<(usize, u32, u64)>); 4] = [
             (
                 "ne256_off",
                 ModelCfg::qwen4_35b(),
                 "stq_topk_256(",
                 false,
-                (29_332, 0xe061_6ccc, 0x4043_d5cf_8a8f_bd62),
+                Some((29_332, 0xe061_6ccc, 0x4043_d5cf_8a8f_bd62)),
             ),
-            (
-                "ne256_on",
-                cfg256_on,
-                "stq_topk_256(",
-                true,
-                (30_593, 0x26d5_6be5, 0x1ada_ed94_979e_53fb),
-            ),
+            ("ne256_on", cfg256_on, "stq_topk_256(", true, None),
             (
                 "ne512_off",
                 ModelCfg::qwen38_125b(),
                 "stq_topk_512(",
                 false,
-                (30_744, 0x26a8_119d, 0x11f2_2560_a6b7_f36d),
+                Some((30_744, 0x26a8_119d, 0x11f2_2560_a6b7_f36d)),
             ),
-            (
-                "ne512_on",
-                cfg512_on,
-                "stq_topk_512(",
-                true,
-                (32_005, 0x1302_c559, 0xf5ee_d6c2_a608_9bc6),
-            ),
+            ("ne512_on", cfg512_on, "stq_topk_512(", true, None),
         ];
         for (name, cfg, topk_fn, probit_on, want) in cases {
             let mut src = String::new();
             emit_rtr_bf16_topk(&mut src, &cfg);
-            let got = (
-                src.len(),
-                erallm_assets::ieee_crc32(src.as_bytes()),
-                fnv1a64(src.as_bytes()),
-            );
-            assert_eq!(got, want, "{name}: router MSL drifted from baseline");
+            if let Some(w) = want {
+                let got = (
+                    src.len(),
+                    erallm_assets::ieee_crc32(src.as_bytes()),
+                    fnv1a64(src.as_bytes()),
+                );
+                assert_eq!(
+                    got, w,
+                    "{name}: probit-OFF router MSL drifted from baseline"
+                );
+            } else {
+                assert!(
+                    src.contains("device atomic_uint* pstats [[buffer(8)]],"),
+                    "{name}"
+                );
+                assert!(
+                    src.contains("device atomic_uint* pstats [[buffer(7)]],"),
+                    "{name}"
+                );
+                assert!(src.contains("STQ_PROBIT_CHEAP != 0u"), "{name}");
+                assert!(src.contains("STQ_PROBIT_TAPER_ON != 0u"), "{name}");
+            }
             assert!(
                 !src.contains("@RTR_WRITE6@"),
                 "{name}: unreplaced placeholder"

@@ -215,6 +215,8 @@ mod msl_wave6h_hc2;
 mod msl_wave6h_k6;
 mod msl_wave6h_moe;
 #[cfg(all(test, target_os = "macos"))]
+mod tests_probit_cheap_taper_gpu;
+#[cfg(all(test, target_os = "macos"))]
 mod tests_probit_gpu;
 #[cfg(test)]
 mod tests_wave6h;

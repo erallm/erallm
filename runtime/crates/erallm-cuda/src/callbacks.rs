@@ -14,9 +14,10 @@ use erallm_assets::{EmbedHostTable, PleHostEngine, PleSequenceHasher};
 
 use crate::ffi::{
     dtype_name_to_cuda, ErallmCudaBundleView, ErallmCudaModelConfig, ErallmCudaQuantHint,
-    ErallmCudaTensorView, ERALLM_CUDA_DTYPE_U8,
+    ErallmCudaTensorView, ERALLM_CUDA_DTYPE_U8, ERALLM_CUDA_PROBIT_FLAG_CHEAP,
+    ERALLM_CUDA_PROBIT_FLAG_STATS, ERALLM_CUDA_PROBIT_FLAG_TAPER,
 };
-use crate::probit::ProbitCfg;
+use crate::probit::{ProbitCfg, ProbitMode};
 use crate::to_i32;
 
 /// Reserved internal tensor-name prefix strictly owned by host runtime metadata (never checkpoint data).
@@ -286,7 +287,7 @@ struct OwnedQuantEntry {
 }
 
 /// Owned C-ABI backing storage that keeps all `CString` / metadata buffers alive during
-/// `erallm_cuda_engine_create_v4` without pre-storing raw pointers into movable `Box`/`CString`s.
+/// `erallm_cuda_engine_create_v5` without pre-storing raw pointers into movable `Box`/`CString`s.
 #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
 pub(crate) struct OwnedBundleViewBuffers {
     config: ErallmCudaModelConfig,
@@ -295,8 +296,10 @@ pub(crate) struct OwnedBundleViewBuffers {
     tensors: Vec<OwnedTensorEntry>,
     frt1_cache: Option<(CString, Box<[u8]>)>,
     quant_overrides: Vec<OwnedQuantEntry>,
-    /// Opt-in probit routing (`None` = off: null / 0 / 0 view fields).
+    /// Opt-in probit routing (`None` = off: null / 0 view fields).
     probit: Option<ProbitCfg>,
+    /// Print exact probit dispatch telemetry on reset/destroy (`ERALLM_PROBIT_STATS=1`).
+    probit_stats_print: bool,
 }
 
 /// Non-moving view guard whose raw pointers are derived strictly from `&'a OwnedBundleViewBuffers`.
@@ -313,11 +316,32 @@ pub(crate) struct BorrowedBundleView<'a> {
     has_ple: bool,
     load_mtp: bool,
     probit: Option<&'a ProbitCfg>,
+    probit_stats_print: bool,
 }
 
 #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
 impl BorrowedBundleView<'_> {
     pub(crate) fn as_raw(&self) -> ErallmCudaBundleView {
+        let (probit_flags, probit_taper_lo) = match self.probit {
+            None => (0u32, 0.0f32),
+            Some(p) => {
+                let mut f = 0u32;
+                if p.mode == ProbitMode::Cheap {
+                    f |= ERALLM_CUDA_PROBIT_FLAG_CHEAP;
+                }
+                let tl = match p.taper_lo {
+                    Some(v) => {
+                        f |= ERALLM_CUDA_PROBIT_FLAG_TAPER;
+                        v
+                    }
+                    None => 0.0f32,
+                };
+                if self.probit_stats_print {
+                    f |= ERALLM_CUDA_PROBIT_FLAG_STATS;
+                }
+                (f, tl)
+            }
+        };
         ErallmCudaBundleView {
             config: self.config,
             layer_is_linear: self.layer_is_linear.as_ptr(),
@@ -341,6 +365,8 @@ impl BorrowedBundleView<'_> {
             probit_sigmas: self.probit.map_or(std::ptr::null(), |p| p.sigmas.as_ptr()),
             probit_num_sigmas: self.probit.map_or(0, |p| p.sigmas.len()),
             probit_tau: self.probit.map_or(0.0, |p| p.tau),
+            probit_flags,
+            probit_taper_lo,
             reserved_probit: 0,
         }
     }
@@ -353,6 +379,7 @@ impl OwnedBundleViewBuffers {
         config: ErallmCudaModelConfig,
         frt1_cache_path: Option<&Path>,
         probit: Option<ProbitCfg>,
+        probit_stats_print: bool,
     ) -> Result<Self> {
         let layer_is_linear: Vec<u8> = bundle
             .layer_is_linear()
@@ -429,6 +456,7 @@ impl OwnedBundleViewBuffers {
             frt1_cache,
             quant_overrides,
             probit,
+            probit_stats_print,
         })
     }
 
@@ -482,6 +510,7 @@ impl OwnedBundleViewBuffers {
             has_ple,
             load_mtp,
             probit: self.probit.as_ref(),
+            probit_stats_print: self.probit_stats_print,
         }
     }
 }
@@ -644,6 +673,7 @@ mod tests {
                 group_size: 64,
             }],
             probit: None,
+            probit_stats_print: false,
         };
 
         let moved = build_and_move();
@@ -661,16 +691,44 @@ mod tests {
         assert_eq!(raw.num_quant_overrides, 1);
         assert_eq!(raw.mtp_enabled, 1);
         assert!(raw.probit_sigmas.is_null());
-        assert_eq!((raw.probit_num_sigmas, raw.probit_tau), (0, 0.0));
-        assert_eq!(raw.reserved_probit, 0);
+        assert_eq!(
+            (
+                raw.probit_num_sigmas,
+                raw.probit_tau,
+                raw.probit_flags,
+                raw.probit_taper_lo,
+                raw.reserved_probit
+            ),
+            (0, 0.0, 0, 0.0, 0)
+        );
         let mut with_probit = build_and_move();
         with_probit.probit = Some(ProbitCfg {
-            tau: 1.5,
+            tau: 2.0,
             sigmas: vec![0.25, 0.0],
+            mode: ProbitMode::Cheap,
+            taper_lo: Some(1.0),
         });
+        with_probit.probit_stats_print = true;
         let pv = with_probit.as_view(&rope, std::ptr::null_mut(), false, false);
         let praw = pv.as_raw();
-        assert_eq!((praw.probit_num_sigmas, praw.probit_tau), (2, 1.5));
+        assert_eq!(
+            (
+                praw.probit_num_sigmas,
+                praw.probit_tau,
+                praw.probit_flags,
+                praw.probit_taper_lo,
+                praw.reserved_probit
+            ),
+            (
+                2,
+                2.0,
+                ERALLM_CUDA_PROBIT_FLAG_CHEAP
+                    | ERALLM_CUDA_PROBIT_FLAG_TAPER
+                    | ERALLM_CUDA_PROBIT_FLAG_STATS,
+                1.0,
+                0
+            )
+        );
         // SAFETY: `praw.probit_sigmas` borrows `with_probit`, stationary for this statement.
         let s = unsafe { std::slice::from_raw_parts(praw.probit_sigmas, praw.probit_num_sigmas) };
         assert_eq!(s, &[0.25, 0.0]);

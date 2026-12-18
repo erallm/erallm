@@ -5,6 +5,13 @@ use std::ffi::{c_char, c_void, CStr};
 
 use erallm_runtime::MemoryStats;
 
+/// Probit kernel flag: single-denominator cheap mass split (`ERALLM_CUDA_PROBIT_FLAG_CHEAP`).
+pub const ERALLM_CUDA_PROBIT_FLAG_CHEAP: u32 = 1 << 0;
+/// Probit kernel flag: C1 cubic Hermite cutoff taper (`ERALLM_CUDA_PROBIT_FLAG_TAPER`).
+pub const ERALLM_CUDA_PROBIT_FLAG_TAPER: u32 = 1 << 1;
+/// Probit telemetry flag: print exact 9th-expert stats on reset/destroy (`ERALLM_CUDA_PROBIT_FLAG_STATS`).
+pub const ERALLM_CUDA_PROBIT_FLAG_STATS: u32 = 1 << 2;
+
 /// Tensor dtype tag: IEEE-754 binary32 (`ERALLM_CUDA_DTYPE_F32`).
 pub const ERALLM_CUDA_DTYPE_F32: i32 = 0;
 /// Tensor dtype tag: IEEE-754 binary16 (`ERALLM_CUDA_DTYPE_F16`).
@@ -176,7 +183,7 @@ pub type ErallmPleStepBatchBf16Fn = unsafe extern "C" fn(
     dst_bf16: *mut u16,
 ) -> i32;
 
-/// Complete zero-copy checkpoint bundle passed to `erallm_cuda_engine_create_v4`.
+/// Complete zero-copy checkpoint bundle passed to `erallm_cuda_engine_create_v5`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct ErallmCudaBundleView {
@@ -216,8 +223,22 @@ pub struct ErallmCudaBundleView {
     pub probit_num_sigmas: usize,
     /// Probit soft-boundary half-width in units of `sigma_l` (`0` when off).
     pub probit_tau: f32,
+    /// Bitmask of `ERALLM_CUDA_PROBIT_FLAG_*` (`0` when off).
+    pub probit_flags: u32,
+    /// C1 cubic Hermite cutoff taper lower bound in `[0, probit_tau)` when `FLAG_TAPER` set, else `0`.
+    pub probit_taper_lo: f32,
     /// Reserved (must be 0).
-    pub reserved_probit: i32,
+    pub reserved_probit: u32,
+}
+
+/// C-ABI probit 9th-expert dispatch telemetry matching `struct ErallmCudaProbitStats`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ErallmCudaProbitStats {
+    /// Routed trunk token-layers where slot `K` carried a live 9th expert (`w9 > 0`).
+    pub extra_dispatches: u64,
+    /// Total routed trunk token-layers evaluated by the probit router.
+    pub total_token_layers: u64,
 }
 
 /// C-ABI memory telemetry matching `struct ErallmCudaMemStats`.
@@ -276,7 +297,7 @@ pub fn decode_c_err_buf(buf: &[c_char]) -> String {
 #[cfg(feature = "cuda")]
 #[allow(missing_docs)]
 extern "C" {
-    pub fn erallm_cuda_engine_create_v4(
+    pub fn erallm_cuda_engine_create_v5(
         view: *const ErallmCudaBundleView,
         err_buf: *mut c_char,
         err_cap: usize,
@@ -329,6 +350,14 @@ extern "C" {
     pub fn erallm_cuda_memory_stats(
         eng: *const ErallmCudaEngine,
         out_stats: *mut ErallmCudaMemStats,
+        err_buf: *mut c_char,
+        err_cap: usize,
+    ) -> i32;
+
+    pub fn erallm_cuda_probit_stats(
+        eng: *mut ErallmCudaEngine,
+        out_stats: *mut ErallmCudaProbitStats,
+        reset: i32,
         err_buf: *mut c_char,
         err_cap: usize,
     ) -> i32;

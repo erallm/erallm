@@ -73,8 +73,8 @@ pub(crate) struct KernelModelProfile {
     pub norm_zero_centred: bool,
     pub max_pos: usize,
     pub rope: RopeProfile,
-    /// Compiled probit routing (`tau` bits, per-layer `sigma_l` bits); `None` = hard top-K baseline MSL.
-    pub probit: Option<(u32, Vec<u32>)>,
+    /// Compiled probit routing (`tau` bits, `mode` tag, `taper_lo` bits, per-layer `sigma_l` bits); `None` = hard top-K.
+    pub probit: Option<(u32, u8, Option<u32>, Vec<u32>)>,
 }
 
 #[cfg(target_os = "macos")]
@@ -177,6 +177,8 @@ impl KernelModelProfile {
             probit: c.probit.as_ref().map(|p| {
                 (
                     p.tau.to_bits(),
+                    p.mode.tag(),
+                    p.taper_lo.map(f32::to_bits),
                     p.sigmas.iter().map(|x| x.to_bits()).collect(),
                 )
             }),

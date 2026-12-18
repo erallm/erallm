@@ -16,14 +16,28 @@ pub(super) fn emit_topk_helper(s: &mut String, cfg: &ModelCfg) {
         s.push_str(TOPK);
         return;
     }
-    // Probit: shared `stq_probit_write` helper + the lane-0 soft-boundary writer instead of the per-lane hard writer.
+    // Probit: shared `stq_probit_write` helper + `pstats` buffer + lane-0 soft-boundary writer.
     s.push_str(crate::probit::helper_msl(cfg));
     assert_eq!(
         TOPK.matches(TOPK_HARD_WRITE).count(),
         1,
         "w6h hard top-K writer moved"
     );
-    s.push_str(&TOPK.replace(TOPK_HARD_WRITE, TOPK_PROBIT_WRITE));
+    let body = TOPK
+        .replace(
+            "    constant uint4& cfg,\n    threadgroup float* smem,",
+            "    constant uint4& cfg,\n    device atomic_uint* pstats,\n    threadgroup float* smem,",
+        )
+        .replace(
+            "    constant uint4& cfg [[buffer(4)]],\n    uint t [[threadgroup_position_in_grid]],",
+            "    constant uint4& cfg [[buffer(4)]],\n    device atomic_uint* pstats [[buffer(5)]],\n    uint t [[threadgroup_position_in_grid]],",
+        )
+        .replace(
+            "  w6h_rtr_topk_body(rs, eid, ew, ctl, cfg, smem, t, tid, sg, lane);",
+            "  w6h_rtr_topk_body(rs, eid, ew, ctl, cfg, pstats, smem, t, tid, sg, lane);",
+        )
+        .replace(TOPK_HARD_WRITE, TOPK_PROBIT_WRITE);
+    s.push_str(&body);
 }
 
 pub(super) fn emit(s: &mut String, cfg: &ModelCfg) {
@@ -95,7 +109,7 @@ const TOPK_HARD_WRITE: &str = r#"    if (lane < STQ_TOPK) {
 const TOPK_PROBIT_WRITE: &str = r#"    (void)sm;
     if (lane == 0u) {
       const float delta = max(0.0f, rs[row_off + sel[STQ_TOPK - 2u]] - rs[row_off + sel[STQ_TOPK - 1u]]);
-      stq_probit_write(sel, sw, delta, as_type<float>(cfg.w), eid + ulong(t) * STQ_TOPK, ew + ulong(t) * STQ_TOPK);
+      stq_probit_write(sel, sw, delta, as_type<float>(cfg.w), eid + ulong(t) * STQ_TOPK, ew + ulong(t) * STQ_TOPK, pstats);
     }
 "#;
 

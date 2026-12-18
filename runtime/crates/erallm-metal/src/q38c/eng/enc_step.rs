@@ -212,6 +212,13 @@ impl<'a> Enc<'a> {
                 mcfg.probit_sigma_bits(ly.idx),
             ];
             e.set_bytes(7, 16, cfg.as_ptr() as *const _);
+            if mcfg.probit.is_some() {
+                e.set_buffer(
+                    8,
+                    Some(&s.probit_stats),
+                    crate::probit::stats_buf_offset(ly.idx, mcfg.nl),
+                );
+            }
             e.dispatch_thread_groups(g1(mcfg.rtr_tgs()), MTLSize::new(256, 1, 1));
             tk_done = true;
             if let Some(sh) = ly.stq_shx {

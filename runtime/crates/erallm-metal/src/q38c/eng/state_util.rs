@@ -300,6 +300,7 @@ pub fn reset(s: &Scr, layers: &[Layer]) {
         std::ptr::write_bytes(b.contents() as *mut u8, 0, b.length() as usize)
     };
     z(&s.ring);
+    crate::probit::on_reset_stats(&s.probit_stats, s.probit_stats_print);
     ctl_identity(s);
     for l in layers {
         match &l.mix {

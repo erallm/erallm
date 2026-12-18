@@ -32,6 +32,10 @@ void ErallmCudaEngine::reset() {
     chk_cuda(st.err,
              st.from_unwind ? "w6c::SideStream::unwind_drain" : "w6c::SideStream::sync(reset)");
     if (profiler) profiler->report("seg");
+    if (probit_on) {
+      print_probit_stats("reset");
+      probit_stats_dev.zero_async(compute_stream);
+    }
     if (has_ple_l1) {
       ple_streamer.sync_and_reset_slots();
     }

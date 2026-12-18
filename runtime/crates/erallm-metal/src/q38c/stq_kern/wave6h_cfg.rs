@@ -302,7 +302,7 @@ __attribute__((always_inline)) static inline uint w6h_live(uint width, uint mask
     s.push_str(super::msl_wave6d_smat::W6D_K6_BL_SRC);
     s.push_str(&super::msl_wave6e::wave6h_readers());
     super::msl_wave6h_moe::emit_topk_helper(&mut s, cfg);
-    super::msl_wave6h_k6::emit(&mut s);
+    super::msl_wave6h_k6::emit(&mut s, cfg.probit.is_some());
     ple::emit(&mut s);
     super::msl_wave6h_moe::emit(&mut s, cfg);
     super::msl_wave6h_hc2::emit(&mut s, cfg);

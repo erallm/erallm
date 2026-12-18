@@ -123,14 +123,15 @@ DecodeOut run_decode_hard(const std::vector<float>& lg, const std::vector<float>
 }
 
 DecodeOut run_decode_probit(const std::vector<float>& lg, const std::vector<float>& sh, uint32_t M,
-                            float sigma, float tau) {
+                            float sigma, float tau, uint32_t flags = 0u, float taper_lo = 0.0f,
+                            unsigned long long* stats = nullptr) {
   Dev<float> d_lg(lg), d_sh(sh);
   Dev<int32_t> d_ids(static_cast<size_t>(M) * (TOPK_P + 1u));
   Dev<float> d_wts(static_cast<size_t>(M) * (TOPK_P + 1u));
   d_ids.poison();
   d_wts.poison();
   CK(q4dec::launch_router_topk_plus_shared_probit_m(d_lg.p, d_sh.p, d_ids.p, d_wts.p, M, NE, TOPK_P,
-                                                    sigma, tau, 0));
+                                                    sigma, tau, flags, taper_lo, stats, 0));
   CK(cudaDeviceSynchronize());
   return {d_ids.down(), d_wts.down()};
 }
@@ -141,7 +142,8 @@ struct PrefillOut {
 };
 
 PrefillOut run_prefill(const std::vector<uint16_t>& lg, const std::vector<uint16_t>& sh, uint32_t T,
-                       bool probit_on, float sigma, float tau) {
+                       bool probit_on, float sigma, float tau, uint32_t flags = 0u,
+                       float taper_lo = 0.0f, unsigned long long* stats = nullptr) {
   const uint32_t topk = probit_on ? TOPK_P : K;
   Dev<uint16_t> d_lg(lg), d_sh(sh);
   Dev<int32_t> d_ids(static_cast<size_t>(T) * topk);
@@ -150,7 +152,7 @@ PrefillOut run_prefill(const std::vector<uint16_t>& lg, const std::vector<uint16
   d_wts.poison();
   if (probit_on) {
     CK(q4pre::launch_moe_prefill_router_topk_probit(d_lg.p, d_sh.p, d_ids.p, d_wts.p, d_g.p, T, NE,
-                                                    topk, sigma, tau, 0));
+                                                    topk, sigma, tau, flags, taper_lo, stats, 0));
   } else {
     CK(q4pre::launch_moe_prefill_router_topk(d_lg.p, d_sh.p, d_ids.p, d_wts.p, d_g.p, T, NE, topk,
                                              true, 0));
@@ -374,7 +376,7 @@ void check_graph(std::mt19937& rng) {
   cudaGraphExec_t ge = nullptr;
   CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
   CK(q4dec::launch_router_topk_plus_shared_probit_m(d_lg.p, d_sh.p, d_ids.p, d_wts.p, M, NE, TOPK_P,
-                                                    1.0f / 32.0f, 2.0f, s));
+                                                    1.0f / 32.0f, 2.0f, 0u, 0.0f, nullptr, s));
   CK(cudaStreamEndCapture(s, &g));
   CK(cudaGraphInstantiate(&ge, g, 0));
   bool ok = true;
@@ -678,6 +680,64 @@ void check_wave6_plan_dead_slots() {
   report(ok, "(d) Wave6 prefill route tile planner: dead slots skipped, live multiset exact");
 }
 
+// (e) cheap single-denominator split, C1 cubic Hermite cutoff taper, and exact atomic dispatch counter.
+void check_cheap_taper_and_stats() {
+  const float gaps[5] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f};
+  constexpr uint32_t M = 5u;
+  std::vector<float> lg(static_cast<size_t>(M) * NE, -20.0f), sh(M, 0.0f);
+  std::vector<uint16_t> lgb(lg.size(), f32_to_bf16_h(-20.0f)), shb(M, 0u);
+  for (uint32_t m = 0u; m < M; ++m) {
+    for (uint32_t e = 0u; e < K; ++e) {
+      const float v = (e + 1u < K) ? 2.0f : 1.0f;
+      lg[static_cast<size_t>(m) * NE + e] = v;
+      lgb[static_cast<size_t>(m) * NE + e] = f32_to_bf16_h(v);
+    }
+    const float v8 = 1.0f - gaps[m];
+    lg[static_cast<size_t>(m) * NE + K] = v8;
+    lgb[static_cast<size_t>(m) * NE + K] = f32_to_bf16_h(v8);
+  }
+  const float sigma = 1.0f, tau = 2.0f, taper_lo = 1.0f;
+  const uint32_t flags = probit::FLAG_CHEAP | probit::FLAG_TAPER;
+  Dev<unsigned long long> d_stats(std::vector<unsigned long long>{0ULL, 0ULL});
+  const DecodeOut dec = run_decode_probit(lg, sh, M, sigma, tau, flags, taper_lo, d_stats.p);
+  const PrefillOut pre = run_prefill(lgb, shb, M, true, sigma, tau, flags, taper_lo, d_stats.p);
+  const auto st = d_stats.down();
+  // Rows 0..3 are strictly in-band (4 live 9th slots), row 4 has u == tau == 2.0 (sentinel): 4 live per call.
+  bool ok = (st[0] == 8ULL && st[1] == 10ULL);
+  for (uint32_t m = 0u; m < M && ok; ++m) {
+    const float* row = lg.data() + static_cast<size_t>(m) * NE;
+    double z = 0.0;
+    for (uint32_t e = 0u; e < NE; ++e) z += std::exp(static_cast<double>(row[e]) - 2.0);
+    double pk[TOPK_P], smk = 0.0;
+    for (uint32_t k = 0u; k < TOPK_P; ++k) {
+      pk[k] = std::exp(static_cast<double>(row[k]) - 2.0) / z;
+      if (k < K) smk += pk[k];
+    }
+    const double u = static_cast<double>(gaps[m]) / sigma;
+    double q = 0.5 * (1.0 + std::erf(u / 2.0));
+    if (u >= tau) {
+      q = 1.0;
+    } else if (u > taper_lo) {
+      const double t = (u - taper_lo) / (tau - taper_lo);
+      const double h = t * t * (3.0 - 2.0 * t);
+      q = q + h * (1.0 - q);
+    }
+    const size_t pb = static_cast<size_t>(m) * (TOPK_P + 1u);
+    for (uint32_t k = 0u; k < TOPK_P; ++k) {
+      const double ref = (k + 1u < K)    ? (pk[k] / smk)
+                         : (k == K - 1u) ? (q * pk[K - 1u] / smk)
+                                         : ((1.0 - q) * pk[K - 1u] / smk);
+      const int32_t want_id = (u >= tau && k == K) ? probit::SENTINEL_EID : static_cast<int32_t>(k);
+      const double tol = std::ldexp(std::fabs(ref), -7) + 1e-6;
+      ok = ok && dec.ids[pb + k] == want_id && std::fabs(dec.wts[pb + k] - ref) <= tol;
+      ok = ok && pre.ids[m * TOPK_P + k] == dec.ids[pb + k] &&
+           fbits(pre.wts[m * TOPK_P + k]) == fbits(dec.wts[pb + k]);
+    }
+  }
+  report(ok,
+         "(e) cheap split + C1 Hermite taper + exact atomic dispatch counter (decode == prefill)");
+}
+
 }  // namespace
 
 int main() {
@@ -696,6 +756,7 @@ int main() {
   check_masked_sum(rng, 256u, "(d) masked prefill combine vec4 (D=256): dead rows skipped, no NaN");
   check_masked_sum(rng, 130u,
                    "(d) masked prefill combine scalar (D=130): dead rows skipped, no NaN");
+  check_cheap_taper_and_stats();
   std::printf(g_fail == 0 ? "ALL PROBIT GPU TESTS PASSED\n" : "%d PROBIT GPU TESTS FAILED\n",
               g_fail);
   return g_fail == 0 ? 0 : 1;

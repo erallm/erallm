@@ -637,6 +637,7 @@ impl SpecHardwareAdapter for MetalHardwareAdapter {
             health,
             ctrl,
             prefix_cache,
+            self.owned.as_ref().map(|o| &*o.model.s.probit_stats),
         )
     }
 }

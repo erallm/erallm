@@ -167,12 +167,21 @@ void validate_cuda_bundle_view(const ErallmCudaBundleView* view) {
 }
 
 void validate_probit_view(const ErallmCudaBundleView* view) {
-  if (view->reserved_probit != 0) throw std::runtime_error("reserved_probit must be 0");
+  if (view->reserved_probit != 0u) throw std::runtime_error("reserved_probit must be 0");
   if (view->probit_sigmas == nullptr) {
-    if (view->probit_num_sigmas != 0u || view->probit_tau != 0.0f) {
-      throw std::runtime_error("probit routing off requires probit_num_sigmas == 0 and tau == 0");
+    if (view->probit_num_sigmas != 0u || view->probit_tau != 0.0f || view->probit_flags != 0u ||
+        view->probit_taper_lo != 0.0f) {
+      throw std::runtime_error(
+          "probit routing off requires probit_num_sigmas == 0, tau == 0, flags == 0, taper_lo == "
+          "0");
     }
     return;
+  }
+  constexpr uint32_t kValidFlags =
+      static_cast<uint32_t>(ERALLM_CUDA_PROBIT_FLAG_CHEAP | ERALLM_CUDA_PROBIT_FLAG_TAPER |
+                            ERALLM_CUDA_PROBIT_FLAG_STATS);
+  if ((view->probit_flags & ~kValidFlags) != 0u) {
+    throw std::runtime_error("probit_flags has unknown flag bits");
   }
   const ErallmCudaModelConfig& c = view->config;
   if (view->probit_num_sigmas != static_cast<size_t>(c.num_hidden_layers)) {
@@ -191,6 +200,15 @@ void validate_probit_view(const ErallmCudaBundleView* view) {
   if (!any_pos) throw std::runtime_error("probit_sigmas needs at least one sigma > 0");
   if (!std::isfinite(view->probit_tau) || view->probit_tau <= 0.0f) {
     throw std::runtime_error("probit_tau must be finite and > 0");
+  }
+  if ((view->probit_flags & ERALLM_CUDA_PROBIT_FLAG_TAPER) != 0u) {
+    if (!std::isfinite(view->probit_taper_lo) || view->probit_taper_lo < 0.0f ||
+        !(view->probit_taper_lo < view->probit_tau)) {
+      throw std::runtime_error("probit_taper_lo must be finite and in [0, probit_tau)");
+    }
+  } else if (view->probit_taper_lo != 0.0f) {
+    throw std::runtime_error(
+        "probit_taper_lo must be 0 when ERALLM_CUDA_PROBIT_FLAG_TAPER is clear");
   }
   if (c.num_experts_per_tok != 8 || c.norm_topk_prob != 1 || c.num_experts < 9 ||
       static_cast<uint32_t>(c.num_experts) > MAX_CUDA_EXPERTS) {
@@ -619,17 +637,17 @@ namespace erallm {
 void drain_deferred_engines_for_create() {
   g_deferred_drains.fetch_add(1u, std::memory_order_relaxed);
   (void)w6teardown::drain_or_throw<CudaDeviceApi>(deferred_engines(), teardown_engine,
-                                                  "erallm_cuda_engine_create_v4");
+                                                  "erallm_cuda_engine_create_v5");
 }
 
 void dispose_engine_on_unwind(ErallmCudaEngine* eng) noexcept {
   auto report = [](const char* what) noexcept {
-    std::fprintf(stderr, "erallm-cuda: erallm_cuda_engine_create_v4 (failed create): %s\n", what);
+    std::fprintf(stderr, "erallm-cuda: erallm_cuda_engine_create_v5 (failed create): %s\n", what);
   };
   auto teardown = [report](ErallmCudaEngine* e) noexcept {
     w6prof::EngineBind prof_bind(e->profiler.get());
     return w6teardown::delete_on_device<CudaDeviceApi>(
-        e, e->device_id, e->cuda_initialized, "erallm_cuda_engine_create_v4(unwind)", report);
+        e, e->device_id, e->cuda_initialized, "erallm_cuda_engine_create_v5(unwind)", report);
   };
   w6teardown::dispose_on_unwind(eng, deferred_engines(), teardown, report);
 }

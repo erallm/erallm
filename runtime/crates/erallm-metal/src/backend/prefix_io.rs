@@ -495,6 +495,7 @@ pub(crate) fn collect_memory_stats(
     health: &DeviceHealthState,
     spec_rt: &SpecController,
     prefix_cache: &HybridPrefixCache<MetalPrefixSnapshot>,
+    probit_stats: Option<&metal::BufferRef>,
 ) -> Result<erallm_runtime::MemoryStats> {
     let mut ru = std::mem::MaybeUninit::<libc::rusage>::zeroed();
     // SAFETY: `getrusage(RUSAGE_SELF, &mut ru)` writes into valid aligned stack storage.
@@ -575,6 +576,11 @@ pub(crate) fn collect_memory_stats(
         ),
     ] {
         metadata.insert(k.into(), v);
+    }
+    if !health.is_quarantined() {
+        if let (Some(pcfg), Some(buf)) = (&crate::model_cfg::global_cfg().probit, probit_stats) {
+            crate::probit::read_stats_buf(buf).insert_metadata(pcfg, &mut metadata);
+        }
     }
     Ok({
         let mut v = erallm_runtime::MemoryStats::default();

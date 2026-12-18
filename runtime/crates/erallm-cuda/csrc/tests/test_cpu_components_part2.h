@@ -57,12 +57,14 @@ static void test_cabi_contract_and_0gpu_security() {
   static_assert(std::is_standard_layout<ErallmCudaModelConfig>::value, "ModelConfig POD");
   static_assert(std::is_standard_layout<ErallmCudaBundleView>::value, "BundleView POD");
   static_assert(std::is_standard_layout<ErallmCudaMemStats>::value, "MemStats POD");
+  static_assert(std::is_standard_layout<ErallmCudaProbitStats>::value, "ProbitStats POD");
 
   static_assert(sizeof(ErallmCudaTensorView) == 64u, "TensorView size");
   static_assert(sizeof(ErallmCudaQuantHint) == 16u, "QuantHint size");
   static_assert(sizeof(ErallmCudaModelConfig) == 144u, "ModelConfig size");
-  static_assert(sizeof(ErallmCudaBundleView) == 272u, "BundleView size");
+  static_assert(sizeof(ErallmCudaBundleView) == 280u, "BundleView size");
   static_assert(sizeof(ErallmCudaMemStats) == 48u, "MemStats size");
+  static_assert(sizeof(ErallmCudaProbitStats) == 16u, "ProbitStats size");
 
   static_assert(offsetof(ErallmCudaModelConfig, rms_norm_eps) == 32u, "rms_norm_eps offset");
   static_assert(offsetof(ErallmCudaModelConfig, host_ram_ple_embed_bytes) == 128u,
@@ -75,8 +77,11 @@ static void test_cabi_contract_and_0gpu_security() {
   static_assert(offsetof(ErallmCudaBundleView, mtp_enabled) == 240u, "mtp_enabled offset");
   static_assert(offsetof(ErallmCudaBundleView, probit_sigmas) == 248u, "probit_sigmas offset");
   static_assert(offsetof(ErallmCudaBundleView, probit_tau) == 264u, "probit_tau offset");
+  static_assert(offsetof(ErallmCudaBundleView, probit_flags) == 268u, "probit_flags offset");
+  static_assert(offsetof(ErallmCudaBundleView, probit_taper_lo) == 272u, "probit_taper_lo offset");
+  static_assert(offsetof(ErallmCudaBundleView, reserved_probit) == 276u, "reserved_probit offset");
 
-  // Compile-time exact signature verification for all 9 C-ABI symbols
+  // Compile-time exact signature verification for all C-ABI symbols
   using CreateFn = ErallmCudaEngine* (*)(const ErallmCudaBundleView*, char*, size_t);
   using DestroyFn = void (*)(ErallmCudaEngine*);
   using ResetFn = int32_t (*)(ErallmCudaEngine*, char*, size_t);
@@ -87,10 +92,12 @@ static void test_cabi_contract_and_0gpu_security() {
       int32_t (*)(ErallmCudaEngine*, const uint32_t*, size_t, float*, size_t, char*, size_t);
   using DecLogFn = int32_t (*)(ErallmCudaEngine*, uint32_t, float*, size_t, char*, size_t);
   using MemFn = int32_t (*)(const ErallmCudaEngine*, ErallmCudaMemStats*, char*, size_t);
+  using ProbitStatsFn =
+      int32_t (*)(ErallmCudaEngine*, ErallmCudaProbitStats*, int32_t, char*, size_t);
   using VocabFn = int32_t (*)(const ErallmCudaEngine*);
 
 #if defined(ERALLM_TEST_LINK_CABI)
-  CreateFn p_create = &erallm_cuda_engine_create_v4;
+  CreateFn p_create = &erallm_cuda_engine_create_v5;
   DestroyFn p_destroy = &erallm_cuda_engine_destroy;
   ResetFn p_reset = &erallm_cuda_engine_reset;
   PrefillFn p_prefill = &erallm_cuda_prefill;
@@ -98,6 +105,7 @@ static void test_cabi_contract_and_0gpu_security() {
   PreLogFn p_prelog = &erallm_cuda_prefill_logits;
   DecLogFn p_declog = &erallm_cuda_decode_step_logits;
   MemFn p_mem = &erallm_cuda_memory_stats;
+  ProbitStatsFn p_pstats = &erallm_cuda_probit_stats;
   VocabFn p_vocab = &erallm_cuda_vocab_size;
 
   // 4a. Allocation-free error buffer formatter (MAJOR 7)
@@ -168,6 +176,40 @@ static void test_cabi_contract_and_0gpu_security() {
     }
     (void)unsetenv("ERALLM_CUDA_MTP");
     if (!bad_mtp_threw) throw std::runtime_error("invalid ERALLM_CUDA_MTP must not short-circuit");
+    // Probit v5 flags / taper_lo validation on CPU (0-GPU).
+    const float sig2[2] = {0.5f, 1.0f};
+    auto pv_ok = v;
+    pv_ok.config.num_experts = 16;
+    pv_ok.config.num_experts_per_tok = 8;
+    pv_ok.config.norm_topk_prob = 1;
+    pv_ok.probit_sigmas = sig2;
+    pv_ok.probit_num_sigmas = 2u;
+    pv_ok.probit_tau = 2.0f;
+    pv_ok.probit_flags = ERALLM_CUDA_PROBIT_FLAG_CHEAP | ERALLM_CUDA_PROBIT_FLAG_TAPER |
+                         ERALLM_CUDA_PROBIT_FLAG_STATS;
+    pv_ok.probit_taper_lo = 1.0f;
+    erallm::validate_cuda_bundle_view(&pv_ok);
+    auto must_reject = [](const ErallmCudaBundleView& bad_v, const char* what) {
+      bool caught = false;
+      try {
+        erallm::validate_cuda_bundle_view(&bad_v);
+      } catch (const std::runtime_error&) {
+        caught = true;
+      }
+      if (!caught) throw std::runtime_error(what);
+    };
+    auto pv_bad_flag = pv_ok;
+    pv_bad_flag.probit_flags = 1u << 7;
+    must_reject(pv_bad_flag, "unknown probit flag bit must be rejected");
+    auto pv_bad_taper = pv_ok;
+    pv_bad_taper.probit_taper_lo = 2.0f;
+    must_reject(pv_bad_taper, "probit_taper_lo >= tau must be rejected");
+    auto pv_stray_taper = pv_ok;
+    pv_stray_taper.probit_flags = ERALLM_CUDA_PROBIT_FLAG_CHEAP;
+    must_reject(pv_stray_taper, "nonzero taper_lo without FLAG_TAPER must be rejected");
+    auto pv_off_flag = v;
+    pv_off_flag.probit_flags = ERALLM_CUDA_PROBIT_FLAG_CHEAP;
+    must_reject(pv_off_flag, "probit_flags with null probit_sigmas must be rejected");
   }
   // Wave 4 / 5A / 5B: ctx32k accepted; invalid env toggles and bad launcher args rejected before CUDA calls.
   auto mk_view = [&](int32_t ms) {
@@ -501,10 +543,12 @@ static void test_cabi_contract_and_0gpu_security() {
   CHECK(p_prelog(nullptr, &tok_in, 1u, logits, 4u, err, sizeof(err)) != 0);
   CHECK(p_declog(nullptr, 1u, logits, 4u, err, sizeof(err)) != 0);
   CHECK(p_mem(nullptr, &stats, err, sizeof(err)) != 0);
+  ErallmCudaProbitStats pstats{};
+  CHECK(p_pstats(nullptr, &pstats, 0, err, sizeof(err)) != 0);
   CHECK(p_vocab(nullptr) == 0);
 
   std::printf(
-      "[PASS] 04 cabi_contract_and_0gpu_security (9 symbols + BLOCKER 3/4 + MAJOR 3/6/7/9)\n");
+      "[PASS] 04 cabi_contract_and_0gpu_security (10 symbols + BLOCKER 3/4 + MAJOR 3/6/7/9)\n");
 #else
   (void)sizeof(CreateFn);
   (void)sizeof(DestroyFn);
@@ -514,9 +558,10 @@ static void test_cabi_contract_and_0gpu_security() {
   (void)sizeof(PreLogFn);
   (void)sizeof(DecLogFn);
   (void)sizeof(MemFn);
+  (void)sizeof(ProbitStatsFn);
   (void)sizeof(VocabFn);
   std::printf(
-      "[PASS] 04 cabi_header_contract (all 5 struct sizes/offsets & 9 signatures "
+      "[PASS] 04 cabi_header_contract (all 6 struct sizes/offsets & 10 signatures "
       "static-checked)\n");
 #endif
   ++g_tests_passed;

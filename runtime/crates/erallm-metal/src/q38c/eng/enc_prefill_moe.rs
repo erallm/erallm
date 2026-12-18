@@ -140,6 +140,13 @@ impl<'a> Enc<'a> {
             bind(e, &[(&s.rs, 0), (&s.eid, 0), (&s.ew, 0)]);
             let cfg_t = [rsh() as u32, mt as u32, 0u32, sigma_bits];
             e.set_bytes(3, 16, cfg_t.as_ptr() as *const _);
+            if mcfg.probit.is_some() {
+                e.set_buffer(
+                    4,
+                    Some(&s.probit_stats),
+                    crate::probit::stats_buf_offset(layer_idx, mcfg.nl),
+                );
+            }
             e.dispatch_thread_groups(g1(mt), MTLSize::new(256, 1, 1));
         } else {
             let e = self.b("k_rtr_bf16_topk_m32");
@@ -157,6 +164,13 @@ impl<'a> Enc<'a> {
             );
             let cfg_rtr = [rsh() as u32, mt as u32, 0u32, sigma_bits];
             e.set_bytes(6, 16, cfg_rtr.as_ptr() as *const _);
+            if mcfg.probit.is_some() {
+                e.set_buffer(
+                    7,
+                    Some(&s.probit_stats),
+                    crate::probit::stats_buf_offset(layer_idx, mcfg.nl),
+                );
+            }
             e.dispatch_thread_groups(g1(mcfg.rtr_tgs()), MTLSize::new(256, 1, 1));
         }
     }
