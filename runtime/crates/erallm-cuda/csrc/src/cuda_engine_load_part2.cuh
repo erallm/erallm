@@ -21,6 +21,14 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   cfg = run_cfg;
   probit_on = (view->probit_sigmas != nullptr);
   probit_tau = probit_on ? view->probit_tau : 0.0f;
+  constexpr uint32_t kProbitKernMask =
+      static_cast<uint32_t>(ERALLM_CUDA_PROBIT_FLAG_CHEAP | ERALLM_CUDA_PROBIT_FLAG_TAPER);
+  probit_flags = probit_on ? (view->probit_flags & kProbitKernMask) : 0u;
+  probit_taper_lo = (probit_on && ((view->probit_flags & ERALLM_CUDA_PROBIT_FLAG_TAPER) != 0u))
+                        ? view->probit_taper_lo
+                        : 0.0f;
+  probit_stats_print = probit_on && (((view->probit_flags & ERALLM_CUDA_PROBIT_FLAG_STATS) != 0u) ||
+                                     env.probit_stats);
   device_id = cfg.device_id;
   max_seq = cfg.max_seq;
   host_ctx = view->host_ctx;
@@ -130,6 +138,7 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
     lw.has_ple = (view->layer_has_ple[l_idx] != 0u);
     if (lw.has_ple) has_ple_any = true;
     lw.probit_sigma = probit_on ? view->probit_sigmas[l_idx] : 0.0f;
+    lw.probit_is_trunk = true;
 
     lw.ha_norm = upload_norm_plus_one_f32(idx, lp + "attn_hyper_connection.hc_norm.weight", h_dim);
     lw.ha_dn =
@@ -437,6 +446,10 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   embed_pin.alloc(h_dim);
   pos_pin.alloc(1u);
   next_tok_pin.alloc(1u);
+  if (probit_on) {
+    probit_stats_dev.alloc_zero(&vram, 2u, false);
+    probit_stats_pin.alloc(2u);
+  }
 
   static std::atomic<uint64_t> g_next_engine_id{1u};
   engine_instance_id = g_next_engine_id.fetch_add(1u, std::memory_order_relaxed);
@@ -460,12 +473,12 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
 
 extern "C" {
 
-ErallmCudaEngine* erallm_cuda_engine_create_v4(const ErallmCudaBundleView* view, char* err_buf,
+ErallmCudaEngine* erallm_cuda_engine_create_v5(const ErallmCudaBundleView* view, char* err_buf,
                                                size_t err_cap) {
   erallm::clear_c_err(err_buf, err_cap);
   try {  // deferred teardowns are drained inside `init_from_bundle`, after its whole host-only preflight
     if (view == nullptr) {
-      erallm::write_c_err(err_buf, err_cap, "erallm_cuda_engine_create_v4: view is null");
+      erallm::write_c_err(err_buf, err_cap, "erallm_cuda_engine_create_v5: view is null");
       return nullptr;
     }
     w6prof::EngineBind prof_bind(
@@ -481,7 +494,7 @@ ErallmCudaEngine* erallm_cuda_engine_create_v4(const ErallmCudaBundleView* view,
     erallm::write_c_err(err_buf, err_cap, e.what());
     return nullptr;
   } catch (...) {
-    erallm::write_c_err(err_buf, err_cap, "erallm_cuda_engine_create_v4: unknown C++ exception");
+    erallm::write_c_err(err_buf, err_cap, "erallm_cuda_engine_create_v5: unknown C++ exception");
     return nullptr;
   }
 }

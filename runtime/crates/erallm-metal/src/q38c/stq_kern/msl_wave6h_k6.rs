@@ -33,13 +33,13 @@ pub fn k6_qkvix_threads(_m: usize) -> u64 {
     512
 }
 
-pub(super) fn emit(s: &mut String) {
+pub(super) fn emit(s: &mut String, probit_on: bool) {
     for m in 1..=6usize {
         emit_fused_single(s, "qkvz", m, 2, false, true);
         emit_fused_single(s, "qkvix", m, 4, true, false);
-        emit_shgu_sk(s, m);
+        emit_shgu_sk(s, m, probit_on);
     }
-    mma::emit(s);
+    mma::emit(s, probit_on);
     shdn::emit(s);
 }
 
@@ -513,8 +513,14 @@ fn emit_fused_single(
     writeln!(s, "}}\n").unwrap();
 }
 
-fn emit_shgu_sk(s: &mut String, m_cap: usize) {
+fn emit_shgu_sk(s: &mut String, m_cap: usize, probit_on: bool) {
     let smem_f32 = (m_cap * 512).max(256);
+    let pstats_arg = if probit_on {
+        "\n    device atomic_uint* pstats [[buffer(12)]],"
+    } else {
+        ""
+    };
+    let pstats_pass = if probit_on { "pstats, " } else { "" };
     writeln!(
         s,
         r#"kernel void k_stq_k6_shgu_sk_w6h_m{m_cap}(
@@ -526,7 +532,7 @@ fn emit_shgu_sk(s: &mut String, m_cap: usize) {
     device uint* eid [[buffer(8)]],
     device float* ew [[buffer(9)]],
     constant uint4& cfg [[buffer(10)]],
-    constant uint4& cfg_rtr [[buffer(11)]],
+    constant uint4& cfg_rtr [[buffer(11)]],{pstats_arg}
     uint tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane_u [[thread_index_in_simdgroup]]) {{
@@ -534,7 +540,7 @@ fn emit_shgu_sk(s: &mut String, m_cap: usize) {
   threadgroup float smem[{smem_f32}];
   const uint topk_tgs = (cfg.w != 0u) ? {m_cap}u : 0u;
   if (tg < topk_tgs) {{
-    w6h_rtr_topk_body(rs, eid, ew, ctl, cfg_rtr, smem, tg, sg * 32u + lane_u, sg, lane_u);
+    w6h_rtr_topk_body(rs, eid, ew, ctl, cfg_rtr, {pstats_pass}smem, tg, sg * 32u + lane_u, sg, lane_u);
     return;
   }}
   const uint S = cfg.x, nblk = cfg.z;

@@ -6,6 +6,11 @@ pub(super) fn emit_m2_prefill_moe(s: &mut String, cfg: &ModelCfg) {
     let plan_nsg = cfg.ne / 32;
     let i_h128 = cfg.i_h128();
     let d_h128 = cfg.d_h128();
+    let pstats_pf = if cfg.probit.is_some() {
+        "\n    device atomic_uint* pstats [[buffer(4)]],"
+    } else {
+        ""
+    };
 
     // 3. M2 expert-grouped MoE prefill planner (`k_stq_moe_plan_pf`, M <= 256, MTILE = 16, max 640 tiles).
     writeln!(
@@ -417,7 +422,7 @@ kernel void k_rtr_topk_pf(
     device const float* rs [[buffer(0)]],
     device uint* eid [[buffer(1)]],
     device float* ew [[buffer(2)]],
-    constant uint4& cfg [[buffer(3)]],
+    constant uint4& cfg [[buffer(3)]],{pstats_pf}
     uint t [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],

@@ -39,7 +39,7 @@ pub use ple::{
     Q4PLES1_FLAG_VALIN_UNIT_NORM, Q4PLES1_MAGIC, Q4PLES1_RUNTIME_MAX_CODE_BYTES,
     Q4PLES1_RUNTIME_MIN_CODE_BYTES, Q4PLES1_VERSION, Q4PLES1_WINDOW_L,
 };
-pub use probit::{ProbitCfg, ProbitRequest, ProbitSigma};
+pub use probit::{ProbitCfg, ProbitDispatchStats, ProbitMode, ProbitRequest, ProbitSigma};
 pub use safetensors::{
     checked_tensor_range, infer_affine_gs_bits, manifest_shard_names, safetensors_dtype_elem_bytes,
     SafetensorsStore, TensorDescriptor,

@@ -247,6 +247,11 @@ fn probit_erf_constants_and_writer_match_cuda_header() {
     assert!(header.contains("q4math::bf16_round_f32("));
     assert!(header.contains("const float inv_w = (smk > 0.0f) ? (1.0f / smk) : 1.0f;"));
     assert!(header.contains("ids[K] = (w9 > 0.0f) ? static_cast<int32_t>(sk[K]) : SENTINEL_EID;"));
+    assert!(header.contains("constexpr uint32_t FLAG_CHEAP = 1u << 0;"));
+    assert!(header.contains("constexpr uint32_t FLAG_TAPER = 1u << 1;"));
+    assert!(header.contains("t * t * (3.0f - 2.0f * t)"));
+    assert!(header.contains("atomicAdd(stats + 1u, 1ULL);"));
+    assert!(header.contains("if (live9) atomicAdd(stats + 0u, 1ULL);"));
 }
 
 struct PrecisionCase {
@@ -409,6 +414,41 @@ fn probit_write_ref_preserves_cuda_bf16_precision_vectors() {
     let (z_ids, z_wts) = probit_write_ref(&sk, &[0.0; 9], 0.0, 0.0, 1.5);
     assert_eq!(z_ids[8], SENTINEL_EID);
     assert!(z_wts.iter().all(|w| w.to_bits() == 0));
+}
+
+#[test]
+fn probit_write_ref_with_cheap_and_taper_bf16_fixtures() {
+    let sk = [10u32, 11, 12, 13, 14, 15, 16, 17, 18];
+    let base_pk = [0.25f32, 0.15, 0.12, 0.10, 0.08, 0.07, 0.06, 0.05, 0.05];
+    // Cheap single-denominator split + C1 Hermite taper with CUDA BF16 rounding.
+    let (c_ids, c_wts) =
+        probit_write_ref_with(&sk, &base_pk, 0.5, 1.0, 2.0, ProbitMode::Cheap, Some(1.0));
+    let raw_c = blend_in_band_with_f32(
+        &base_pk,
+        base_pk[..8].iter().sum(),
+        0.5,
+        1.0,
+        2.0,
+        ProbitMode::Cheap,
+        Some(1.0),
+    );
+    assert_eq!(c_ids[8], 18);
+    for k in 0..=BASE_TOPK {
+        assert_eq!(
+            c_wts[k].to_bits(),
+            bf16_round_f32(raw_c[k]).to_bits(),
+            "cheap slot {k}"
+        );
+    }
+    // Taper at u = 1.5 in (1.0, 2.0) raises slot 7 and lowers slot 8 vs untapered.
+    let (_, w_untap) = probit_write_ref_with(&sk, &base_pk, 1.5, 1.0, 2.0, ProbitMode::Cheap, None);
+    let (_, w_tap) =
+        probit_write_ref_with(&sk, &base_pk, 1.5, 1.0, 2.0, ProbitMode::Cheap, Some(1.0));
+    assert!(w_tap[7] > w_untap[7] && w_tap[8] < w_untap[8] && w_tap[8] > 0.0);
+    // Out-of-band u == tau emits exact sentinel.
+    let (oob_ids, oob_wts) =
+        probit_write_ref_with(&sk, &base_pk, 2.0, 1.0, 2.0, ProbitMode::Cheap, Some(1.0));
+    assert_eq!((oob_ids[8], oob_wts[8].to_bits()), (SENTINEL_EID, 0));
 }
 
 #[test]

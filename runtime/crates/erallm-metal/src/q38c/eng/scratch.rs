@@ -190,6 +190,8 @@ pub struct Scr {
     pub mps_pf_on: bool,
     /// ADR-0003 Wave 6I-1 `ERALLM_METAL_WAVE6_MPS_PF` scratch & MPS cache (`mps_pf::bind`; off by default).
     pub mps_pf: Option<crate::mps_pf::MpsPfScr>,
+    pub probit_stats: Buffer,
+    pub probit_stats_print: bool,
 }
 /// max tokens per step (MTP verify: anchor + drafts; M = 4 .. 6 = Extend-Only MTP + PLD, RADAR R51)
 pub const MMAX: usize = 6;
@@ -488,6 +490,8 @@ impl Scr {
             w6h: None,
             mps_pf_on: false,
             mps_pf: None,
+            probit_stats: zbuf(dev, 32),
+            probit_stats_print: false,
         };
         // Wave 6A load-time prerequisite (a load panic surfaces as an open `Err` via the loader's `catch_unwind`).
         assert!(
@@ -558,7 +562,7 @@ pub fn memrep(layers: &[Layer], s: &Scr) {
 }
 /// Session-lived `Scr` buffers (ring / toks / PLE stage / ctl).
 pub(crate) fn scr_session_bufs(s: &Scr) -> Vec<&Buffer> {
-    vec![&s.ring, &s.toks, &s.stage, &s.ctl]
+    vec![&s.ring, &s.toks, &s.stage, &s.ctl, &s.probit_stats]
 }
 /// Per-layer decode state buffers (GDN recurrent / conv / factor, KV, QSA indexer).
 pub(crate) fn layer_state_bufs(ly: &Layer) -> Vec<&Buffer> {

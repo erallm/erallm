@@ -171,6 +171,7 @@ fn route_pf(
     let b_rs = mk_buf(dev, rs);
     let b_eid = zero_buf(dev, mt * topk * 4);
     let b_ew = zero_buf(dev, mt * topk * 4);
+    let b_stats = zero_buf(dev, 32);
     let ps = pso(dev, &lib.main, "k_rtr_topk_pf");
     run(q, |e| {
         e.set_compute_pipeline_state(&ps);
@@ -179,6 +180,9 @@ fn route_pf(
         }
         let cfg = [stride as u32, mt as u32, 0u32, sigma_bits];
         e.set_bytes(3, 16, cfg.as_ptr() as *const _);
+        if topk > 8 {
+            e.set_buffer(4, Some(&b_stats), 0);
+        }
         e.dispatch_thread_groups(MTLSize::new(mt as u64, 1, 1), MTLSize::new(256, 1, 1));
     });
     Routed {
@@ -201,6 +205,7 @@ fn route_w6h(
     let b_eid = zero_buf(dev, mt * topk * 4);
     let b_ew = zero_buf(dev, mt * topk * 4);
     let b_ctl = mk_buf(dev, &[0u32; 8]);
+    let b_stats = zero_buf(dev, 32);
     let ps = pso(dev, &lib.w6h, "k_rtr_topk_w6h");
     run(q, |e| {
         e.set_compute_pipeline_state(&ps);
@@ -209,6 +214,9 @@ fn route_w6h(
         }
         let cfg = [stride as u32, 0u32, mt as u32, sigma_bits];
         e.set_bytes(4, 16, cfg.as_ptr() as *const _);
+        if topk > 8 {
+            e.set_buffer(5, Some(&b_stats), 0);
+        }
         e.dispatch_thread_groups(MTLSize::new(mt as u64, 1, 1), MTLSize::new(256, 1, 1));
     });
     Routed {
@@ -482,6 +490,7 @@ fn probit_decode_router_m1_and_prefill_router_pf_emit_identical_eid_ew() {
             let (b_x, b_rs) = (mk_buf(&dev, &x), zero_buf(&dev, STRIDE * 4));
             let (b_eid, b_ew) = (zero_buf(&dev, topk * 4), zero_buf(&dev, topk * 4));
             let (b_ctr, b_ctl) = (mk_buf(&dev, &[0u32; 4]), mk_buf(&dev, &[0u32; 8]));
+            let b_stats = zero_buf(&dev, 32);
             run(&q, |e| {
                 e.set_compute_pipeline_state(&ps_m1);
                 for (i, b) in [&b_w, &b_x, &b_rs, &b_eid, &b_ew, &b_ctr, &b_ctl]
@@ -492,6 +501,7 @@ fn probit_decode_router_m1_and_prefill_router_pf_emit_identical_eid_ew() {
                 }
                 let cfg = [STRIDE as u32, 0u32, 0u32, sigma.to_bits()];
                 e.set_bytes(7, 16, cfg.as_ptr() as *const _);
+                e.set_buffer(8, Some(&b_stats), 0);
                 e.dispatch_thread_groups(
                     MTLSize::new(pc.rtr_tgs() as u64, 1, 1),
                     MTLSize::new(256, 1, 1),
@@ -539,6 +549,8 @@ fn probit_in_band_rounded_zero_ninth_weight_emits_sentinel() {
     let req = crate::probit::ProbitRequest {
         sigma: crate::probit::ProbitSigma::Ramp(1.0),
         tau: 10.0,
+        mode: crate::probit::ProbitMode::Ref,
+        taper_lo: None,
     };
     let pc = ModelCfg::qwen4_35b().with_probit(&req).unwrap();
     let pl = libs(&dev, &pc);

@@ -198,9 +198,19 @@ fn metal_open_validates_probit_opt_in_before_touching_filesystem_0gpu() {
     let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("does_not_exist_probit");
     for kv in [
         vec![("probit_tau", "1.5")],
+        vec![("probit_mode", "cheap")],
+        vec![("probit_taper_lo", "1.0")],
         vec![("probit_sigma", "0")],
         vec![("probit_sigma", "nan")],
         vec![("probit_sigma", "1.0"), ("probit_tau", "-1")],
+        vec![("probit_sigma", "1.0"), ("probit_mode", "bogus")],
+        vec![("probit_sigma", "1.0"), ("probit_taper_lo", "-0.1")],
+        vec![
+            ("probit_sigma", "1.0"),
+            ("probit_tau", "1.5"),
+            ("probit_taper_lo", "1.5"),
+        ],
+        vec![("probit_sigma", "1.0"), ("probit_taper_lo", "nan")],
         vec![("probit_sigma", "1.0"), ("probit_sigmas", "1,2")],
         vec![("probit_sigmas", "1,-2")],
         vec![("probit_sigmas", "0,0")],
@@ -214,9 +224,12 @@ fn metal_open_validates_probit_opt_in_before_touching_filesystem_0gpu() {
             .unwrap_or_else(|| panic!("{kv:?} must be rejected"));
         assert_eq!(err.code(), "invalid_input", "{kv:?}: {err}");
     }
-    // A well-formed opt-in passes option parsing and reaches the missing checkpoint (`config_error`).
+    // A well-formed opt-in (including cheap + taper_lo) passes option parsing and reaches the missing checkpoint.
     let mut spec = BackendLoadSpec::new(&missing);
     spec.extra.insert("probit_sigma".into(), "1.0".into());
+    spec.extra.insert("probit_tau".into(), "2.0".into());
+    spec.extra.insert("probit_mode".into(), "cheap".into());
+    spec.extra.insert("probit_taper_lo".into(), "1.0".into());
     let err = MetalStepDevice::open(&spec).err().expect("missing dir");
     assert_eq!(err.code(), "config_error", "{err}");
 }

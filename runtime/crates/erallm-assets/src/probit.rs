@@ -1,10 +1,10 @@
-//! Shared host option parsing, depth-ramp expansion, store-gate presence checks, and `f32`
-//! reference math for opt-in calibrated probit MoE routing.
+//! Shared host option parsing, depth-ramp expansion, store-gate presence checks, telemetry
+//! formatting, and `f32` reference math for opt-in calibrated probit MoE routing.
 //!
 //! Used by both `erallm-cuda` and `erallm-metal` (default OFF). `BackendLoadSpec::extra` keys
-//! [`KEY_SIGMA`], [`KEY_SIGMAS`], and [`KEY_TAU`] override [`ENV_SIGMA`], [`ENV_SIGMAS`], and
-//! [`ENV_TAU`] all-or-nothing per call (never cached). Backend-local capability limits, weight
-//! rounding contracts, and device writers remain in their respective backend crates.
+//! [`EXTRA_KEYS`] override `ERALLM_PROBIT_*` environment variables all-or-nothing per call
+//! (never cached). Backend-local capability limits, weight rounding contracts, and device
+//! writers remain in their respective backend crates.
 
 use std::collections::BTreeMap;
 
@@ -14,14 +14,24 @@ pub const KEY_SIGMA: &str = "probit_sigma";
 pub const KEY_SIGMAS: &str = "probit_sigmas";
 /// `extra` key: soft-boundary half-width `tau` (units of `sigma_l`).
 pub const KEY_TAU: &str = "probit_tau";
+/// `extra` key: blending mode (`"ref"` default or `"cheap"` single-denominator split).
+pub const KEY_MODE: &str = "probit_mode";
+/// `extra` key: optional `C^1` cubic Hermite cutoff taper lower bound `tau_0 in [0, tau)`.
+pub const KEY_TAPER_LO: &str = "probit_taper_lo";
 /// `BackendLoadSpec::extra` keys owned by probit routing.
-pub const EXTRA_KEYS: [&str; 3] = [KEY_SIGMA, KEY_SIGMAS, KEY_TAU];
+pub const EXTRA_KEYS: [&str; 5] = [KEY_SIGMA, KEY_SIGMAS, KEY_TAU, KEY_MODE, KEY_TAPER_LO];
 /// Env fallback of [`KEY_SIGMA`].
 pub const ENV_SIGMA: &str = "ERALLM_PROBIT_SIGMA";
 /// Env fallback of [`KEY_SIGMAS`].
 pub const ENV_SIGMAS: &str = "ERALLM_PROBIT_SIGMAS";
 /// Env fallback of [`KEY_TAU`].
 pub const ENV_TAU: &str = "ERALLM_PROBIT_TAU";
+/// Env fallback of [`KEY_MODE`].
+pub const ENV_MODE: &str = "ERALLM_PROBIT_MODE";
+/// Env fallback of [`KEY_TAPER_LO`].
+pub const ENV_TAPER_LO: &str = "ERALLM_PROBIT_TAPER_LO";
+/// Env opt-in (`"1"`) to print exact native 9th-expert dispatch telemetry on reset/destroy.
+pub const ENV_STATS: &str = "ERALLM_PROBIT_STATS";
 /// Default soft-boundary half-width in units of `sigma_l`.
 pub const DEFAULT_TAU: f32 = 1.5;
 /// Base (hard) top-K supported by the probit router; runtime top-K is `BASE_TOPK + 1`.
@@ -57,6 +67,116 @@ pub const ERF_POS_AS_LITERALS: [(&str, f32); 6] = [
     ("0.254829592f", 0.254_829_6f32),
 ];
 
+/// In-band probit weight blending rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProbitMode {
+    /// Exact normalized two-event mixture using both top-K and shifted denominators (`Z_a`, `Z_b`).
+    #[default]
+    Ref,
+    /// Single-denominator mass-preserving split: leaves baseline top-`(K-1)` weights untouched and
+    /// splits only `w_K^(0)` into `q * w_K^(0)` and `(1 - q) * w_K^(0)`.
+    Cheap,
+}
+
+impl ProbitMode {
+    /// Canonical lowercase option value (`"ref"` or `"cheap"`).
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ref => "ref",
+            Self::Cheap => "cheap",
+        }
+    }
+
+    /// Compact integer tag for profiles and FFI flags (`0` = `Ref`, `1` = `Cheap`).
+    #[inline]
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::Ref => 0,
+            Self::Cheap => 1,
+        }
+    }
+
+    /// Strictly parse `"ref"` or `"cheap"` (whitespace trimmed).
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "ref" => Ok(Self::Ref),
+            "cheap" => Ok(Self::Cheap),
+            _ => Err(format!(
+                "{KEY_MODE}: unknown mode '{}' (expected 'ref' or 'cheap')",
+                raw.trim()
+            )),
+        }
+    }
+}
+
+/// Exact native 9th-expert dispatch telemetry accumulated across routed trunk token-layers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProbitDispatchStats {
+    /// Number of routed trunk token-layers where slot `K` carried a live 9th expert (`w9 > 0`).
+    pub extra_dispatches: u64,
+    /// Total routed trunk token-layers evaluated by the probit router.
+    pub total_token_layers: u64,
+}
+
+impl ProbitDispatchStats {
+    /// Fraction of routed trunk token-layers that dispatched a 9th expert (`0.0` when total is 0).
+    #[inline]
+    pub fn extra_rate(&self) -> f64 {
+        if self.total_token_layers > 0 {
+            self.extra_dispatches as f64 / self.total_token_layers as f64
+        } else {
+            0.0
+        }
+    }
+
+    /// Effective average routed experts per trunk token-layer (`BASE_TOPK + extra_rate()`).
+    #[inline]
+    pub fn k_eff(&self) -> f64 {
+        BASE_TOPK as f64 + self.extra_rate()
+    }
+
+    /// Format a compact, machine-parseable stderr telemetry line.
+    pub fn format_stderr_line(&self, backend: &str, phase: &str) -> String {
+        format!(
+            "erallm probit stats ({backend}/{phase}): {{\"extra_dispatches\":{},\"total_token_layers\":{},\"k_eff\":{:.6}}}",
+            self.extra_dispatches,
+            self.total_token_layers,
+            self.k_eff()
+        )
+    }
+
+    /// Populate probit mode, taper, and exact dispatch counters in `MemoryStats::metadata`.
+    pub fn insert_metadata(&self, cfg: &ProbitCfg, meta: &mut BTreeMap<String, String>) {
+        meta.insert("probit_mode".into(), cfg.mode.as_str().into());
+        meta.insert(
+            "probit_taper_lo".into(),
+            cfg.taper_lo
+                .map_or_else(|| "none".into(), |v| format!("{v}")),
+        );
+        meta.insert(
+            "probit_extra_dispatches".into(),
+            self.extra_dispatches.to_string(),
+        );
+        meta.insert(
+            "probit_total_token_layers".into(),
+            self.total_token_layers.to_string(),
+        );
+        meta.insert("probit_k_eff".into(), format!("{:.6}", self.k_eff()));
+    }
+}
+
+/// Strictly parse [`ENV_STATS`] (`unset` / `""` / `"0"` => `false`, `"1"` => `true`).
+pub fn parse_stats_env(raw: Option<&str>) -> Result<bool, String> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(other) => Err(format!(
+            "{ENV_STATS} must be unset, empty, \"0\", or \"1\" (got '{other}')"
+        )),
+    }
+}
+
 /// Resolved per-layer probit routing (`sigmas.len() == nl`, every entry finite and `>= 0`, at least one `> 0`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProbitCfg {
@@ -64,6 +184,10 @@ pub struct ProbitCfg {
     pub tau: f32,
     /// One `sigma_l` per trunk layer.
     pub sigmas: Vec<f32>,
+    /// In-band weight blending mode (`Ref` default or `Cheap` single-denominator split).
+    pub mode: ProbitMode,
+    /// Optional `C^1` cubic Hermite cutoff taper start `tau_0 in [0, tau)` (`None` = hard cutoff at `tau`).
+    pub taper_lo: Option<f32>,
 }
 
 impl ProbitCfg {
@@ -96,6 +220,10 @@ pub struct ProbitRequest {
     pub sigma: ProbitSigma,
     /// Soft-boundary half-width in units of `sigma_l`.
     pub tau: f32,
+    /// In-band blending mode (`Ref` default or `Cheap` single-denominator split).
+    pub mode: ProbitMode,
+    /// Optional `C^1` cubic Hermite cutoff taper lower bound `tau_0 in [0, tau)`.
+    pub taper_lo: Option<f32>,
 }
 
 fn parse_f32(key: &str, raw: &str) -> Result<f32, String> {
@@ -111,7 +239,7 @@ fn parse_f32(key: &str, raw: &str) -> Result<f32, String> {
 }
 
 impl ProbitRequest {
-    /// Parse the opt-in from `extra` (`probit_sigma`, `probit_sigmas`, `probit_tau`). If `extra` holds no probit key the
+    /// Parse the opt-in from `extra` ([`EXTRA_KEYS`]). If `extra` holds no probit key the
     /// `ERALLM_PROBIT_*` variables are read through `env` (per call, never cached; an empty variable counts as unset).
     /// `Ok(None)` = probit off. Any malformed or inconsistent combination is an error.
     pub fn parse(
@@ -126,22 +254,32 @@ impl ProbitRequest {
                 env(var).filter(|v| !v.trim().is_empty())
             }
         };
-        let (sigma, sigmas, tau) = (
+        let (sigma, sigmas, tau, mode_raw, taper_lo_raw) = (
             get(KEY_SIGMA, ENV_SIGMA),
             get(KEY_SIGMAS, ENV_SIGMAS),
             get(KEY_TAU, ENV_TAU),
+            get(KEY_MODE, ENV_MODE),
+            get(KEY_TAPER_LO, ENV_TAPER_LO),
         );
         let sigma = match (sigma, sigmas) {
             (None, None) => {
-                return match tau {
-                    None => Ok(None),
-                    Some(_) => Err(format!(
-                        "{KEY_TAU} requires {KEY_SIGMA} or {KEY_SIGMAS} (probit routing is off without a sigma)"
-                    )),
+                for (key, val) in [
+                    (KEY_TAU, &tau),
+                    (KEY_MODE, &mode_raw),
+                    (KEY_TAPER_LO, &taper_lo_raw),
+                ] {
+                    if val.is_some() {
+                        return Err(format!(
+                            "{key} requires {KEY_SIGMA} or {KEY_SIGMAS} (probit routing is off without a sigma)"
+                        ));
+                    }
                 }
+                return Ok(None);
             }
             (Some(_), Some(_)) => {
-                return Err(format!("{KEY_SIGMA} and {KEY_SIGMAS} are mutually exclusive"))
+                return Err(format!(
+                    "{KEY_SIGMA} and {KEY_SIGMAS} are mutually exclusive"
+                ))
             }
             (Some(s), None) => {
                 let v = parse_f32(KEY_SIGMA, &s)?;
@@ -175,7 +313,30 @@ impl ProbitRequest {
                 v
             }
         };
-        Ok(Some(Self { sigma, tau }))
+        let mode = match mode_raw {
+            None => ProbitMode::Ref,
+            Some(m) => ProbitMode::parse(&m)?,
+        };
+        let taper_lo = match taper_lo_raw {
+            None => None,
+            Some(tl) => {
+                let v = parse_f32(KEY_TAPER_LO, &tl)?;
+                if v < 0.0 {
+                    return Err(format!("{KEY_TAPER_LO} must be >= 0, got '{tl}'"));
+                }
+                let v = v + 0.0; // -0.0 -> +0.0
+                if v >= tau {
+                    return Err(format!("{KEY_TAPER_LO} ({v}) must be < {KEY_TAU} ({tau})"));
+                }
+                Some(v)
+            }
+        };
+        Ok(Some(Self {
+            sigma,
+            tau,
+            mode,
+            taper_lo,
+        }))
     }
 
     /// Expand to one `sigma_l` per layer (`nl` = trunk depth).
@@ -200,6 +361,8 @@ impl ProbitRequest {
         Ok(ProbitCfg {
             tau: self.tau,
             sigmas,
+            mode: self.mode,
+            taper_lo: self.taper_lo,
         })
     }
 }
@@ -273,419 +436,92 @@ pub fn probit_q(delta: f32, sigma_l: f32) -> f32 {
     0.5f32 * (1.0f32 + erf_pos_as(delta / (2.0f32 * sigma_l)))
 }
 
+/// Host reference of `probit_q` with optional `C^1` cubic Hermite cutoff taper over `u = delta / sigma_l in (tau_0, tau)`.
+///
+/// For `sigma_l > 0`, `delta >= 0`, `tau > 0`, and `taper_lo` in `None` or `Some(tau_0)` with `0 <= tau_0 < tau`:
+/// - `delta >= tau * sigma_l`: returns `1.0` (exact cutoff).
+/// - `taper_lo = Some(tau_0)` and `u > tau_0`: `t = min(1, (u - tau_0) / (tau - tau_0))`,
+///   `h = t^2 * (3 - 2*t)`, returns `min(1, q_raw + h * (1 - q_raw))`.
+/// - Otherwise: returns `q_raw = probit_q(delta, sigma_l)` bit-identically.
+#[inline]
+pub fn probit_q_tapered(delta: f32, sigma_l: f32, tau: f32, taper_lo: Option<f32>) -> f32 {
+    if delta >= tau * sigma_l {
+        return 1.0f32;
+    }
+    let q_raw = probit_q(delta, sigma_l);
+    if let Some(lo) = taper_lo {
+        let u = delta / sigma_l;
+        if u > lo {
+            let t = ((u - lo) / (tau - lo)).min(1.0f32);
+            let h = t * t * (3.0f32 - 2.0f32 * t);
+            return (q_raw + h * (1.0f32 - q_raw)).min(1.0f32);
+        }
+    }
+    q_raw
+}
+
 /// Unrounded `f32` in-band probit blend weights for `BASE_TOPK + 1` selected slots, matching the
 /// shared op order of CUDA `probit::probit_write` and Metal `stq_probit_write` prior to backend rounding.
 ///
 /// Caller guarantees [`is_in_band`] is `true` and `smk == pk[..BASE_TOPK].iter().copied().sum::<f32>()`.
+pub fn blend_in_band_with_f32(
+    pk: &[f32; BASE_TOPK + 1],
+    smk: f32,
+    delta: f32,
+    sigma_l: f32,
+    tau: f32,
+    mode: ProbitMode,
+    taper_lo: Option<f32>,
+) -> [f32; BASE_TOPK + 1] {
+    let k = BASE_TOPK;
+    let q = probit_q_tapered(delta, sigma_l, tau, taper_lo);
+    let mut out = [0.0f32; BASE_TOPK + 1];
+    match mode {
+        ProbitMode::Ref => {
+            let sm1 = smk - pk[k - 1] + pk[k];
+            let c_sh = (if smk > 0.0 { q / smk } else { 0.0 })
+                + (if sm1 > 0.0 { (1.0 - q) / sm1 } else { 0.0 });
+            for i in 0..(k - 1) {
+                out[i] = pk[i] * c_sh;
+            }
+            out[k - 1] = if smk > 0.0 { q * pk[k - 1] / smk } else { 0.0 };
+            out[k] = if sm1 > 0.0 {
+                (1.0 - q) * pk[k] / sm1
+            } else {
+                0.0
+            };
+        }
+        ProbitMode::Cheap => {
+            let inv_smk = if smk > 0.0 { 1.0f32 / smk } else { 0.0f32 };
+            for i in 0..(k - 1) {
+                out[i] = pk[i] * inv_smk;
+            }
+            let wk = pk[k - 1] * inv_smk;
+            out[k - 1] = q * wk;
+            out[k] = (1.0f32 - q) * wk;
+        }
+    }
+    out
+}
+
+/// Default `v0.1.5` (`ProbitMode::Ref`, hard cutoff) in-band blend weights.
 pub fn blend_in_band_f32(
     pk: &[f32; BASE_TOPK + 1],
     smk: f32,
     delta: f32,
     sigma_l: f32,
 ) -> [f32; BASE_TOPK + 1] {
-    let k = BASE_TOPK;
-    let q = probit_q(delta, sigma_l);
-    let sm1 = smk - pk[k - 1] + pk[k];
-    let c_sh =
-        (if smk > 0.0 { q / smk } else { 0.0 }) + (if sm1 > 0.0 { (1.0 - q) / sm1 } else { 0.0 });
-    let mut out = [0.0f32; BASE_TOPK + 1];
-    for i in 0..(k - 1) {
-        out[i] = pk[i] * c_sh;
-    }
-    out[k - 1] = if smk > 0.0 { q * pk[k - 1] / smk } else { 0.0 };
-    out[k] = if sm1 > 0.0 {
-        (1.0 - q) * pk[k] / sm1
-    } else {
-        0.0
-    };
-    out
+    blend_in_band_with_f32(
+        pk,
+        smk,
+        delta,
+        sigma_l,
+        f32::INFINITY,
+        ProbitMode::Ref,
+        None,
+    )
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn extra(kv: &[(&str, &str)]) -> BTreeMap<String, String> {
-        kv.iter()
-            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-            .collect()
-    }
-
-    fn parse(kv: &[(&str, &str)]) -> Result<Option<ProbitRequest>, String> {
-        ProbitRequest::parse(&extra(kv), |_| None)
-    }
-
-    fn csv(nl: usize, f: impl Fn(usize) -> f32) -> String {
-        (0..nl)
-            .map(|l| format!("{}", f(l)))
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-
-    #[test]
-    fn probit_off_and_depth_ramp_and_tau_default() {
-        assert_eq!(parse(&[]).unwrap(), None);
-        let r = parse(&[(KEY_SIGMA, "2.0")]).unwrap().unwrap();
-        assert_eq!(r.tau, DEFAULT_TAU);
-        let p = r.resolve(40).unwrap();
-        assert_eq!(p.sigmas.len(), 40);
-        assert_eq!(p.sigmas[0], 2.0 * 0.25);
-        assert_eq!(p.sigmas[39], 2.0 * (0.25 + 0.75));
-        assert!(p.sigmas.windows(2).all(|w| w[0] < w[1]));
-        // one-layer model: l / max(1, nl - 1) = 0
-        assert_eq!(r.resolve(1).unwrap().sigmas, vec![0.5]);
-        assert!(r.resolve(0).unwrap().sigmas.is_empty());
-        let t = parse(&[(KEY_SIGMA, " 1 "), (KEY_TAU, "2.25")])
-            .unwrap()
-            .unwrap();
-        assert_eq!(t.tau, 2.25);
-    }
-
-    #[test]
-    fn probit_sigmas_vector_sawtooth_and_signed_zero() {
-        let list = csv(40, |l| if l % 2 == 0 { 0.0 } else { 0.5 + l as f32 });
-        let p = parse(&[(KEY_SIGMAS, &list)])
-            .unwrap()
-            .unwrap()
-            .resolve(40)
-            .unwrap();
-        assert_eq!(
-            (p.sigmas[0], p.sigmas[1], p.sigmas.len() * 4),
-            (0.0, 1.5, 160)
-        );
-        // MTP layer (index nl) and beyond stay hard top-K (+0.0)
-        assert_eq!((p.sigma(40).to_bits(), p.sigma_bits(40)), (0, 0));
-        assert_eq!((p.sigma(1), p.sigma_bits(1)), (1.5, 1.5f32.to_bits()));
-        let z = parse(&[(KEY_SIGMAS, "-0.0,1.0")])
-            .unwrap()
-            .unwrap()
-            .resolve(2)
-            .unwrap();
-        assert_eq!(z.sigma_bits(0), 0);
-    }
-
-    #[test]
-    fn probit_rejects_malformed_and_inconsistent_options() {
-        const CASES: &[(&[(&str, &str)], &str)] = &[
-            (&[(KEY_SIGMA, "0")], KEY_SIGMA),
-            (&[(KEY_SIGMA, "-1")], KEY_SIGMA),
-            (&[(KEY_SIGMA, "nan")], "not finite"),
-            (&[(KEY_SIGMA, "inf")], "not finite"),
-            (&[(KEY_SIGMA, "abc")], "not a number"),
-            (&[(KEY_SIGMA, "")], "not a number"),
-            (&[(KEY_SIGMAS, "1.0,-0.5")], "negative"),
-            (&[(KEY_SIGMAS, "1.0,NaN")], "not finite"),
-            (&[(KEY_SIGMAS, "1.0,inf")], "not finite"),
-            (&[(KEY_SIGMAS, "1.0,-inf")], "not finite"),
-            (&[(KEY_SIGMAS, "0.0,0.0")], "at least one"),
-            (&[(KEY_SIGMAS, "-0.0,0.0")], "at least one"),
-            (&[(KEY_SIGMAS, "1.0,,2.0")], "not a number"),
-            (&[(KEY_SIGMAS, "")], "not a number"),
-            (&[(KEY_TAU, "1.5")], "requires"),
-            (&[(KEY_SIGMA, "1.0"), (KEY_TAU, "0")], KEY_TAU),
-            (&[(KEY_SIGMA, "1.0"), (KEY_TAU, "-2")], KEY_TAU),
-            (&[(KEY_SIGMA, "1.0"), (KEY_TAU, "nan")], "not finite"),
-            (&[(KEY_SIGMA, "1.0"), (KEY_TAU, "inf")], "not finite"),
-        ];
-        for &(kv, needle) in CASES {
-            let e = parse(kv).unwrap_err();
-            assert!(e.contains(needle), "{kv:?}: '{e}' lacks '{needle}'");
-        }
-        let ok40 = csv(40, |_| 1.0);
-        let e = parse(&[(KEY_SIGMA, "1.0"), (KEY_SIGMAS, &ok40)]).unwrap_err();
-        assert!(e.contains("mutually exclusive"), "{e}");
-        for n in [39usize, 41] {
-            let r = parse(&[(KEY_SIGMAS, &csv(n, |_| 1.0))]).unwrap().unwrap();
-            let e = r.resolve(40).unwrap_err();
-            assert!(e.contains("expected one per layer (40)"), "{e}");
-        }
-    }
-
-    #[test]
-    fn probit_env_fallback_is_per_call_and_only_without_extra_keys() {
-        let env = |k: &str| match k {
-            ENV_SIGMA => Some("1.5".to_string()),
-            ENV_TAU => Some("2.0".to_string()),
-            ENV_SIGMAS => Some("  ".to_string()), // blank == unset
-            _ => None,
-        };
-        let from_env = ProbitRequest::parse(&extra(&[]), env).unwrap().unwrap();
-        assert_eq!(
-            (from_env.sigma, from_env.tau),
-            (ProbitSigma::Ramp(1.5), 2.0)
-        );
-        // Any explicit probit key in `extra` disables env entirely (never even called).
-        let from_extra = ProbitRequest::parse(&extra(&[(KEY_SIGMA, "3")]), |_| {
-            panic!("env must not be read when extra carries a probit key")
-        })
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            (from_extra.sigma, from_extra.tau),
-            (ProbitSigma::Ramp(3.0), DEFAULT_TAU)
-        );
-        // `probit_tau` alone in `extra` still disables env and is rejected.
-        assert!(ProbitRequest::parse(&extra(&[(KEY_TAU, "2")]), env).is_err());
-        // Blank `extra` key is still an error, never falls through to env.
-        assert!(ProbitRequest::parse(&extra(&[(KEY_SIGMA, "")]), env).is_err());
-        // Unrelated `extra` key still allows env fallback; subsequent call can disable probit.
-        assert!(ProbitRequest::parse(&extra(&[("other", "1")]), env)
-            .unwrap()
-            .is_some());
-        assert_eq!(ProbitRequest::parse(&extra(&[]), |_| None).unwrap(), None);
-        assert!(
-            ProbitRequest::parse(&extra(&[]), |k| (k == ENV_SIGMA).then(|| "-2".into())).is_err()
-        );
-        assert!(
-            ProbitRequest::parse(&extra(&[]), |k| (k == ENV_TAU).then(|| "1.0".into())).is_err()
-        );
-    }
-
-    fn valid_trunk(nl: usize) -> BTreeMap<String, String> {
-        let mut t = BTreeMap::new();
-        for l in 0..nl {
-            let p = format!("{TRUNK_LAYER_PREFIX}{l}.");
-            t.insert(
-                format!("{p}{}", STQ_MOE_GATE_TRELLIS_SUFFIXES[0]),
-                "U16".into(),
-            );
-            t.insert(format!("{p}{ROUTER_GATE_WEIGHT_SUFFIX}"), "BF16".into());
-        }
-        t
-    }
-
-    type TensorEntry = (&'static str, &'static str);
-
-    struct MtpStoreCase {
-        name: &'static str,
-        mtp_entries: &'static [TensorEntry],
-        want_present: bool,
-        want_stq: bool,
-        want_err: Option<&'static str>,
-    }
-
-    const MTP_STORE_CASES: &[MtpStoreCase] = &[
-        MtpStoreCase {
-            name: "absent_mtp",
-            mtp_entries: &[],
-            want_present: false,
-            want_stq: false,
-            want_err: None,
-        },
-        MtpStoreCase {
-            name: "unrelated_mtp_tensor",
-            mtp_entries: &[("self_attn.q_proj.trellis", "U16")],
-            want_present: false,
-            want_stq: false,
-            want_err: None,
-        },
-        MtpStoreCase {
-            name: "grouped_mtp_bf16_router",
-            mtp_entries: &[
-                ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
-                ("mlp.gate.weight", "BF16"),
-            ],
-            want_present: true,
-            want_stq: true,
-            want_err: None,
-        },
-        MtpStoreCase {
-            name: "grouped_mtp_missing_router",
-            mtp_entries: &[("mlp.switch_mlp.gate_proj.g0.trellis", "U16")],
-            want_present: true,
-            want_stq: true,
-            want_err: Some("BF16"),
-        },
-        MtpStoreCase {
-            name: "grouped_mtp_u32_router",
-            mtp_entries: &[
-                ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
-                ("mlp.gate.weight", "U32"),
-            ],
-            want_present: true,
-            want_stq: true,
-            want_err: Some("BF16"),
-        },
-        MtpStoreCase {
-            name: "grouped_mtp_f16_router",
-            mtp_entries: &[
-                ("mlp.switch_mlp.gate_proj.g0.trellis", "U16"),
-                ("mlp.gate.weight", "F16"),
-            ],
-            want_present: true,
-            want_stq: true,
-            want_err: Some("BF16"),
-        },
-        MtpStoreCase {
-            name: "bare_mtp_bf16_router",
-            mtp_entries: &[
-                ("mlp.switch_mlp.gate_proj.trellis", "U16"),
-                ("mlp.gate.weight", "BF16"),
-            ],
-            want_present: true,
-            want_stq: true,
-            want_err: None,
-        },
-        MtpStoreCase {
-            name: "bare_mtp_missing_router",
-            mtp_entries: &[("mlp.switch_mlp.gate_proj.trellis", "U16")],
-            want_present: true,
-            want_stq: true,
-            want_err: Some("BF16"),
-        },
-        MtpStoreCase {
-            name: "bare_mtp_u32_router",
-            mtp_entries: &[
-                ("mlp.switch_mlp.gate_proj.trellis", "U16"),
-                ("mlp.gate.weight", "U32"),
-            ],
-            want_present: true,
-            want_stq: true,
-            want_err: Some("BF16"),
-        },
-        MtpStoreCase {
-            name: "router_only_no_stq",
-            mtp_entries: &[("mlp.gate.weight", "BF16")],
-            want_present: true,
-            want_stq: false,
-            want_err: Some("not STQ"),
-        },
-        MtpStoreCase {
-            name: "affine_mtp_bf16_router",
-            mtp_entries: &[
-                ("mlp.switch_mlp.gate_proj.weight", "U32"),
-                ("mlp.gate.weight", "BF16"),
-            ],
-            want_present: true,
-            want_stq: false,
-            want_err: Some("not STQ"),
-        },
-    ];
-
-    #[test]
-    fn probit_mtp_presence_and_store_gate_table() {
-        for &MtpStoreCase {
-            name,
-            mtp_entries,
-            want_present,
-            want_stq,
-            want_err,
-        } in MTP_STORE_CASES
-        {
-            let mut t = valid_trunk(2);
-            for &(suffix, dtype) in mtp_entries {
-                t.insert(format!("{MTP_LAYER_PREFIX}{suffix}"), dtype.into());
-            }
-            assert_eq!(
-                has_mtp_probit_layer(MTP_LAYER_PREFIX, |k| t.contains_key(k)),
-                want_present,
-                "{name}: presence mismatch"
-            );
-            assert_eq!(
-                has_stq_moe_experts(MTP_LAYER_PREFIX, |k| t.contains_key(k)),
-                want_stq,
-                "{name}: stq expert mismatch"
-            );
-            let res = check_stq_moe_store(
-                |k| t.contains_key(k),
-                |k| t.get(k).cloned(),
-                TRUNK_LAYER_PREFIX,
-                MTP_LAYER_PREFIX,
-                2,
-            );
-            match want_err {
-                None => assert_eq!(res, Ok(()), "{name}: expected Ok"),
-                Some(needle) => {
-                    let err = res.expect_err(name);
-                    assert!(
-                        err.contains("mtp") && err.contains(needle),
-                        "{name}: '{err}' lacks 'mtp' and '{needle}'"
-                    );
-                }
-            }
-        }
-        // Every individual MTP presence suffix triggers detection.
-        for suffix in MTP_PRESENCE_SUFFIXES {
-            let key = format!("{MTP_LAYER_PREFIX}{suffix}");
-            assert!(has_mtp_probit_layer(MTP_LAYER_PREFIX, |k| k == key));
-        }
-        // Trunk failures still fire before optional MTP.
-        let mut no_stq_trunk = valid_trunk(2);
-        no_stq_trunk.remove(&format!(
-            "{TRUNK_LAYER_PREFIX}1.{}",
-            STQ_MOE_GATE_TRELLIS_SUFFIXES[0]
-        ));
-        let err = check_stq_moe_store(
-            |k| no_stq_trunk.contains_key(k),
-            |k| no_stq_trunk.get(k).cloned(),
-            TRUNK_LAYER_PREFIX,
-            MTP_LAYER_PREFIX,
-            2,
-        )
-        .unwrap_err();
-        assert!(err.contains("not STQ"), "{err}");
-    }
-
-    #[test]
-    fn probit_math_helpers_and_boundary_vectors() {
-        for (lit, val) in ERF_POS_AS_LITERALS {
-            let parsed: f32 = lit.trim_end_matches('f').parse().unwrap();
-            assert_eq!(parsed.to_bits(), val.to_bits(), "{lit}");
-        }
-        for (u, want) in [
-            (0.0f32, 0.5f64),
-            (1.0, 0.760_249_938_906_523_3),
-            (1.5, 0.855_577_816_826_757_6),
-        ] {
-            let q = probit_q(u * 0.5, 0.5);
-            assert!((f64::from(q) - want).abs() <= 2.5e-7, "u={u}: q={q}");
-        }
-        assert_eq!(probit_q(0.0, 1.0), 0.5);
-        assert_eq!(probit_q(9.0, 1.0), 1.0);
-
-        let just_below_tau = f32::from_bits(1.5f32.to_bits() - 1);
-        for (delta, sigma, tau, want) in [
-            (0.0f32, 1.0f32, 1.5f32, true),
-            (just_below_tau, 1.0, 1.5, true),
-            (1.5, 1.0, 1.5, false),
-            (1.5, 0.5, 3.0, false),
-            (2.0, 1.0, 1.5, false),
-            (0.0, 0.0, 1.5, false),
-            (0.0, -0.0, 1.5, false),
-            (0.5, 0.0, 1.5, false),
-            (0.0, -1.0, 1.5, false),
-        ] {
-            assert_eq!(
-                is_in_band(delta, sigma, tau),
-                want,
-                "delta={delta} sigma={sigma} tau={tau}"
-            );
-        }
-
-        // Tie (delta == 0, q == 0.5): equal probabilities in slots 7 and 8 split symmetrically.
-        let tie_pk = [0.25, 0.15, 0.12, 0.10, 0.08, 0.07, 0.06, 0.05, 0.05];
-        let tie_smk: f32 = tie_pk[..BASE_TOPK].iter().copied().sum();
-        let tie_w = blend_in_band_f32(&tie_pk, tie_smk, 0.0, 1.0);
-        assert_eq!(tie_w[7].to_bits(), tie_w[8].to_bits());
-        assert!((tie_w.iter().sum::<f32>() - 1.0).abs() <= 1e-6);
-
-        // Exact BF16 half-ULP tie (2^-134) remains strictly positive in unrounded f32.
-        let mut sub_pk = [0.0f32; BASE_TOPK + 1];
-        sub_pk[0] = 1.0;
-        sub_pk[7] = f32::from_bits(0x0001_0000);
-        sub_pk[8] = f32::from_bits(0x0001_0000);
-        let sub_w = blend_in_band_f32(&sub_pk, 1.0, 0.0, 1.0);
-        assert_eq!(sub_w[8].to_bits(), 0x0000_8000);
-        assert_eq!(crate::f32_to_bf16_u16(sub_w[8]), 0);
-
-        // Saturated q == 1.0 and zero pk[8] both yield exact 0.0 in slot 8.
-        let sat_w = blend_in_band_f32(&tie_pk, tie_smk, 9.0, 1.0);
-        assert_eq!(sat_w[8].to_bits(), 0);
-        let mut zero_p9 = tie_pk;
-        zero_p9[8] = 0.0;
-        assert_eq!(
-            blend_in_band_f32(&zero_p9, tie_smk, 0.5, 1.0)[8].to_bits(),
-            0
-        );
-    }
-}
+#[path = "probit_tests.rs"]
+mod tests;

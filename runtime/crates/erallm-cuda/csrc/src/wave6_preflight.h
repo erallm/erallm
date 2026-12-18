@@ -55,7 +55,8 @@ struct InitEnv {
   erallm::mtpc::MtpEnvConfig mtp;
   bool mtp_enabled = true;  // `ERALLM_CUDA_MTP` (default ON)
   w6env::Tri frt1_draft =
-      w6env::Tri::Auto;  // `ERALLM_CUDA_FRT1_DRAFT`: read only here, passed to the FRT1 init
+      w6env::Tri::Auto;       // `ERALLM_CUDA_FRT1_DRAFT`: read only here, passed to the FRT1 init
+  bool probit_stats = false;  // `ERALLM_PROBIT_STATS` (default OFF): print exact 9th-slot stats
 };
 
 // `mtp_requested` is the caller's resolved speculative decision (bundle view `mtp_enabled`);
@@ -92,6 +93,7 @@ inline InitEnv read_init_env(bool mtp_requested = true) {
   const bool mtp_env_on = w6env::env_flag01_default("ERALLM_CUDA_MTP", true);
   e.mtp_enabled = mtp_requested && mtp_env_on;
   e.frt1_draft = w6env::parse_tri01(w6frt1::kEnvFrt1Draft, std::getenv(w6frt1::kEnvFrt1Draft));
+  e.probit_stats = w6env::env_flag01("ERALLM_PROBIT_STATS");
   // Graph / profile / disabled-MTP / one-draft conflicts; the MTP-head presence check follows the tensor preflight.
   erallm::mtpc::check_mtp_graph_request(e.mtp.graph, e.cuda_graph, e.profile, e.mtp_enabled,
                                         e.mtp.max_drafts);

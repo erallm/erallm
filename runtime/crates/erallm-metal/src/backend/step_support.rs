@@ -78,6 +78,16 @@ pub(crate) struct MetalGpuResources {
 // until every retained timed-out CB reaches terminal `Completed` / `Error`.
 unsafe impl Send for MetalGpuResources {}
 
+impl Drop for MetalGpuResources {
+    fn drop(&mut self) {
+        crate::probit::report_stats_buf(
+            &self.model.s.probit_stats,
+            self.model.s.probit_stats_print,
+            "final",
+        );
+    }
+}
+
 pub(crate) fn reap_quarantined_devices() {
     let _ = QUARANTINE_REAPER.reap();
 }
@@ -649,6 +659,9 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     // Per-open opt-in (never cached process-wide): `BackendLoadSpec::extra`, else `ERALLM_PROBIT_*`.
     let probit_req = crate::probit::ProbitRequest::parse(&spec.extra, |k| std::env::var(k).ok())
         .map_err(RuntimeError::InvalidInput)?;
+    let probit_stats_print =
+        crate::probit::parse_stats_env(std::env::var(crate::probit::ENV_STATS).ok().as_deref())
+            .map_err(RuntimeError::InvalidInput)?;
     preflight_metal_max_seq(spec, crate::eng::cached_tmax(), std::env::var("Q38_TMAX"))?;
     if !(1..=crate::prefill::PREFILL_M_MAX).contains(&spec.prefill_m) {
         return Err(RuntimeError::Config(format!(
@@ -718,7 +731,7 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     )?;
 
     // B2/M-mM3/R10-M1/R10-M2/R11-M1: Serialize profile checks, active lease, prefill_m, and load.
-    let loaded = load_model_under_lock(
+    let mut loaded = load_model_under_lock(
         spec,
         &checkpoint,
         &store,
@@ -731,6 +744,8 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
         w6d,
         w6b,
     )?;
+    loaded.model.s.probit_stats_print =
+        probit_stats_print && crate::model_cfg::global_cfg().probit.is_some();
 
     let spec_cfg =
         super::speculative_resolve::finalize_metal_speculative(spec_cfg, loaded.mtp.is_some())?;

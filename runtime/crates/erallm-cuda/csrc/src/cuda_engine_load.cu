@@ -120,6 +120,12 @@ using erallm::StqMatrixGpu;
 // Runs only inside the create (failure path) or destroy entry, which hold this engine's device scope.
 ErallmCudaEngine::~ErallmCudaEngine() {
   if (!cuda_initialized) return;
+  if (probit_on && probit_stats_print && !engine_corrupted) {
+    try {
+      print_probit_stats("final");
+    } catch (...) {
+    }
+  }
   if (profiler) {
     try {
       profiler->report("final");

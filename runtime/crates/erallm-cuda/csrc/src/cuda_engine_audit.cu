@@ -93,6 +93,10 @@ void ErallmCudaEngine::audit_verify_vs_serial(uint32_t M) {
   regs.push_back({h_buf.ptr(),
                   h_buf.count() * sizeof(float),
                   {}});  // prefix snapshots read the committed `h_buf`
+  if (probit_on && probit_stats_dev.ptr() != nullptr) {
+    regs.push_back(
+        {probit_stats_dev.ptr(), probit_stats_dev.count() * sizeof(unsigned long long), {}});
+  }
   // Audit-entry state, taken BEFORE the pending delayed commit is flushed: the regions above cover everything the
   // flush writes (GDN / conv / PLE conv state), and the pending count is restored with them, so the caller's verify
   // still consumes the entry commit exactly as without the audit.

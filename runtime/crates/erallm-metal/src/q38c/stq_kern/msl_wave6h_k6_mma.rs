@@ -97,22 +97,40 @@ pub fn k6_mma_name(kind: K6Kind, m: usize) -> String {
     }
 }
 
-pub(super) fn emit(s: &mut String) {
+pub(super) fn emit(s: &mut String, probit_on: bool) {
     for m in 1..=6usize {
         for kind in [K6Kind::Qkvz, K6Kind::Qkvix, K6Kind::ShguSk, K6Kind::Sk] {
-            emit_k6_mma(s, &k6_mma_name(kind, m), kind, m, k6_mma_cfg(kind, m));
+            emit_k6_mma_probit(
+                s,
+                &k6_mma_name(kind, m),
+                kind,
+                m,
+                k6_mma_cfg(kind, m),
+                probit_on,
+            );
         }
     }
 }
 
 /// Emit one MMA8 K6 decode kernel `name` of `kind` for `m` tokens with launch shape `c`.
 pub(crate) fn emit_k6_mma(s: &mut String, name: &str, kind: K6Kind, m: usize, c: K6MmaCfg) {
+    emit_k6_mma_probit(s, name, kind, m, c, false);
+}
+
+fn emit_k6_mma_probit(
+    s: &mut String,
+    name: &str,
+    kind: K6Kind,
+    m: usize,
+    c: K6MmaCfg,
+    probit_on: bool,
+) {
     assert!((1..=6).contains(&m), "MMA8 K6: M = {m} out of 1..=6");
     c.validate(kind).unwrap_or_else(|e| panic!("{name}: {e}"));
     match kind {
         K6Kind::Qkvz => emit_prologue_fused(s, name, m, c, 2, false, true),
         K6Kind::Qkvix => emit_prologue_fused(s, name, m, c, 4, true, false),
-        K6Kind::ShguSk => emit_prologue_shgu(s, name, m, c),
+        K6Kind::ShguSk => emit_prologue_shgu(s, name, m, c, probit_on),
         K6Kind::Sk => emit_prologue_sk(s, name, m),
     }
     if kind != K6Kind::ShguSk {
@@ -248,7 +266,13 @@ fn emit_prologue_fused(
     .unwrap();
 }
 
-fn emit_prologue_shgu(s: &mut String, name: &str, m: usize, c: K6MmaCfg) {
+fn emit_prologue_shgu(s: &mut String, name: &str, m: usize, c: K6MmaCfg, probit_on: bool) {
+    let pstats_arg = if probit_on {
+        "\n    device atomic_uint* pstats [[buffer(12)]],"
+    } else {
+        ""
+    };
+    let pstats_pass = if probit_on { "pstats, " } else { "" };
     writeln!(
         s,
         r#"kernel void {name}(
@@ -260,7 +284,7 @@ fn emit_prologue_shgu(s: &mut String, name: &str, m: usize, c: K6MmaCfg) {
     device uint* eid [[buffer(8)]],
     device float* ew [[buffer(9)]],
     constant uint4& cfg [[buffer(10)]],
-    constant uint4& cfg_rtr [[buffer(11)]],
+    constant uint4& cfg_rtr [[buffer(11)]],{pstats_arg}
     uint tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane_u [[thread_index_in_simdgroup]]) {{
@@ -278,7 +302,7 @@ fn emit_prologue_shgu(s: &mut String, name: &str, m: usize, c: K6MmaCfg) {
         s,
         r#"  const uint topk_tgs = (cfg.w != 0u) ? {m}u : 0u;
   if (tg < topk_tgs) {{
-    w6h_rtr_topk_body(rs, eid, ew, ctl, cfg_rtr, smem, tg, sg * 32u + lane_u, sg, lane_u);
+    w6h_rtr_topk_body(rs, eid, ew, ctl, cfg_rtr, {pstats_pass}smem, tg, sg * 32u + lane_u, sg, lane_u);
     return;
   }}
   const uint S = cfg.x, nblk = cfg.z;

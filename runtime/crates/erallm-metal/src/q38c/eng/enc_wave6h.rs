@@ -441,6 +441,13 @@ impl<'a> Enc<'a> {
                 e.set_buffer(i as u64, Some(b), *o);
             }
             e.set_bytes(4, 16, cfg_rtr.as_ptr() as *const _);
+            if mcfg.probit.is_some() {
+                e.set_buffer(
+                    5,
+                    Some(&s.probit_stats),
+                    crate::probit::stats_buf_offset(layer_idx, mcfg.nl),
+                );
+            }
             e.dispatch_thread_groups(g1(mt), MTLSize::new(256, 1, 1));
             return false;
         };
@@ -474,6 +481,13 @@ impl<'a> Enc<'a> {
             let cfg_sk = [sk as u32, masked as u32, nblk as u32, 1u32];
             e.set_bytes(10, 16, cfg_sk.as_ptr() as *const _);
             e.set_bytes(11, 16, cfg_rtr.as_ptr() as *const _);
+            if mcfg.probit.is_some() {
+                e.set_buffer(
+                    12,
+                    Some(&s.probit_stats),
+                    crate::probit::stats_buf_offset(layer_idx, mcfg.nl),
+                );
+            }
             e.dispatch_thread_groups(g1(mt + 2 * nblk * sk), MTLSize::new(thr, 1, 1));
         }
         true
