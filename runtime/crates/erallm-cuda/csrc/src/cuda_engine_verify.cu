@@ -475,6 +475,9 @@ void ErallmCudaEngine::ensure_verify_graph(uint32_t M) {
     }
   }
   add(ple_conv_state.ptr(), ple_conv_state.count(), sizeof(float));
+  if (probit_on && probit_stats_dev.ptr() != nullptr) {
+    add(probit_stats_dev.ptr(), probit_stats_dev.count(), sizeof(unsigned long long));
+  }
   if (sp.dc_pending_commit > 0u) {
     const uint32_t prev_p = sp.dc_parity ^ 1u;
     for (uint32_t l_idx = 0u; l_idx < nl; ++l_idx) {

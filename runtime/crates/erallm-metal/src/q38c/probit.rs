@@ -194,12 +194,11 @@ static inline void stq_probit_write(
     const float q = stq_probit_q(delta, sigma_l);
     float w9 = 0.0f;
     if (STQ_PROBIT_CHEAP != 0u) {
-      const float inv_smk = (smk > 0.0f) ? (1.0f / smk) : 0.0f;
       for (uint k = 0u; k + 1u < K; k++) {
         eid_out[k] = sk[k];
-        ew_out[k] = pk[k] * inv_smk;
+        ew_out[k] = (smk > 0.0f) ? (pk[k] / smk) : (1.0f / float(K));
       }
-      const float wk = pk[K - 1u] * inv_smk;
+      const float wk = (smk > 0.0f) ? (pk[K - 1u] / smk) : (1.0f / float(K));
       eid_out[K - 1u] = sk[K - 1u];
       ew_out[K - 1u] = q * wk;
       w9 = (1.0f - q) * wk;
@@ -290,10 +289,27 @@ pub fn probit_write_ref_with(
     let mut ids = [SENTINEL_EID; BASE_TOPK + 1];
     let mut wts = [0.0f32; BASE_TOPK + 1];
     if is_in_band(delta, sigma_l, tau) {
-        let raw = blend_in_band_with_f32(pk, smk, delta, sigma_l, tau, mode, taper_lo);
         ids[..BASE_TOPK].copy_from_slice(&sk[..BASE_TOPK]);
-        wts[..BASE_TOPK].copy_from_slice(&raw[..BASE_TOPK]);
-        let w9 = raw[BASE_TOPK];
+        let w9 = if mode == ProbitMode::Cheap {
+            let q = probit_q_tapered(delta, sigma_l, tau, taper_lo);
+            let hard_div = |p: f32| {
+                if smk > 0.0 {
+                    p / smk
+                } else {
+                    1.0f32 / BASE_TOPK as f32
+                }
+            };
+            for k in 0..(BASE_TOPK - 1) {
+                wts[k] = hard_div(pk[k]);
+            }
+            let wk = hard_div(pk[BASE_TOPK - 1]);
+            wts[BASE_TOPK - 1] = q * wk;
+            (1.0f32 - q) * wk
+        } else {
+            let raw = blend_in_band_with_f32(pk, smk, delta, sigma_l, tau, mode, taper_lo);
+            wts[..BASE_TOPK].copy_from_slice(&raw[..BASE_TOPK]);
+            raw[BASE_TOPK]
+        };
         if w9 > 0.0 {
             ids[BASE_TOPK] = sk[BASE_TOPK];
         }

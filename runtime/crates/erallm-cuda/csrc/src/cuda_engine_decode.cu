@@ -495,9 +495,16 @@ void ErallmCudaEngine::ensure_cuda_graphs() {
   std::vector<float> saved_ple(ple_conv_state.count());
   std::vector<float> saved_h(h_buf.count());
   int32_t saved_pos = 0;
+  unsigned long long saved_pstats[2] = {0ULL, 0ULL};
+  const bool save_pstats = probit_on && probit_stats_dev.ptr() != nullptr;
 
   chk_cuda(cudaMemcpy(&saved_pos, pos_buf.ptr(), sizeof(int32_t), cudaMemcpyDeviceToHost),
            "save pos");
+  if (save_pstats) {
+    chk_cuda(cudaMemcpy(saved_pstats, probit_stats_dev.ptr(), sizeof(saved_pstats),
+                        cudaMemcpyDeviceToHost),
+             "save pstats");
+  }
   chk_cuda(cudaMemcpy(saved_ple.data(), ple_conv_state.ptr(), saved_ple.size() * sizeof(float),
                       cudaMemcpyDeviceToHost),
            "save ple");
@@ -573,6 +580,11 @@ void ErallmCudaEngine::ensure_cuda_graphs() {
              "restore h");
     chk_cuda(cudaMemcpy(pos_buf.ptr(), &saved_pos, sizeof(int32_t), cudaMemcpyHostToDevice),
              "restore pos");
+    if (save_pstats) {
+      chk_cuda(cudaMemcpy(probit_stats_dev.ptr(), saved_pstats, sizeof(saved_pstats),
+                          cudaMemcpyHostToDevice),
+               "restore pstats");
+    }
     dense_ctrs.zero_async(compute_stream);
     counters_gu.zero_async(compute_stream);
     counters_dn.zero_async(compute_stream);

@@ -525,6 +525,38 @@ fn probit_write_ref_with_cheap_and_taper_lo_fixtures() {
     assert_eq!(w_cut[BASE_TOPK].to_bits(), 0);
 }
 
+#[test]
+fn probit_metal_cheap_preserves_hard_top7_weights_bitwise() {
+    // Regression witness: smk = 0.72, where `pk[k] * (1.0f / smk)` differs by 1 ULP from `pk[k] / smk`.
+    let sk = [0u32, 1, 2, 3, 4, 5, 6, 7, 8];
+    let pk = [0.16f32, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.05];
+    let (_, w_hard) = probit_write_ref_with(&sk, &pk, 5.0, 1.0, 2.0, ProbitMode::Cheap, None);
+    let (ids_c, w_cheap) = probit_write_ref_with(&sk, &pk, 0.5, 1.0, 2.0, ProbitMode::Cheap, None);
+    let (_, w_taper) = probit_write_ref_with(&sk, &pk, 1.5, 1.0, 2.0, ProbitMode::Cheap, Some(1.0));
+    assert_eq!(ids_c[BASE_TOPK], 8);
+    for k in 0..(BASE_TOPK - 1) {
+        assert_eq!(
+            w_cheap[k].to_bits(),
+            w_hard[k].to_bits(),
+            "cheap top-7 slot {k}"
+        );
+        assert_eq!(
+            w_taper[k].to_bits(),
+            w_hard[k].to_bits(),
+            "taper top-7 slot {k}"
+        );
+    }
+    let q = probit_q_tapered(0.5, 1.0, 2.0, None);
+    assert_eq!(
+        w_cheap[BASE_TOPK - 1].to_bits(),
+        (q * w_hard[BASE_TOPK - 1]).to_bits()
+    );
+    assert_eq!(
+        w_cheap[BASE_TOPK].to_bits(),
+        ((1.0f32 - q) * w_hard[BASE_TOPK - 1]).to_bits()
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn probit_on_libraries_compile_offline_with_zero_warnings() {

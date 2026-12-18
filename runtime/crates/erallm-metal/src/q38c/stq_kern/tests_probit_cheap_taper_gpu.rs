@@ -292,11 +292,12 @@ fn probit_mode_cheap_matches_rust_reference_pf_w6h_and_m1() {
             max_err_ref = max_err_ref.max((ref_w[r * 9 + k] - re_w[k]).abs());
             max_err_cheap = max_err_cheap.max((pf_w[r * 9 + k] - ch_w[k]).abs());
         }
-        // Single-denominator invariant: top-7 weights equal baseline hard top-8 to < 1e-6,
+        // Single-denominator invariant: top-7 weights equal baseline hard top-8 bit-for-bit,
         // and slot 7 + slot 8 split w_8^(0) by (q, 1-q).
         for k in 0..7 {
-            assert!(
-                (pf_w[r * 9 + k] - hard_w[r * 8 + k]).abs() < 1e-6,
+            assert_eq!(
+                pf_w[r * 9 + k].to_bits(),
+                hard_w[r * 8 + k].to_bits(),
                 "cheap row {r} top-7 slot {k}: {} vs hard {}",
                 pf_w[r * 9 + k],
                 hard_w[r * 8 + k]
