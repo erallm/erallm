@@ -212,8 +212,8 @@ static void test_cabi_contract_and_0gpu_security() {
     must_reject(pv_off_flag, "probit_flags with null probit_sigmas must be rejected");
     // Probit K10 flag validation and runtime top-k expansion (`8 -> 10`).
     auto pv_k10 = pv_ok;
-    pv_k10.probit_flags = ERALLM_CUDA_PROBIT_FLAG_K10 | ERALLM_CUDA_PROBIT_FLAG_TAPER |
-                          ERALLM_CUDA_PROBIT_FLAG_STATS;
+    pv_k10.probit_flags =
+        ERALLM_CUDA_PROBIT_FLAG_K10 | ERALLM_CUDA_PROBIT_FLAG_TAPER | ERALLM_CUDA_PROBIT_FLAG_STATS;
     pv_k10.config.num_experts = 10;
     erallm::validate_cuda_bundle_view(&pv_k10);
     CHECK(erallm::runtime_model_config(&pv_ok).num_experts_per_tok == 9);

@@ -177,9 +177,9 @@ void validate_probit_view(const ErallmCudaBundleView* view) {
     }
     return;
   }
-  constexpr uint32_t kValidFlags = static_cast<uint32_t>(
-      ERALLM_CUDA_PROBIT_FLAG_CHEAP | ERALLM_CUDA_PROBIT_FLAG_TAPER |
-      ERALLM_CUDA_PROBIT_FLAG_STATS | ERALLM_CUDA_PROBIT_FLAG_K10);
+  constexpr uint32_t kValidFlags =
+      static_cast<uint32_t>(ERALLM_CUDA_PROBIT_FLAG_CHEAP | ERALLM_CUDA_PROBIT_FLAG_TAPER |
+                            ERALLM_CUDA_PROBIT_FLAG_STATS | ERALLM_CUDA_PROBIT_FLAG_K10);
   if ((view->probit_flags & ~kValidFlags) != 0u) {
     throw std::runtime_error("probit_flags has unknown flag bits");
   }

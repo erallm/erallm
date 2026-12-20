@@ -11,20 +11,20 @@ std::vector<float> k10_host_golden_f64_bf16(const float* row_lg, float sigma, fl
                                             bool taper_on, float taper_lo) {
   static constexpr double kQmcHalf[16][4] = {
       {-0.232906401, -0.712804854, -1.100437403, -1.278355479},
-      {-0.748881221,  0.386901706, -0.388793945, -0.622937977},
-      { 0.581886351, -1.477847576,  0.291923821, -0.287849098},
-      {-1.182724714, -0.261540025,  0.883507788,  0.165167317},
-      { 0.300042003,  0.986863375, -1.965705276,  0.598059714},
-      {-0.476831436, -0.936134219, -0.841788888,  0.982689679},
-      { 1.138751626,  0.091369152, -0.193347573, -2.134204388},
-      {-1.538500905,  1.271099687,  0.262566328, -0.981409311},
-      {-0.009501562, -2.263042450,  1.063658714, -0.692525804},
+      {-0.748881221, 0.386901706, -0.388793945, -0.622937977},
+      {0.581886351, -1.477847576, 0.291923821, -0.287849098},
+      {-1.182724714, -0.261540025, 0.883507788, 0.165167317},
+      {0.300042003, 0.986863375, -1.965705276, 0.598059714},
+      {-0.476831436, -0.936134219, -0.841788888, 0.982689679},
+      {1.138751626, 0.091369152, -0.193347573, -2.134204388},
+      {-1.538500905, 1.271099687, 0.262566328, -0.981409311},
+      {-0.009501562, -2.263042450, 1.063658714, -0.692525804},
       {-0.761382222, -0.573919296, -1.750908256, -0.323454112},
-      { 1.007992029,  0.791809142, -0.552478254,  0.335286796},
-      {-1.099966884, -1.380220890, -0.168532684,  0.481663793},
-      { 0.665305197,  0.157291681,  0.687599778,  1.323871851},
-      {-0.020299850,  0.992438495,  1.308547139, -1.691880226},
-      { 1.403579593, -0.789222300, -1.334086299, -1.048858166},
+      {1.007992029, 0.791809142, -0.552478254, 0.335286796},
+      {-1.099966884, -1.380220890, -0.168532684, 0.481663793},
+      {0.665305197, 0.157291681, 0.687599778, 1.323871851},
+      {-0.020299850, 0.992438495, 1.308547139, -1.691880226},
+      {1.403579593, -0.789222300, -1.334086299, -1.048858166},
       {-2.108914614, -0.015090885, -0.773033559, -0.618417919},
   };
   double ex[TOPK_K10];
@@ -40,11 +40,14 @@ std::vector<float> k10_host_golden_f64_bf16(const float* row_lg, float sigma, fl
     const double sgn = (m < 16) ? 1.0 : -1.0;
     const int r = (m < 16) ? m : (m - 16);
     double v[4];
-    for (int j = 0; j < 4; ++j) v[j] = static_cast<double>(row_lg[6 + j]) + sgn * sigma * kQmcHalf[r][j];
+    for (int j = 0; j < 4; ++j)
+      v[j] = static_cast<double>(row_lg[6 + j]) + sgn * sigma * kQmcHalf[r][j];
     int i1 = 0;
-    for (int j = 1; j < 4; ++j) if (v[j] > v[i1]) i1 = j;
+    for (int j = 1; j < 4; ++j)
+      if (v[j] > v[i1]) i1 = j;
     int i2 = (i1 == 0) ? 1 : 0;
-    for (int j = 0; j < 4; ++j) if (j != i1 && v[j] > v[i2]) i2 = j;
+    for (int j = 0; j < 4; ++j)
+      if (j != i1 && v[j] > v[i2]) i2 = j;
     const double z = s_safe + ex[6 + i1] + ex[6 + i2];
     for (uint32_t k = 0u; k < K - 2u; ++k) w_k10[k] += (ex[k] / z) / 32.0;
     w_k10[6 + i1] += (ex[6 + i1] / z) / 32.0;
@@ -71,7 +74,8 @@ std::vector<float> k10_host_golden_f64_bf16(const float* row_lg, float sigma, fl
     for (uint32_t k = 0u; k < TOPK_K10; ++k) w_out[k] = (1.0 - h10) * w_k10[k] + h10 * w_k9[k];
   }
   std::vector<float> out(TOPK_K10, 0.0f);
-  for (uint32_t k = 0u; k < TOPK_K10; ++k) out[k] = bf16_to_f32_h(f32_to_bf16_h(static_cast<float>(w_out[k])));
+  for (uint32_t k = 0u; k < TOPK_K10; ++k)
+    out[k] = bf16_to_f32_h(f32_to_bf16_h(static_cast<float>(w_out[k])));
   return out;
 }
 
@@ -164,8 +168,8 @@ void check_k10_taper_and_stats() {
       }
       ok = ok && (dec_ids[db + 9u] == probit::SENTINEL_EID) && (fbits(dec_wts[db + 9u]) == 0u);
     } else {
-      const auto gold = k10_host_golden_f64_bf16(&lg[static_cast<size_t>(m) * NE], sigma, tau,
-                                                 true, taper_lo);
+      const auto gold =
+          k10_host_golden_f64_bf16(&lg[static_cast<size_t>(m) * NE], sigma, tau, true, taper_lo);
       for (uint32_t k = 0u; k < TOPK_K10; ++k) {
         const uint16_t got_b = f32_to_bf16_h(dec_wts[db + k]);
         const uint16_t exp_b = f32_to_bf16_h(gold[k]);
@@ -173,8 +177,8 @@ void check_k10_taper_and_stats() {
         ok = ok && (dec_ids[db + k] == static_cast<int32_t>(k)) && (diff_ulp <= 1);
       }
       if (m == 3u) {
-        const auto untapered = k10_host_golden_f64_bf16(&lg[static_cast<size_t>(m) * NE], sigma,
-                                                        tau, false, 0.0f);
+        const auto untapered =
+            k10_host_golden_f64_bf16(&lg[static_cast<size_t>(m) * NE], sigma, tau, false, 0.0f);
         ok = ok && (dec_wts[db + 9u] > 0.0f) && (dec_wts[db + 9u] < untapered[9u] * 0.75f);
       } else {
         ok = ok && (dec_wts[db + 8u] > 0.0f) && (dec_wts[db + 9u] > 0.0f);
@@ -182,9 +186,8 @@ void check_k10_taper_and_stats() {
     }
   }
   // sigma == 0 under FLAG_K10 matches hard top-8 bit-exact with sentinels in slots 8 & 9.
-  CK(q4dec::launch_router_topk_plus_shared_probit_m(d_lg.p, d_sh.p, d_ids.p, d_wts.p, M, NE,
-                                                    TOPK_K10, 0.0f, tau, flags, taper_lo, nullptr,
-                                                    0));
+  CK(q4dec::launch_router_topk_plus_shared_probit_m(
+      d_lg.p, d_sh.p, d_ids.p, d_wts.p, M, NE, TOPK_K10, 0.0f, tau, flags, taper_lo, nullptr, 0));
   CK(cudaDeviceSynchronize());
   const auto z_ids = d_ids.down();
   const auto z_wts = d_wts.down();
