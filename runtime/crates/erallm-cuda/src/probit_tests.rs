@@ -253,13 +253,18 @@ fn probit_erf_constants_and_writer_match_cuda_header() {
     assert!(header.contains("t * t * (3.0f - 2.0f * t)"));
     assert!(header.contains("atomicAdd(stats + 1u, 1ULL);"));
     assert!(header.contains("if (live9) atomicAdd(stats + 0u, 1ULL);"));
-    assert!(header.contains("void probit_write_k10("));
+    assert!(header.contains("void probit_write_k10_warp("));
+    assert!(header.contains("__fmul_rn(sigma_l, u.x)"));
+    assert!(header.contains("__fadd_rn(lg_b[0], du0)"));
+    assert!(header.contains("__ballot_sync(0xFFFFFFFFu, p == 0u)"));
+    let kernels = include_str!("../csrc/src/probit_router_kernels.cu");
+    assert!(kernels.contains("__constant__ float4 kProbitK10UHalf[16]"));
     for row in &PROBIT_K10_U_QMC4_HALF {
         for &v in row {
             let s = format!("{v:.9}f");
             assert!(
-                header.contains(&s),
-                "CUDA header missing K10 QMC literal {s}"
+                kernels.contains(&s),
+                "CUDA kernels missing K10 QMC literal {s}"
             );
         }
     }

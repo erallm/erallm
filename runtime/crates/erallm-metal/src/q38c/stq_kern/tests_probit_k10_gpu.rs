@@ -441,3 +441,53 @@ fn probit_k10_gpu_parity_taper_stats_and_double_sentinel_safety() {
         "probit k10 GPU parity: max_err_u={max_err_u:.2e}, max_err_t={max_err_t:.2e}, stats=20/16, plan=8/9/10"
     );
 }
+
+#[test]
+#[ignore = "Metal GPU parity test; run under qrun.sh gpu --"]
+fn probit_k10_simd_matches_scalar_on_softmax_tie_reordered_logits() {
+    let dev = Device::system_default().expect("Metal device");
+    let q = dev.new_command_queue();
+    let sigma = 1.0e-8f32;
+    let tau = 2.0f32;
+    let cfg = mk_cfg(sigma, tau, ProbitMode::K10, None);
+    let lib = compile_libs(&dev, &cfg);
+    // Construct a nonzero-probability softmax tie (`exp(-2.5e-8) == exp(-1.0e-8) == 1.0f` in FP32,
+    // so experts 0..9 tie at `p = 0.1 > 0` and sort by expert ID). Raw logits are non-monotone:
+    // `z_7 = 0`, `z_8 = -2.5e-8`, `z_9 = -1.0e-8` -> `d9 = 2.5e-8 >= tau*sigma = 2.0e-8` while
+    // `d10 = 1.0e-8 < tau*sigma`. Without the `d9` gate in `stq_probit_write_k10_simd`, `w6h`
+    // enters QMC and emits live slots 8 & 9 (`w > 0`, `extra = 2`), whereas scalar `pf` and
+    // Rust reference emit Branch 0 hard top-8 (`w[0..8] = 0.125`, 2 sentinels, `extra = 0`).
+    let mut row = vec![-200.0f32; STRIDE];
+    for v in row.iter_mut().take(8) {
+        *v = 0.0;
+    }
+    row[8] = -2.5e-8;
+    row[9] = -1.0e-8;
+    let b_stats = zero_buf(&dev, 32);
+    reset_stats_buf(&b_stats);
+    let (pf_id, pf_w) = route_pf(&dev, &q, &lib, 10, &row, 1, sigma.to_bits(), &b_stats, 0);
+    let st_pf = read_stats_buf(&b_stats);
+    reset_stats_buf(&b_stats);
+    let (w6_id, w6_w) = route_w6h(&dev, &q, &lib, 10, &row, 1, sigma.to_bits(), &b_stats, 0);
+    let st_w6 = read_stats_buf(&b_stats);
+    let (ref_id, ref_w) = ref_k10_from_logits(&row[..cfg.ne], sigma, tau, None);
+    assert_eq!(pf_id, ref_id, "pf vs ref on softmax-tie non-monotone row");
+    assert_eq!(
+        w6_id, pf_id,
+        "w6h SIMD vs pf scalar eid on d10 < tau*sigma <= d9"
+    );
+    assert_bits_eq(
+        &w6_w,
+        &pf_w,
+        "w6h SIMD vs pf scalar ew on d10 < tau*sigma <= d9",
+    );
+    assert_bits_eq(
+        &w6_w,
+        &ref_w,
+        "w6h SIMD vs Rust ref ew on d10 < tau*sigma <= d9",
+    );
+    assert_eq!((w6_id[8], w6_id[9]), (SENTINEL_EID, SENTINEL_EID));
+    assert_eq!((w6_w[8].to_bits(), w6_w[9].to_bits()), (0, 0));
+    assert_eq!((st_pf.extra_dispatches, st_pf.total_token_layers), (0, 1));
+    assert_eq!((st_w6.extra_dispatches, st_w6.total_token_layers), (0, 1));
+}
