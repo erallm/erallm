@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod common;
+
 use erallm_format::{
     crc32_ieee, hex_encode, open_checkpoint, parse_q4ples1_header, sha256_bytes, trellis_w15_pair,
     validate_manifest, validate_q4ples1_file, ArchitectureSpec, AuxContainerSpec, CodecDeclaration,
@@ -114,6 +116,7 @@ fn sample_topology() -> BTreeMap<String, serde_json::Value> {
         ("head_dim".to_string(), json!(128)),
         ("num_attention_heads".to_string(), json!(2)),
         ("num_key_value_heads".to_string(), json!(1)),
+        ("ple_eos_token_id".to_string(), json!(1023)),
         ("ple_layer_ids".to_string(), json!([2])),
         ("rms_norm_eps".to_string(), json!(1e-6)),
     ])
@@ -281,8 +284,6 @@ fn sample_tensors() -> BTreeMap<String, EncodedTensorSpec> {
 }
 
 fn write_full_moe_checkpoint(dir: &Path) -> Manifest {
-    fs::write(dir.join("shard_00001.bin"), b"SHARD_1").expect("write shard 1");
-    fs::write(dir.join("shard_00002.bin"), b"SHARD_2").expect("write shard 2");
     let ple_bytes = pack_q4ples1_bytes(256, 16, 64);
     let ple_sha = hex_encode(&sha256_bytes(&ple_bytes));
     fs::write(dir.join("ple_table.bin"), &ple_bytes).expect("write ple_table.bin");
@@ -321,6 +322,7 @@ fn write_full_moe_checkpoint(dir: &Path) -> Manifest {
         v.aux_containers = aux_containers;
         v
     };
+    common::write_manifest_safetensors_shards(dir, &manifest);
     let json_text = serde_json::to_string_pretty(&manifest).expect("serialize manifest");
     assert!(!json_text
         .to_ascii_lowercase()
@@ -343,7 +345,10 @@ fn full_moe_affine_raw_q4ples1_roundtrip_passes() {
 
     let mut empty_aux = loaded;
     empty_aux.aux_containers.clear();
-    validate_manifest(&empty_aux, td.path()).expect("empty aux_containers passes");
+    // Non-empty `ple_layer_ids` requires `aux_containers.ple`.
+    assert!(validate_manifest(&empty_aux, td.path()).is_err());
+    empty_aux.architecture.topology.remove("ple_layer_ids");
+    validate_manifest(&empty_aux, td.path()).expect("empty aux_containers passes without PLE");
 }
 
 #[test]

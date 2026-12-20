@@ -413,17 +413,46 @@ jobs:
           RES_PYTHON_TORCH: ${{ needs.python-torch.result }}
           RES_CXX_FMT: ${{ needs.cxx-format.result }}
           RES_CONF: ${{ needs.conformance.result }}
+          CHG_RUST: ${{ needs.changes.outputs.rust }}
+          CHG_PYTHON: ${{ needs.changes.outputs.python }}
+          CHG_CXX: ${{ needs.changes.outputs.cxx }}
         run: |
+          require_job() {
+            local name="$1" res="$2" must_run="$3"
+            if [ "$res" = "success" ]; then
+              return 0
+            fi
+            if [ "$must_run" = "false" ] && [ "$res" = "skipped" ]; then
+              return 0
+            fi
+            echo "::error::job ${name} invalid result (${res}, must_run=${must_run})"
+            exit 1
+          }
           for r in "$RES_CHANGES" "$RES_HYGIENE" "$RES_SECRET"; do
             if [ "$r" != "success" ]; then
               echo "::error::mandatory job failed ($r)"
               exit 1
             fi
           done
-          for r in "$RES_RUST_LINT" "$RES_RUST_MSRV" "$RES_RUST_DENY" "$RES_RUST_TEST" "$RES_RUST_MACOS" "$RES_PYTHON" "$RES_PYTHON_TORCH" "$RES_CXX_FMT" "$RES_CONF"; do
-            if [ "$r" != "success" ] && [ "$r" != "skipped" ]; then
-              echo "::error::path-filtered job failed ($r)"
-              exit 1
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
+            NEED_RUST="true"; NEED_PYTHON="true"; NEED_CXX="true"; NEED_CONF="true"
+          else
+            [ "${CHG_RUST:-}" = "false" ] && NEED_RUST="false" || NEED_RUST="true"
+            [ "${CHG_PYTHON:-}" = "false" ] && NEED_PYTHON="false" || NEED_PYTHON="true"
+            [ "${CHG_CXX:-}" = "false" ] && NEED_CXX="false" || NEED_CXX="true"
+            if [ "$NEED_RUST" = "true" ] || [ "$NEED_PYTHON" = "true" ]; then
+              NEED_CONF="true"
+            else
+              NEED_CONF="false"
             fi
-          done
+          fi
+          require_job rust-lint "$RES_RUST_LINT" "$NEED_RUST"
+          require_job rust-msrv "$RES_RUST_MSRV" "$NEED_RUST"
+          require_job rust-deny "$RES_RUST_DENY" "$NEED_RUST"
+          require_job rust-test "$RES_RUST_TEST" "$NEED_RUST"
+          require_job rust-macos "$RES_RUST_MACOS" "$NEED_RUST"
+          require_job python "$RES_PYTHON" "$NEED_PYTHON"
+          require_job python-torch "$RES_PYTHON_TORCH" "$NEED_PYTHON"
+          require_job cxx-format "$RES_CXX_FMT" "$NEED_CXX"
+          require_job conformance "$RES_CONF" "$NEED_CONF"
           echo "ci-summary ok"

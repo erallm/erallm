@@ -1,6 +1,6 @@
 # Metal Kernel Evolution Under Checked-In MSL Manifest and 0-ULP Gates
 
-Metal kernels in `erallm-metal` evolve inside the repository under two mechanical invariants: offline compilation of every dumped `.metal` source with `xcrun metal -std=metal3.2 -Wall -Wextra -Werror -fno-fast-math`, and comparison against a checked-in MSL SHA-256 manifest. Pure refactoring commits must match the manifest bit-for-bit; intentional kernel changes update the manifest in the same commit and require a device 0-ULP gate receipt before release.
+Metal kernels in `erallm-metal` evolve inside the repository under two mechanical invariants: offline compilation of every dumped `.metal` source with `xcrun metal -std=metal3.2 -Wall -Wextra -Werror -fno-fast-math` (with one narrow exception: byte-preserved legacy `main.metal` and `gdnw.metal` pass `-Wno-unused-parameter`, as documented in `runtime/crates/erallm-metal/shaders/MSL_MANIFEST.sha256` and `verify_msl_manifest.sh`, because removing those unused parameters would break byte identity), and comparison against the checked-in MSL SHA-256 manifest (covering both baseline libraries and opt-in generated variants such as `probit_cheap_taper_{stq,w6h}.metal`). Pure refactoring commits must match the manifest bit-for-bit; intentional kernel changes update the manifest in the same commit and require a device 0-ULP gate receipt before release.
 
 ## Considered Options
 

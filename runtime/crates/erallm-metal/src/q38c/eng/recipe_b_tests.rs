@@ -103,6 +103,7 @@ fn hc_norm_ref(h: &[f32], gamma: impl Fn(usize) -> f64) -> Vec<f64> {
 }
 
 #[test]
+#[ignore = "requires Apple Silicon Metal GPU"]
 fn zero_centred_rmsnorm_adds_exact_fp32_one() {
     let Some(dev) = Device::system_default() else {
         eprintln!("no Metal device; skipping");
@@ -182,6 +183,7 @@ fn norm_convention_keeps_legacy_msl_byte_identical() {
 
 /// Affine-8 g64 `lm_head` through the production `k_lm` wrapper (`w_plain` over the A8 body, packed `s | b << 16`).
 #[test]
+#[ignore = "requires Apple Silicon Metal GPU"]
 fn affine8_g64_lm_head_k_lm_matches_fp64_reference() {
     let Some(dev) = Device::system_default() else {
         eprintln!("no Metal device; skipping");
@@ -284,6 +286,7 @@ fn recipe_b_geometry_selects_the_dense_lm_head() {
 /// Recipe B dense affine-8 g64 `lm_head` through [`crate::lmf1::Lm::Dense`] (production `k_lm` + `k_argmax` text):
 /// two MTP draft slots (`encode_draft`) and a 3-token verify (`encode_m`) are non-empty and equal the FP64 argmax.
 #[test]
+#[ignore = "requires Apple Silicon Metal GPU"]
 fn recipe_b_dense_lm_head_mtp_drafts_match_fp64_argmax() {
     let Some(dev) = Device::system_default() else {
         eprintln!("no Metal device; skipping");
@@ -450,6 +453,7 @@ fn zero_centred_never_selects_an_unoffset_hc2_kernel() {
 /// Compile the full production `main.metal` library with `norm_zero_centred = true` on Apple Metal GPU
 /// so every zero-centred shader path (HC, attn, QSA, MTP, fuse, PLE) is compiler-verified with `-fno-fast-math`.
 #[test]
+#[ignore = "requires Apple Silicon Metal GPU"]
 fn zero_centred_main_library_compiles_on_metal_gpu() {
     let Some(dev) = Device::system_default() else {
         eprintln!("no Metal device; skipping");
@@ -517,6 +521,7 @@ fn hc_generic_chunk_caps_k_sliced_widths() {
 /// verifies fused (`inj=true`, `mt=19` -> 6+6+6+1 and `mt=34` -> 5*6+4) and unfused (`inj=false`, `mt=15` -> 6+6+3)
 /// chunked `Enc::hc` match per-token `mt=1` execution across every output row.
 #[test]
+#[ignore = "requires Apple Silicon Metal GPU"]
 fn hc_generic_chunked_prefill_matches_per_token_on_metal_gpu() {
     let Some(dev) = Device::system_default() else {
         eprintln!("no Metal device; skipping");

@@ -23,7 +23,7 @@
 
 ## Shared Metadata & Payload Planes
 
-- Bytes `64..codes_offset` (`2368` bytes for `16x128`): per-head `trellis-w15` `(mult, mask)` `u32` pairs (`16 * 8` B), FP8 E4M3FN mean vectors (`16 * 128` B), FP32 mean scales (`16 * 4` B), and FP32 log-uniform `(lo, step)` scale parameters (`16 * 8` B, finite with `step > 0`).
+- Bytes `64..codes_offset` (`2368` bytes for `16x128`): per-head `trellis-w15` `(mult, mask)` `u32` pairs (`16 * 8` B), FP8 E4M3FN mean vectors (`16 * 128` B), FP32 mean scales (`16 * 4` B, finite with `mean_scale >= 0`), and FP32 log-uniform `(lo, step)` scale parameters (`16 * 8` B, finite with `step > 0`).
 - Bytes `codes_offset..scales_offset`: packed MSB-first code plane (`total_rows * code_bytes` B).
 - Bytes `scales_offset..scales_offset + total_rows`: 8-bit log-uniform scale plane (`total_rows` B). Total file length MUST equal `scales_offset + total_rows`.
 - Representative code-plane widths (for `head_dim = 128`): `48` B/row (`384` code bits, `3.0625` exact bpp including 8-bit scale), `64` B/row (`512` bits, `4.0625` bpp), `72` B/row (`576` bits, `4.5625` bpp), `80` B/row (`640` bits, `5.0625` bpp), `96` B/row (`768` bits, `6.0625` bpp, 6-bit PLE), and `128` B/row (`1024` bits, `8.0625` bpp, 8-bit PLE).

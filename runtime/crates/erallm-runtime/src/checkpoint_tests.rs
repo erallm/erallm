@@ -159,10 +159,16 @@ fn manifest_reopen_reflects_edits() {
         .unwrap()
         .remove("ple_eos_token_id");
     write_manifest(&dir, &manifest);
+    // FORMAT.md:20 requires ple_eos_token_id whenever ple_layer_ids is non-empty.
+    assert!(CheckpointConfig::open(&dir).is_err());
+
+    // Disabling PLE allows omitting ple_eos_token_id and reflects edited eos_token_ids on reopen.
+    manifest["architecture"]["topology"]["ple_layer_ids"] = serde_json::json!([]);
+    manifest["aux_containers"] = serde_json::json!({});
+    write_manifest(&dir, &manifest);
     let ckpt = CheckpointConfig::open(&dir).expect("reopen after edit");
     assert_eq!(ckpt.eos_token_ids(), &[7]);
     assert_eq!(ckpt.primary_eos_id(), 7);
-    // Without an explicit (or legacy) PLE EOS, Backends get a hard error, not the stop list.
     assert!(ckpt.ple_eos_token_id().is_err());
     cleanup(&dir);
 }

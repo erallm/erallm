@@ -22,7 +22,8 @@ from .guards import (
 DEFAULT_PUBLIC_PRESETS_PATH = PRESETS_DIR / "public_presets.json"
 DEFAULT_BPW_TOLERANCE = 0.05
 VALID_PRESET_STATUSES = ("pending_measurement", "measured")
-VARIANT_BPW_RE = re.compile(r"^\d+\.\d+bpw$")
+VARIANT_BPW_RE = re.compile(r"^\d+\.\dbpw$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # Built at runtime so static scanners do not trip on forbidden public naming literals.
 _T_UPPER = "Ti" + "er"
@@ -112,8 +113,9 @@ class PublicPresetEntry:
         validate_safe_component(self.internal_config, "preset.internal_config")
         if self.measurement_sha256 is not None:
             _req(
-                isinstance(self.measurement_sha256, str) and bool(self.measurement_sha256),
-                "preset measurement_sha256 must be a non-empty string or null",
+                isinstance(self.measurement_sha256, str)
+                and SHA256_HEX_RE.match(self.measurement_sha256) is not None,
+                "preset measurement_sha256 must be a 64-char lowercase hex SHA-256 or null",
             )
             assert_clean_public_text(self.measurement_sha256, context="preset.measurement_sha256")
         if self.status == "pending_measurement":
@@ -125,12 +127,20 @@ class PublicPresetEntry:
                 self.variant is None,
                 f"pending_measurement preset {self.preset_id!r} must have variant=null",
             )
+            _req(
+                self.measurement_sha256 is None,
+                f"pending_measurement preset {self.preset_id!r} must have measurement_sha256=null",
+            )
         else:
             _req(
                 self.bpw is not None and _is_finite_num(self.bpw) and float(self.bpw) > 0.0,
                 f"measured preset {self.preset_id!r} must have finite bpw > 0",
             )
             assert self.bpw is not None
+            _req(
+                self.measurement_sha256 is not None,
+                f"measured preset {self.preset_id!r} requires a 64-hex measurement_sha256",
+            )
             _req(
                 isinstance(self.variant, str) and VARIANT_BPW_RE.match(self.variant) is not None,
                 f"measured preset {self.preset_id!r} variant must match '<X.Y>bpw', got {self.variant!r}",
@@ -141,6 +151,12 @@ class PublicPresetEntry:
             _req(
                 abs(var_val - float(self.bpw)) <= 0.051,
                 f"measured preset {self.preset_id!r} variant {self.variant!r} disagrees with bpw={self.bpw}",
+            )
+        if VARIANT_BPW_RE.match(self.preset_id):
+            cfg_stem = Path(self.internal_config).stem
+            _req(
+                cfg_stem == self.preset_id,
+                f"preset {self.preset_id!r} internal_config {self.internal_config!r} does not match preset_id",
             )
 
 
@@ -167,9 +183,15 @@ class PublicPresetRegistry:
         )
         seen_ids: set[str] = set()
         seen_variants: set[str] = set()
+        seen_configs: set[str] = set()
         for entry in self.presets:
             _req(entry.preset_id not in seen_ids, f"duplicate preset_id {entry.preset_id!r}")
             seen_ids.add(entry.preset_id)
+            _req(
+                entry.internal_config not in seen_configs,
+                f"duplicate internal_config {entry.internal_config!r}",
+            )
+            seen_configs.add(entry.internal_config)
             if entry.variant is not None:
                 _req(
                     entry.variant not in seen_variants,
@@ -290,4 +312,20 @@ def resolve_bpw_preset(
         cfg_path = check_read_path(cand_builtin, (builtin_cfg_dir,), "preset.internal_config")
     else:
         raise FileNotFoundError(f"Registered preset config for {best.variant} is missing on disk.")
+    cfg_doc = json.loads(
+        cfg_path.read_text(encoding="utf-8"), parse_constant=_reject_json_nonfinite
+    )
+    if isinstance(cfg_doc, dict):
+        cfg_name = cfg_doc.get("name")
+        if isinstance(cfg_name, str) and VARIANT_BPW_RE.match(cfg_name):
+            assert best.bpw is not None
+            if VARIANT_BPW_RE.match(best.preset_id) and cfg_name != best.preset_id:
+                raise ValueError(
+                    f"preset {best.preset_id!r} recipe {cfg_path.name!r} name {cfg_name!r} mismatches preset_id"
+                )
+            cfg_rate = float(cfg_name[:-3])
+            if abs(cfg_rate - float(best.bpw)) > 0.25:
+                raise ValueError(
+                    f"preset {best.variant!r} (bpw={best.bpw}) mismatches recipe {cfg_path.name!r} ({cfg_name})"
+                )
     return best, cfg_path

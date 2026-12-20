@@ -98,7 +98,20 @@ def _check_presets(root: Path, metrics: dict[str, Any], errors: list[str]) -> in
     path = root / PRESETS_REL
     if not path.is_file():
         return 0
-    by_var = {p["variant"]: p for p in json.loads(path.read_text("utf-8")).get("presets", [])}
+    rows = json.loads(path.read_text("utf-8")).get("presets", [])
+    by_var = {p["variant"]: p for p in rows if p.get("variant") is not None}
+    ckpt_vars = {ckpt["variant"] for ckpt in metrics["checkpoints"]}
+    for row in rows:
+        if row.get("status") != "measured":
+            continue
+        var = row.get("variant")
+        sha = row.get("measurement_sha256")
+        if not isinstance(var, str) or not re.match(r"^\d+\.\dbpw$", var):
+            errors.append(f"{PRESETS_REL}: invalid measured variant `{var}` (expected `<X.Y>bpw`)")
+        if not isinstance(sha, str) or not re.match(r"^[0-9a-f]{64}$", sha):
+            errors.append(f"{PRESETS_REL}: `{var}` invalid 64-hex measurement_sha256 `{sha}`")
+        if var not in ckpt_vars:
+            errors.append(f"{PRESETS_REL}: measured preset `{var}` absent from {METRICS_REL}")
     for ckpt in metrics["checkpoints"]:
         var, row = ckpt["variant"], by_var.get(ckpt["variant"])
         if row is None:

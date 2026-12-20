@@ -63,7 +63,7 @@ fn declared_store_enforces_exact_payload_len_while_filtered_overlay_opts_out() {
     write_raw_safetensors(
         &shard,
         r#"{"layers.0.norm":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]}}"#,
-        8,
+        4,
     );
     let ckpt = Arc::new(CheckpointConfig::open(&dir).expect("open valid manifest"));
     let st_open = Store::try_open(&dir).expect("exact span passes try_open");
@@ -134,30 +134,34 @@ fn declared_store_enforces_exact_payload_len_while_filtered_overlay_opts_out() {
         "{err_dtype}"
     );
 
-    // 5. Filtered research overlay path explicitly opts out (`validate_payload_len = false`),
-    //    while still enforcing offset-bounds checks.
-    let filtered_custom = Store::try_open_filtered(&dir, vec![shard.clone()], &|_, _| true)
+    // 5. Filtered research overlay path (no native v1 manifest) explicitly opts out
+    //    (`validate_payload_len = false`), while still enforcing offset-bounds checks.
+    let ov_dir = erallm_runtime::fixtures::scratch_dir("metal_st_overlay_len");
+    let ov_shard = ov_dir.join("overlay.safetensors");
+    write_raw_safetensors(&ov_shard, custom_hdr, 8);
+    let filtered_custom = Store::try_open_filtered(&ov_dir, vec![ov_shard.clone()], &|_, _| true)
         .expect("filtered overlay allows custom research dtype");
     assert_eq!(filtered_custom.bytes("layers.0.norm").len(), 4);
     drop(filtered_custom);
 
-    write_raw_safetensors(&shard, short_hdr, 8);
-    let filtered_short = Store::try_open_filtered(&dir, vec![shard.clone()], &|_, _| true)
+    write_raw_safetensors(&ov_shard, short_hdr, 8);
+    let filtered_short = Store::try_open_filtered(&ov_dir, vec![ov_shard.clone()], &|_, _| true)
         .expect("filtered overlay opts out of strict payload-length equality");
     assert_eq!(filtered_short.bytes("layers.0.norm").len(), 2);
     drop(filtered_short);
 
     // Bounds / inverted offsets are still rejected on the filtered path.
     write_raw_safetensors(
-        &shard,
+        &ov_shard,
         r#"{"layers.0.norm":{"dtype":"BF16","shape":[2],"data_offsets":[6,2]}}"#,
         8,
     );
-    let err_inv = Store::try_open_filtered(&dir, vec![shard], &|_, _| true)
+    let err_inv = Store::try_open_filtered(&ov_dir, vec![ov_shard], &|_, _| true)
         .err()
         .expect("filtered overlay still rejects inverted offsets");
     assert!(err_inv.contains("inverted data_offsets"), "{err_inv}");
 
+    cleanup(&ov_dir);
     cleanup(&dir);
 }
 

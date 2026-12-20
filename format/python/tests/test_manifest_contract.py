@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import struct
+import time
 import zlib
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from _st_fixtures import write_manifest_safetensors_shards, write_raw_st
 
 from erallm_format import (
     CHECKPOINT_FORMAT_ID,
@@ -44,8 +46,6 @@ from erallm_format.q4ples1 import sha256_file
 
 def _build_valid_moe_ckpt(root: Path) -> tuple[Path, Manifest]:
     root.mkdir(parents=True, exist_ok=True)
-    (root / "shard_00001.bin").write_bytes(b"SHARD_A")
-    (root / "shard_00002.bin").write_bytes(b"SHARD_B")
     ple_path = root / "ple_table.bin"
     ple_path.write_bytes(pack_q4ples1_bytes(code_bits=256, total_rows=16))
     gu = (
@@ -117,6 +117,7 @@ def _build_valid_moe_ckpt(root: Path) -> tuple[Path, Manifest]:
             )
         },
     )
+    write_manifest_safetensors_shards(manifest, root)
     write_checkpoint_manifest(manifest, root)
     return root, manifest
 
@@ -466,3 +467,319 @@ def test_rejects_symlinked_manifest_json(tmp_path: Path) -> None:
     os.symlink(real_manifest, ckpt / "manifest.json")
     with pytest.raises(ValueError, match="symlink forbidden"):
         open_checkpoint(ckpt)
+
+
+def test_rejects_legacy_sidecars_eos_conflict_and_legacy_naming(tmp_path: Path) -> None:
+    legacy_tok = "spec" + "1"
+    for sidecar in (
+        "config.json",
+        "model.safetensors.index.json",
+        f"q4_ple_{legacy_tok}.bin",
+        f"q4_ple_{legacy_tok}.json",
+    ):
+        ckpt, _ = _build_valid_moe_ckpt(tmp_path / f"sidecar_{sidecar}")
+        (ckpt / sidecar).write_text("{}", encoding="utf-8")
+        with pytest.raises(ValueError, match="legacy sidecar"):
+            open_checkpoint(ckpt)
+
+    ckpt_eos, _ = _build_valid_moe_ckpt(tmp_path / "gen_eos_conflict")
+    (ckpt_eos / "generation_config.json").write_text('{"eos_token_id": [99]}', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"generation_config\.json"):
+        open_checkpoint(ckpt_eos)
+    (ckpt_eos / "generation_config.json").write_text('{"eos_token_id": [248046]}', encoding="utf-8")
+    open_checkpoint(ckpt_eos)
+
+    ckpt_key, _ = _build_valid_moe_ckpt(tmp_path / "legacy_key")
+    _mutate_json(ckpt_key, lambda o: o.__setitem__(f"q4_ple_{legacy_tok}", {"version": 1}))
+    with pytest.raises(ValueError, match="legacy"):
+        open_checkpoint(ckpt_key)
+
+    ckpt_codec_key, _ = _build_valid_moe_ckpt(tmp_path / "legacy_codec_key")
+    _mutate_json(ckpt_codec_key, lambda o: o["codecs"][CODEC_ID].__setitem__(legacy_tok, True))
+    with pytest.raises(ValueError, match="legacy"):
+        open_checkpoint(ckpt_codec_key)
+
+    ckpt_fname, _ = _build_valid_moe_ckpt(tmp_path / "legacy_shard_name")
+    (ckpt_fname / "shard_00001.bin").rename(ckpt_fname / f"{legacy_tok}.bin")
+    _mutate_json(
+        ckpt_fname,
+        lambda o: o["tensors"]["layers.0.norm"].__setitem__("shard", f"{legacy_tok}.bin"),
+    )
+    with pytest.raises(ValueError, match="legacy"):
+        open_checkpoint(ckpt_fname)
+
+
+def test_rejects_invalid_ple_topology_and_norm_convention(tmp_path: Path) -> None:
+    ckpt, manifest = _build_valid_moe_ckpt(tmp_path / "topo_checks")
+    _mutate_json(ckpt, lambda o: o["architecture"]["topology"].__setitem__("ple_layer_ids", [0]))
+    with pytest.raises(ValueError, match="1-based range"):
+        open_checkpoint(ckpt)
+
+    write_checkpoint_manifest(manifest, ckpt)
+    _mutate_json(ckpt, lambda o: o["architecture"]["topology"].__setitem__("ple_layer_ids", [1]))
+    with pytest.raises(ValueError, match="ple_eos_token_id"):
+        open_checkpoint(ckpt)
+
+    write_checkpoint_manifest(manifest, ckpt)
+    _mutate_json(ckpt, lambda o: o["architecture"]["topology"].__setitem__("ple_eos_token_id", -1))
+    with pytest.raises(ValueError, match="ple_eos_token_id"):
+        open_checkpoint(ckpt)
+
+    for bad_nc in ("unknown", None):
+        write_checkpoint_manifest(manifest, ckpt)
+        _mutate_json(
+            ckpt,
+            lambda o, v=bad_nc: o["architecture"]["topology"].__setitem__("norm_convention", v),
+        )
+        with pytest.raises(ValueError, match="norm_convention"):
+            open_checkpoint(ckpt)
+
+
+def test_rejects_empty_tensors_empty_shards_bad_safetensors_and_neg_mu_scale(
+    tmp_path: Path,
+) -> None:
+    ckpt, manifest = _build_valid_moe_ckpt(tmp_path / "empty_tensors")
+    _mutate_json(ckpt, lambda o: o.__setitem__("tensors", {}))
+    with pytest.raises(ValueError, match="must not be empty"):
+        open_checkpoint(ckpt)
+
+    ckpt_zero, _ = _build_valid_moe_ckpt(tmp_path / "zero_shard")
+    (ckpt_zero / "shard_00001.bin").write_bytes(b"")
+    with pytest.raises(ValueError, match="0 bytes"):
+        open_checkpoint(ckpt_zero)
+
+    # Safetensors shard with BF16 suh/svh fails closed while F16 passes.
+    ckpt_st = tmp_path / "st_trellis"
+    ckpt_st.mkdir()
+    shard = ckpt_st / "model-00001-of-00001.safetensors"
+    st_manifest = replace(
+        manifest,
+        tensors={
+            "layers.0.proj": EncodedTensorSpec(
+                codec=CODEC_ID, rate_n=64, shape=(128, 128), shard=shard.name
+            )
+        },
+        aux_containers={},
+    )
+    write_checkpoint_manifest(st_manifest, ckpt_st)
+
+    def _write_st(dtype: str, meta: dict[str, str] | None = None) -> None:
+        hdr: dict[str, Any] = {}
+        if meta is not None:
+            hdr["__metadata__"] = meta
+        data = b""
+        for k, ty, shape, n in (
+            ("trellis", "U16", [8, 8, 64], 4096),
+            ("suh", dtype, [128], 128),
+            ("svh", dtype, [128], 128),
+        ):
+            hdr[f"layers.0.proj.{k}"] = {
+                "dtype": ty,
+                "shape": shape,
+                "data_offsets": [len(data), len(data) + 2 * n],
+            }
+            data += bytes(2 * n)
+        hb = json.dumps(hdr).encode("utf-8")
+        hb += b" " * (-len(hb) % 8)
+        shard.write_bytes(struct.pack("<Q", len(hb)) + hb + data)
+
+    _write_st("F16", {"codec": CODEC_ID})
+    open_checkpoint(ckpt_st)
+
+    _write_st("BF16", {"codec": CODEC_ID})
+    with pytest.raises(ValueError, match="expected F16"):
+        open_checkpoint(ckpt_st)
+
+    _write_st("F16", {"codec": "spec" + "1"})
+    with pytest.raises(ValueError, match="legacy"):
+        open_checkpoint(ckpt_st)
+
+    # F06: negative mu_scale in Q4PLES1 must fail closed.
+    ckpt_ple, ple_man = _build_valid_moe_ckpt(tmp_path / "neg_mu_scale")
+    ple_path = ckpt_ple / "ple_table.bin"
+    raw = bytearray(ple_path.read_bytes())
+    meta_end = Q4PLES1_HEADER_BYTES + Q4PLES1_N_HEADS * (8 + Q4PLES1_HEAD_DIM + 4 + 8)
+    mu_scale_off = Q4PLES1_HEADER_BYTES + Q4PLES1_N_HEADS * (8 + Q4PLES1_HEAD_DIM)
+    struct.pack_into("<f", raw, mu_scale_off, -1.0)
+    struct.pack_into(
+        "<I", raw, 56, zlib.crc32(bytes(raw[Q4PLES1_HEADER_BYTES:meta_end])) & 0xFFFFFFFF
+    )
+    ple_path.write_bytes(bytes(raw))
+    ple_spec = replace(ple_man.aux_containers["ple"], sha256=sha256_file(ple_path))
+    with pytest.raises(ValueError, match="mu_scale invalid"):
+        validate_q4ples1_file(ple_path, ple_spec)
+
+
+def test_r1_huge_shape_dims_rejected_instantly(tmp_path: Path) -> None:
+    from erallm_format._safetensors import _parse_safetensors_header
+
+    cases = [
+        '{"a":{"dtype":"BF16","shape":[1000000000,1000000000,1000000000],"data_offsets":[0,2]}}',
+        '{"a":{"dtype":"BF16","shape":[' + ",".join(["20000"] * 5000) + '],"data_offsets":[0,2]}}',
+        '{"a":{"dtype":"BF16","shape":['
+        + "1"
+        + "0" * 4000
+        + ","
+        + "1"
+        + "0" * 4000
+        + '],"data_offsets":[0,2]}}',
+        '{"a":{"dtype":"BF16","shape":['
+        + "1"
+        + "0" * 20000
+        + ","
+        + "1"
+        + "0" * 20000
+        + '],"data_offsets":[0,2]}}',
+    ]
+    for idx, hdr_json in enumerate(cases):
+        shard = tmp_path / f"huge_{idx}.safetensors"
+        write_raw_st(shard, hdr_json, 2)
+        t0 = time.perf_counter()
+        with pytest.raises(ValueError):
+            _parse_safetensors_header(shard, shard.name)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert elapsed_ms < 10.0, f"case {idx} took {elapsed_ms:.2f}ms"
+
+
+def test_r1_safetensors_offset_coverage_and_overlap_checks(tmp_path: Path) -> None:
+    from erallm_format._safetensors import _parse_safetensors_header
+
+    ckpt, manifest = _build_valid_moe_ckpt(tmp_path / "r1_offsets")
+    shard = ckpt / "s.safetensors"
+    st_manifest = replace(
+        manifest,
+        tensors={
+            "a": EncodedTensorSpec(
+                codec=CODEC_RAW, shape=(1,), shard="s.safetensors", dtype="BF16"
+            ),
+            "b": EncodedTensorSpec(
+                codec=CODEC_RAW, shape=(1,), shard="s.safetensors", dtype="BF16"
+            ),
+        },
+        aux_containers={},
+    )
+    write_checkpoint_manifest(st_manifest, ckpt)
+
+    # Valid contiguous [0, 2] + [2, 4] with data_len = 4 passes.
+    write_raw_st(
+        shard,
+        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]}}',
+        4,
+    )
+    open_checkpoint(ckpt)
+
+    # (a) Overlapping [0, 2] + [0, 2] with data_len = 4 rejected.
+    write_raw_st(
+        shard,
+        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]}}',
+        4,
+    )
+    with pytest.raises(ValueError, match="overlapping"):
+        open_checkpoint(ckpt)
+
+    # (b) Gap [0, 2] + [4, 6] with data_len = 6 rejected.
+    write_raw_st(
+        shard,
+        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]}}',
+        6,
+    )
+    with pytest.raises(ValueError, match="gap"):
+        open_checkpoint(ckpt)
+
+    # (c) Trailing unreferenced bytes [0, 2] + [2, 4] with data_len = 6 rejected.
+    write_raw_st(
+        shard,
+        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]}}',
+        6,
+    )
+    with pytest.raises(ValueError, match="trailing"):
+        open_checkpoint(ckpt)
+
+    # (d) Leading gap [2, 4] + [4, 6] with data_len = 6 rejected.
+    write_raw_st(
+        shard,
+        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]}}',
+        6,
+    )
+    with pytest.raises(ValueError, match="gap"):
+        open_checkpoint(ckpt)
+
+    # (e) 0-byte tensors at boundaries pass header check; interior 0-byte fails as overlap.
+    ok_zero = tmp_path / "zero_ok.safetensors"
+    write_raw_st(
+        ok_zero,
+        '{"z0":{"dtype":"BF16","shape":[0],"data_offsets":[0,0]},"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"z1":{"dtype":"BF16","shape":[0],"data_offsets":[2,2]}}',
+        2,
+    )
+    assert set(_parse_safetensors_header(ok_zero, ok_zero.name)) == {"z0", "a", "z1"}
+    bad_zero = tmp_path / "zero_bad.safetensors"
+    write_raw_st(
+        bad_zero,
+        '{"a":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]},"z":{"dtype":"BF16","shape":[0],"data_offsets":[2,2]}}',
+        4,
+    )
+    with pytest.raises(ValueError, match="overlapping"):
+        _parse_safetensors_header(bad_zero, bad_zero.name)
+
+
+def test_r1_cross_shard_duplicate_physical_keys_and_missing_ple_aux(tmp_path: Path) -> None:
+    # Finding 3: duplicate physical tensor key `x.weight` across affine and raw shards.
+    ckpt, manifest = _build_valid_moe_ckpt(tmp_path / "r1_dup_keys")
+    write_raw_st(
+        ckpt / "affine.safetensors",
+        '{"x.weight":{"dtype":"U32","shape":[2,4],"data_offsets":[0,32]},"x.scales":{"dtype":"BF16","shape":[2,1],"data_offsets":[32,36]},"x.biases":{"dtype":"BF16","shape":[2,1],"data_offsets":[36,40]}}',
+        40,
+    )
+    write_raw_st(
+        ckpt / "raw.safetensors",
+        '{"x.weight":{"dtype":"U32","shape":[2,4],"data_offsets":[0,32]}}',
+        32,
+    )
+    dup_manifest = replace(
+        manifest,
+        tensors={
+            "x": EncodedTensorSpec(
+                codec=CODEC_AFFINE, shape=(2, 32), shard="affine.safetensors", bits=4, group_size=32
+            ),
+            "x.weight": EncodedTensorSpec(
+                codec=CODEC_RAW, shape=(2, 4), shard="raw.safetensors", dtype="U32"
+            ),
+        },
+        aux_containers={},
+    )
+    write_checkpoint_manifest(dup_manifest, ckpt)
+    with pytest.raises(
+        ValueError, match=r"duplicate tensor key 'x\.weight'.*affine\.safetensors.*raw\.safetensors"
+    ):
+        open_checkpoint(ckpt)
+
+    # Same-shard alias (`x` affine + `x.weight` raw in the same shard) must also fail.
+    same_manifest = replace(
+        dup_manifest,
+        tensors={
+            **dup_manifest.tensors,
+            "x.weight": EncodedTensorSpec(
+                codec=CODEC_RAW, shape=(2, 4), shard="affine.safetensors", dtype="U32"
+            ),
+        },
+    )
+    write_checkpoint_manifest(same_manifest, ckpt)
+    with pytest.raises(ValueError, match="claimed by multiple"):
+        open_checkpoint(ckpt)
+
+    # Finding 4: removing aux_containers.ple when ple_layer_ids is declared must fail.
+    ckpt_ple, _ = _build_valid_moe_ckpt(tmp_path / "r1_missing_ple_aux")
+    _mutate_json(
+        ckpt_ple,
+        lambda o: (
+            o["architecture"]["topology"].__setitem__("ple_layer_ids", [1]),
+            o["architecture"]["topology"].__setitem__("ple_eos_token_id", 1023),
+            o["aux_containers"].pop("ple"),
+        ),
+    )
+    with pytest.raises(ValueError, match=r"aux_containers\.ple"):
+        open_checkpoint(ckpt_ple)
+
+    # Clearing ple_layer_ids allows empty aux_containers.
+    _mutate_json(ckpt_ple, lambda o: o["architecture"]["topology"].__setitem__("ple_layer_ids", []))
+    open_checkpoint(ckpt_ple)

@@ -554,6 +554,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Apple Silicon Metal GPU"]
     fn bf16_dense_gemv_matches_fp64_reference_for_recipe_b_shapes() {
         // in_proj_{a,b} (2 x 32 rows) into the GDN proj row at a column offset, HC up (K = 256), PLE key|value
         let mut ab = mm(64, 2048, 1);
@@ -566,6 +567,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Apple Silicon Metal GPU"]
     fn bf16_dense_hc_down_ksliced_partials_match_reference() {
         // hyper-connection down: K-sliced input [8][M][1024] -> 8 K-slice partials [8][M][256]
         for mt in [1usize, 2, 5] {
@@ -590,6 +592,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Apple Silicon Metal GPU"]
     fn bf16_dense_gemm_prefill_matches_reference_with_ragged_m() {
         check(mm(512, 2048, 33), 30);
         let mut p = mm(96, 1024, 70);
@@ -603,6 +606,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Apple Silicon Metal GPU"]
     fn bf16_dense_gemv_is_bit_identical_across_token_batching() {
         let Some(_) = Device::system_default() else {
             return;
@@ -668,6 +672,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Apple Silicon Metal GPU"]
     fn bf16d_ple_8s_msl_enforces_shared_runtime_code_bytes_bounds() {
         let src = bf16d_msl();
         let expected = format!(

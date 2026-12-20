@@ -283,6 +283,39 @@ def check_site_commands(dist_dir: Path, lock_path: Path) -> tuple[int, list[str]
     return checked, errors
 
 
+_HF_COLLECTION_PREFIX = "https://huggingface.co/collections/erallm-dev/"
+_HF_MODEL_PREFIX = "https://huggingface.co/erallm-dev/"
+_FRONT_MATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
+
+
+def check_model_cards(root: Path) -> list[str]:
+    """Verify ADR-0004 Model Card front matter (`library_name: erallm`), Collection, and sibling links."""
+    cards_dir = root / "docs/hf_model_cards"
+    if not cards_dir.is_dir():
+        return []
+    cards = sorted(cards_dir.glob("*.md"))
+    if not cards:
+        return []
+    errors: list[str] = []
+    for path in cards:
+        rel = str(path.relative_to(root))
+        txt = path.read_text(encoding="utf-8", errors="ignore")
+        m_fm = _FRONT_MATTER_RE.match(txt)
+        if m_fm is None or not re.search(r"(?m)^library_name:\s*erallm\s*$", m_fm.group(1)):
+            errors.append(f"{rel}: missing `library_name: erallm` in YAML front matter (ADR-0004)")
+        if _HF_COLLECTION_PREFIX not in txt:
+            errors.append(
+                f"{rel}: missing HuggingFace Collection link `{_HF_COLLECTION_PREFIX}...` (ADR-0004)"
+            )
+        for sibling in cards:
+            if sibling == path:
+                continue
+            sib_url = f"{_HF_MODEL_PREFIX}{sibling.stem}"
+            if sib_url not in txt:
+                errors.append(f"{rel}: missing sibling Model Card link `{sib_url}` (ADR-0004)")
+    return errors
+
+
 def check_terms(root: Path) -> tuple[int, list[str]]:
     errors: list[str] = []
     files = public_surface_files(root)
@@ -307,6 +340,7 @@ def check_terms(root: Path) -> tuple[int, list[str]]:
                     errors.append(
                         f"{rel}:{lineno}: bare `{m_spec.group(0)}` forbidden on public docs (AGENTS.md Rule 6)"
                     )
+    errors.extend(check_model_cards(root))
     return len(files), errors
 
 
@@ -433,8 +467,37 @@ def cmd_self_test(_: argparse.Namespace) -> int:
         assert main(["terms", str(root)]) == 1
         (root / "README.md").write_text("Leak " + "ev" + "orun name.\n", encoding="utf-8")
         assert main(["terms", str(root)]) == 1
+        (root / "README.md").write_text("Clean Checkpoint doc.\n", encoding="utf-8")
 
-    print("[surface-self-test] ok: commands lock, site-commands, and terms checks verified")
+        # Model Card metadata & sibling-link gate (F13)
+        cards = root / "docs/hf_model_cards"
+        cards.mkdir(parents=True)
+        card_a = cards / "Demo-EraLLM-3.3bpw.md"
+        card_b = cards / "Demo-EraLLM-4.2bpw.md"
+        ok_a = (
+            "---\nlibrary_name: erallm\n---\n"
+            "https://huggingface.co/collections/erallm-dev/demo\n"
+            "https://huggingface.co/erallm-dev/Demo-EraLLM-4.2bpw\n"
+        )
+        ok_b = (
+            "---\nlibrary_name: erallm\n---\n"
+            "https://huggingface.co/collections/erallm-dev/demo\n"
+            "https://huggingface.co/erallm-dev/Demo-EraLLM-3.3bpw\n"
+        )
+        card_a.write_text(ok_a, encoding="utf-8")
+        card_b.write_text(ok_b, encoding="utf-8")
+        assert main(["terms", str(root)]) == 0
+        for broken in (
+            ok_b.replace("library_name: erallm\n", ""),
+            ok_b.replace("https://huggingface.co/collections/erallm-dev/demo", "removed"),
+            ok_b.replace("https://huggingface.co/erallm-dev/Demo-EraLLM-3.3bpw", "removed"),
+        ):
+            card_b.write_text(broken, encoding="utf-8")
+            assert main(["terms", str(root)]) == 1
+
+    print(
+        "[surface-self-test] ok: commands lock, site-commands, terms, and model-card checks verified"
+    )
     return 0
 
 

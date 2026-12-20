@@ -228,20 +228,26 @@ impl GenerateRequest {
 
     /// Validate request invariants against the model vocabulary size.
     pub fn validate(&self, vocab_size: usize) -> Result<()> {
-        if self.prompt_ids.is_empty() {
-            return Err(RuntimeError::InvalidInput(
-                "prompt_ids must contain at least one token".into(),
-            ));
-        }
-        for (idx, &tok) in self.prompt_ids.iter().enumerate() {
-            if (tok as usize) >= vocab_size {
-                return Err(RuntimeError::InvalidInput(format!(
-                    "prompt_ids[{idx}]={tok} >= vocab_size {vocab_size}"
-                )));
-            }
-        }
+        validate_prompt_ids(&self.prompt_ids, vocab_size)?;
         self.sampling.validate()
     }
+}
+
+/// Shared single-owner prompt token validation (non-empty and strictly `< vocab_size`).
+pub(crate) fn validate_prompt_ids(prompt_ids: &[u32], vocab_size: usize) -> Result<()> {
+    if prompt_ids.is_empty() {
+        return Err(RuntimeError::InvalidInput(
+            "prompt_ids must contain at least one token".into(),
+        ));
+    }
+    for (idx, &tok) in prompt_ids.iter().enumerate() {
+        if (tok as usize) >= vocab_size {
+            return Err(RuntimeError::InvalidInput(format!(
+                "prompt_ids[{idx}]={tok} >= vocab_size {vocab_size}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 struct BoxedLogitMask(Box<dyn LogitMask>);

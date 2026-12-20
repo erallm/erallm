@@ -99,13 +99,32 @@ def test_verify_pack_schema_ids_and_sha256_manifest(tmp_path: Path) -> None:
         verify_pack(pack, expected_sha256="0" * 64)
 
 
-def test_inspect_checkpoint_manifest_via_erallm_format() -> None:
+def test_inspect_checkpoint_manifest_via_erallm_format(tmp_path: Path) -> None:
+    import shutil
+
     repo_root = Path(__file__).resolve().parents[2]
     minimal_manifest = repo_root / "format/vectors/minimal_checkpoint/manifest.json"
     info = inspect_checkpoint_manifest(minimal_manifest)
     assert info["format"] == "erallm-checkpoint"
     assert info["tensor_count"] == 1
     assert len(info["manifest_sha256"]) == 64
+
+    # F01: passing a non-manifest.json file inside a valid checkpoint dir must fail closed.
+    cp = shutil.copytree(repo_root / "format/vectors/minimal_checkpoint", tmp_path / "cp")
+    other = cp / "other.json"
+    other.write_text('{"format":"legacy","format_version":999}', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"manifest\.json"):
+        inspect_checkpoint_manifest(other)
+
+    # Optional shard digest inspection distinguishes payload edits with identical manifests.
+    d1 = inspect_checkpoint_manifest(cp, include_shard_digests=True)
+    assert "shard_digests" in d1 and len(d1["payload_sha256"]) == 64
+    raw_shard = bytearray((cp / "weights_00001.bin").read_bytes())
+    raw_shard[-1] ^= 0x01
+    (cp / "weights_00001.bin").write_bytes(bytes(raw_shard))
+    d2 = inspect_checkpoint_manifest(cp, include_shard_digests=True)
+    assert d1["manifest_sha256"] == d2["manifest_sha256"]
+    assert d1["payload_sha256"] != d2["payload_sha256"]
 
 
 def test_gsm8k_extractor_and_grader(tmp_path: Path) -> None:

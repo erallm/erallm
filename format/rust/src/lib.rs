@@ -14,6 +14,7 @@ use thiserror::Error;
 mod digest;
 mod path_safety;
 mod q4ples1;
+mod safetensors_check;
 /// Generated `trellis-w15` codebook constants (do not edit by hand).
 pub mod trellis_w15_table;
 mod validate;
@@ -76,7 +77,7 @@ pub struct ArchitectureSpec {
     pub topology: BTreeMap<String, serde_json::Value>,
 }
 
-struct UniqueJson;
+pub(crate) struct UniqueJson;
 
 impl<'de> Deserialize<'de> for UniqueJson {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -108,7 +109,15 @@ impl<'de> Deserialize<'de> for UniqueJson {
                 Ok(UniqueJson)
             }
 
-            fn visit_str<E>(self, _: &str) -> std::result::Result<Self::Value, E> {
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                if safetensors_check::contains_legacy_name(v) {
+                    return Err(serde::de::Error::custom(format!(
+                        "forbidden legacy identifier in `{v}`"
+                    )));
+                }
                 Ok(UniqueJson)
             }
 
@@ -141,6 +150,11 @@ impl<'de> Deserialize<'de> for UniqueJson {
             {
                 let mut seen = BTreeSet::new();
                 while let Some(key) = map.next_key::<String>()? {
+                    if safetensors_check::contains_legacy_name(&key) {
+                        return Err(serde::de::Error::custom(format!(
+                            "forbidden legacy identifier in key `{key}`"
+                        )));
+                    }
                     if !seen.insert(key.clone()) {
                         return Err(serde::de::Error::custom(format!(
                             "duplicate JSON key `{key}`"
@@ -190,6 +204,11 @@ impl<'de> Deserialize<'de> for CodecDeclaration {
                 let mut codebook_digest: Option<String> = None;
                 let mut digest_prefix: Option<String> = None;
                 while let Some(key) = map.next_key::<String>()? {
+                    if safetensors_check::contains_legacy_name(&key) {
+                        return Err(serde::de::Error::custom(format!(
+                            "forbidden legacy identifier in codec key `{key}`"
+                        )));
+                    }
                     if !seen.insert(key.clone()) {
                         return Err(serde::de::Error::custom(format!(
                             "duplicate JSON key `{key}`"
@@ -323,6 +342,7 @@ pub fn parse_manifest_json(raw: &str) -> Result<Manifest> {
 /// Open and validate a **Checkpoint** directory fail-closed. `manifest.json` must be a regular
 /// file; a symlink (including a dangling one) is rejected before it is read.
 pub fn open_checkpoint(dir: &Path) -> Result<Manifest> {
+    safetensors_check::validate_checkpoint_dir_layout(dir)?;
     let manifest_path = dir.join("manifest.json");
     if !fs::symlink_metadata(&manifest_path)?.file_type().is_file() {
         return Err(FormatError::Contract(format!(

@@ -621,3 +621,34 @@ def test_manifest_adapter_validates_eos_token_ids_as_strict_u32(tmp_path: Path) 
         allowed_write_roots=(tmp_path,),
     )
     assert validated.eos_token_ids == (0, u32_max)
+
+
+def test_verify_exported_checkpoint_rejects_legacy_shard_metadata(tmp_path: Path) -> None:
+    """F03: legacy codec identifier in Safetensors __metadata__ must fail Stage D & erallm-format."""
+    import struct
+
+    ckpt_dir = tmp_path / "ckpt_legacy_meta"
+    _write_synthetic_full_checkpoint(ckpt_dir)
+    shard = ckpt_dir / "model-00001-of-00002.safetensors"
+    raw = shard.read_bytes()
+    n = struct.unpack_from("<Q", raw)[0]
+    hdr = json.loads(raw[8 : 8 + n].decode("utf-8"))
+    hdr["__metadata__"]["codec"] = "spec" + "1"
+    hb = json.dumps(hdr, separators=(",", ":")).encode("utf-8")
+    hb += b" " * (-len(hb) % 8)
+    shard.write_bytes(struct.pack("<Q", len(hb)) + hb + raw[8 + n :])
+
+    with pytest.raises(ValueError, match="legacy"):
+        erallm_format.open_checkpoint(ckpt_dir)
+    with pytest.raises(ValueError, match="legacy"):
+        export.verify._scan_and_verify_shards(
+            ckpt_dir, ["model-00001-of-00002.safetensors"], (ckpt_dir,)
+        )
+    with pytest.raises(ValueError, match="legacy"):
+        export.verify_exported_checkpoint(
+            ckpt_dir,
+            require_ple=True,
+            require_tokenizer=False,
+            write_summary=False,
+            allowed_read_roots=(ckpt_dir,),
+        )

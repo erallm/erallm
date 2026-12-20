@@ -38,7 +38,9 @@ _ST_DTYPES: dict[str, tuple[np.dtype, int]] = {
 }
 
 
-def read_safetensors_header(path: Path) -> tuple[dict[str, Any], int]:
+def read_safetensors_header_with_metadata(
+    path: Path,
+) -> tuple[dict[str, Any], Any, int]:
     with open(path, "rb") as fh:
         file_len = os.fstat(fh.fileno()).st_size
         raw_len = fh.read(8)
@@ -59,8 +61,13 @@ def read_safetensors_header(path: Path) -> tuple[dict[str, Any], int]:
         hdr = json.loads(raw_hdr.decode("utf-8"))
     if not isinstance(hdr, dict):
         raise ValueError(f"Invalid safetensors header object in {path}: expected dict")
-    hdr.pop("__metadata__", None)
-    return hdr, 8 + n_bytes
+    metadata = hdr.pop("__metadata__", None)
+    return hdr, metadata, 8 + n_bytes
+
+
+def read_safetensors_header(path: Path) -> tuple[dict[str, Any], int]:
+    hdr, _meta, base = read_safetensors_header_with_metadata(path)
+    return hdr, base
 
 
 def write_safetensors_file(

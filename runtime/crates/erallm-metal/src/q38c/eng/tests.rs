@@ -157,8 +157,16 @@ mod eos_tests {
     fn read_eos_from_native_manifest() {
         let d = erallm_runtime::fixtures::qwen4_checkpoint("q38c_eos_manifest");
         assert_eq!(read_eos(&d), vec![248046, 248044]);
-        std::fs::write(d.join("generation_config.json"), r#"{"eos_token_id": 1}"#).unwrap();
+        std::fs::write(
+            d.join("generation_config.json"),
+            r#"{"eos_token_id": [248046, 248044]}"#,
+        )
+        .unwrap();
         assert_eq!(read_eos(&d), vec![248046, 248044]);
+        // Conflicting generation_config.json EOS fails closed in erallm-format (F02).
+        std::fs::write(d.join("generation_config.json"), r#"{"eos_token_id": 1}"#).unwrap();
+        assert!(read_eos(&d).is_empty());
+        std::fs::remove_file(d.join("generation_config.json")).unwrap();
         std::fs::write(d.join("config.json"), "{}").unwrap();
         assert!(read_eos(&d).is_empty());
         erallm_runtime::fixtures::cleanup(&d);

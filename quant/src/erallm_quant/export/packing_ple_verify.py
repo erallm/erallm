@@ -202,6 +202,8 @@ def parse_and_verify_q4ples1_bin(
         if not (np.isfinite(mu_scale).all() and np.isfinite(scale_lo_step).all()):
             raise FloatingPointError(f"{bp}: non-finite metadata floats")
         for h in range(16):
+            if float(mu_scale[h]) < 0.0:
+                raise ValueError(f"{bp}: head {h} mu_scale < 0")
             if float(scale_lo_step[h, 1]) <= 0.0:
                 raise ValueError(f"{bp}: head {h} scale_step <= 0")
 

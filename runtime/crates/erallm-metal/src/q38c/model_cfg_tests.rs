@@ -154,11 +154,7 @@ fn model_cfg_parses_norm_convention() {
         ModelCfg::from_topology_json(&tc)
     };
     assert!(!with(None).unwrap().norm_zero_centred);
-    assert!(
-        !with(Some(serde_json::Value::Null))
-            .unwrap()
-            .norm_zero_centred
-    );
+    assert!(with(Some(serde_json::Value::Null)).is_err());
     assert!(
         !with(Some("plus_one_bf16".into()))
             .unwrap()

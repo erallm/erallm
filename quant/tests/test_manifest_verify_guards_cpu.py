@@ -630,6 +630,7 @@ def test_reload_topology_roundtrip_distinct_values_and_top_level_isolation(tmp_p
         shard_t,
         allowed_write_roots=(tmp_path,),
     )
+    _write_valid_ple_table(ckpt_dir / "ple_table.bin")
     topo = build_architecture_topology(tc_distinct, src_cfg=src_cfg)
     eos_ids = export.resolve_eos_token_ids(src_cfg)
     _, man = write_and_validate_checkpoint_manifest(
@@ -639,6 +640,7 @@ def test_reload_topology_roundtrip_distinct_values_and_top_level_isolation(tmp_p
         hidden_size=int(tc_distinct["hidden_size"]),
         eos_token_ids=eos_ids,
         topology=topo,
+        ple_file="ple_table.bin",
         allowed_read_roots=(ckpt_dir,),
         allowed_write_roots=(tmp_path,),
     )

@@ -31,6 +31,8 @@ LOAD OPTIONS:
   --offline                 Do not download Hugging Face models; use local cache only
   --backend <id>            auto (default) | metal | cuda | mock
   --backend-opt <K=V>       Repeatable backend-specific option
+                            (probit: probit_sigma, probit_sigmas, probit_tau,
+                            probit_mode=full|cheap, probit_taper_lo)
   --speculative <mode>      auto (default) | off | mtp | pld | mtp+pld
                             auto = mtp+pld when the Checkpoint has an MTP head, else pld.
                             On Metal, greedy output under off can differ from the batched

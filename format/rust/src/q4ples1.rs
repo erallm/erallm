@@ -224,9 +224,9 @@ fn validate_q4ples1_metadata(meta: &[u8], n_heads: usize, head_dim: usize) -> Re
         }
 
         let mu_scale = f32::from_bits(read_u32_le(meta, mu_scale_off + h * 4));
-        if !mu_scale.is_finite() {
+        if !mu_scale.is_finite() || mu_scale < 0.0 {
             return Err(FormatError::Contract(format!(
-                "Q4PLES1 head {h} mu_scale is non-finite"
+                "Q4PLES1 head {h} mu_scale invalid ({mu_scale})"
             )));
         }
 
