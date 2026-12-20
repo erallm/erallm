@@ -179,9 +179,14 @@ void validate_probit_view(const ErallmCudaBundleView* view) {
   }
   constexpr uint32_t kValidFlags =
       static_cast<uint32_t>(ERALLM_CUDA_PROBIT_FLAG_CHEAP | ERALLM_CUDA_PROBIT_FLAG_TAPER |
-                            ERALLM_CUDA_PROBIT_FLAG_STATS);
+                            ERALLM_CUDA_PROBIT_FLAG_STATS | ERALLM_CUDA_PROBIT_FLAG_K10);
   if ((view->probit_flags & ~kValidFlags) != 0u) {
     throw std::runtime_error("probit_flags has unknown flag bits");
+  }
+  const bool k10 = (view->probit_flags & ERALLM_CUDA_PROBIT_FLAG_K10) != 0u;
+  if (k10 && (view->probit_flags & ERALLM_CUDA_PROBIT_FLAG_CHEAP) != 0u) {
+    throw std::runtime_error(
+        "ERALLM_CUDA_PROBIT_FLAG_CHEAP and ERALLM_CUDA_PROBIT_FLAG_K10 are mutually exclusive");
   }
   const ErallmCudaModelConfig& c = view->config;
   if (view->probit_num_sigmas != static_cast<size_t>(c.num_hidden_layers)) {
@@ -210,18 +215,21 @@ void validate_probit_view(const ErallmCudaBundleView* view) {
     throw std::runtime_error(
         "probit_taper_lo must be 0 when ERALLM_CUDA_PROBIT_FLAG_TAPER is clear");
   }
-  if (c.num_experts_per_tok != 8 || c.norm_topk_prob != 1 || c.num_experts < 9 ||
+  const int32_t min_experts = k10 ? 10 : 9;
+  if (c.num_experts_per_tok != 8 || c.norm_topk_prob != 1 || c.num_experts < min_experts ||
       static_cast<uint32_t>(c.num_experts) > MAX_CUDA_EXPERTS) {
     throw std::runtime_error(
-        "probit routing requires top-k 8, norm_topk_prob, and 9..=256 experts (got top-k " +
-        std::to_string(c.num_experts_per_tok) + ", norm " + std::to_string(c.norm_topk_prob) +
-        ", experts " + std::to_string(c.num_experts) + ")");
+        "probit routing requires top-k 8, norm_topk_prob, and " + std::to_string(min_experts) +
+        "..=256 experts (got top-k " + std::to_string(c.num_experts_per_tok) + ", norm " +
+        std::to_string(c.norm_topk_prob) + ", experts " + std::to_string(c.num_experts) + ")");
   }
 }
 
 ErallmCudaModelConfig runtime_model_config(const ErallmCudaBundleView* view) {
   ErallmCudaModelConfig c = view->config;
-  if (view->probit_sigmas != nullptr) c.num_experts_per_tok += 1;  // K + 1 routed slots
+  if (view->probit_sigmas != nullptr) {
+    c.num_experts_per_tok += ((view->probit_flags & ERALLM_CUDA_PROBIT_FLAG_K10) != 0u) ? 2 : 1;
+  }
   return c;
 }
 

@@ -1,10 +1,11 @@
 // Router / combine dispatch and exact 9th-expert telemetry for opt-in calibrated probit MoE routing.
 //   * probit off (`probit_on == false`, the default): the original hard kernels with the original arguments
 //     (`launch_router_gemv_topk_shared_m`, `launch_moe_prefill_router_topk`, `launch_moe_prefill_sum_shared`);
-//   * probit on: `topk = 8 + 1` routed slots; the probit kernels get this layer's `sigma_l`, `probit_tau`,
-//     `probit_flags` (`FLAG_CHEAP | FLAG_TAPER`), `probit_taper_lo`, and (for trunk layers) the fixed device
-//     `probit_stats_dev` pointer (all constant for the engine lifetime, CUDA Graph safe). The MTP layer keeps
-//     `sigma_l = 0` and `probit_is_trunk = false` (hard top-8 + `-1` sentinel in slot 8, excluded from trunk stats).
+//   * probit on: `topk = 8 + 1` (or `8 + 2` with `FLAG_K10`) routed slots; the probit kernels get this layer's
+//     `sigma_l`, `probit_tau`, `probit_flags` (`FLAG_CHEAP | FLAG_TAPER | FLAG_K10`), `probit_taper_lo`, and (for
+//     trunk layers) the fixed device `probit_stats_dev` pointer (all constant for the engine lifetime, CUDA Graph
+//     safe). The MTP layer keeps `sigma_l = 0` and `probit_is_trunk = false` (hard top-8 + `-1` sentinels in extra
+//     slots, excluded from trunk stats).
 // Dead-slot consumers: the decode ragged MoE and verify `vx` MoE skip `eid < 0 || eid >= num_experts` (zero partials,
 // counters still advanced, slot output 0 / skipped in the reduce); the prefill planner skips the id and the masked
 // combine never reads the stale `y_moe_slots` row (aliased over `a_gate` / `a_up`).

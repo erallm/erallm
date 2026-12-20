@@ -9,8 +9,12 @@ use erallm_runtime::MemoryStats;
 pub const ERALLM_CUDA_PROBIT_FLAG_CHEAP: u32 = 1 << 0;
 /// Probit kernel flag: C1 cubic Hermite cutoff taper (`ERALLM_CUDA_PROBIT_FLAG_TAPER`).
 pub const ERALLM_CUDA_PROBIT_FLAG_TAPER: u32 = 1 << 1;
-/// Probit telemetry flag: print exact 9th-expert stats on reset/destroy (`ERALLM_CUDA_PROBIT_FLAG_STATS`).
+/// Probit telemetry flag: print exact extra-expert stats on reset/destroy (`ERALLM_CUDA_PROBIT_FLAG_STATS`).
 pub const ERALLM_CUDA_PROBIT_FLAG_STATS: u32 = 1 << 2;
+/// Probit kernel flag: multi-boundary Top-(K+2) isotropic QMC routing (`ERALLM_CUDA_PROBIT_FLAG_K10`).
+/// Mutually exclusive with [`ERALLM_CUDA_PROBIT_FLAG_CHEAP`]; raises runtime `num_experts_per_tok` from 8 to 10
+/// and requires `10..=256` experts.
+pub const ERALLM_CUDA_PROBIT_FLAG_K10: u32 = 1 << 3;
 
 /// Tensor dtype tag: IEEE-754 binary32 (`ERALLM_CUDA_DTYPE_F32`).
 pub const ERALLM_CUDA_DTYPE_F32: i32 = 0;
@@ -231,11 +235,12 @@ pub struct ErallmCudaBundleView {
     pub reserved_probit: u32,
 }
 
-/// C-ABI probit 9th-expert dispatch telemetry matching `struct ErallmCudaProbitStats`.
+/// C-ABI probit extra-expert dispatch telemetry matching `struct ErallmCudaProbitStats`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ErallmCudaProbitStats {
-    /// Routed trunk token-layers where slot `K` carried a live 9th expert (`w9 > 0`).
+    /// Live extra routed expert dispatches beyond `BASE_TOPK` across trunk token-layers
+    /// (`0/1` per token-layer in `ref`/`cheap`, `0/1/2` in `k10`).
     pub extra_dispatches: u64,
     /// Total routed trunk token-layers evaluated by the probit router.
     pub total_token_layers: u64,

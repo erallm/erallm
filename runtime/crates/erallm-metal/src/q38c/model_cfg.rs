@@ -48,7 +48,7 @@ pub struct ModelCfg {
     pub max_pos: usize,
     pub rope: RopeConfig,
     /// Opt-in calibrated probit soft-boundary routing (`None` = hard top-K, byte-identical baseline MSL).
-    /// When set, [`Self::topk`] is the runtime slot count `base_topk() + 1`.
+    /// When set, [`Self::topk`] is the runtime slot count `base_topk() + probit.extra_slots()`.
     pub probit: Option<crate::probit::ProbitCfg>,
 }
 
@@ -605,10 +605,10 @@ impl ModelCfg {
     pub fn is_35b(&self) -> bool {
         self.d == 2048 && self.ne == 256 && self.base_topk() == 8 && self.inter == 512
     }
-    /// Checkpoint top-K (`num_experts_per_tok`); `topk` is one larger while probit routing is enabled.
+    /// Checkpoint top-K (`num_experts_per_tok`); `topk` is expanded by `probit.extra_slots()` while probit is enabled.
     #[inline]
     pub fn base_topk(&self) -> usize {
-        self.topk - usize::from(self.probit.is_some())
+        self.topk - self.probit.as_ref().map_or(0, |p| p.extra_slots())
     }
     /// `sigma_l` bits for the router kernels' `cfg.w` (`0` = hard top-K + sentinel when probit is off / outside the trunk).
     #[inline]

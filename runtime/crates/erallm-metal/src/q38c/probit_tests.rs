@@ -574,6 +574,19 @@ fn probit_on_libraries_compile_offline_with_zero_warnings() {
                 (KEY_TAPER_LO, "1.0"),
             ],
         ),
+        (
+            "k10",
+            vec![(KEY_SIGMA, "1.0"), (KEY_TAU, "2.0"), (KEY_MODE, "k10")],
+        ),
+        (
+            "k10_taper",
+            vec![
+                (KEY_SIGMA, "1.0"),
+                (KEY_TAU, "2.0"),
+                (KEY_MODE, "k10"),
+                (KEY_TAPER_LO, "1.0"),
+            ],
+        ),
     ] {
         let req = parse(&kv).unwrap().unwrap();
         let cfg = ModelCfg::qwen4_35b().with_probit(&req).unwrap();
@@ -611,4 +624,96 @@ fn probit_topology_reconcile_allows_raw_read_cfg_after_probit_pin() {
         .is_err(),
         "different architecture must still fail topology parity"
     );
+}
+
+#[test]
+fn probit_k10_cfg_msl_and_f32_writer_fixtures() {
+    let raw = ModelCfg::qwen4_35b();
+    let req = parse(&[
+        (KEY_SIGMA, "1.0"),
+        (KEY_TAU, "2.0"),
+        (KEY_MODE, "k10"),
+        (KEY_TAPER_LO, "1.0"),
+    ])
+    .unwrap()
+    .unwrap();
+    let k10 = raw.clone().with_probit(&req).unwrap();
+    assert_eq!((k10.topk, k10.base_topk()), (10, 8));
+    assert!(k10.is_35b() && !k10.is_125b_legacy());
+    crate::model_cfg::assert_topology_matches(&k10, &raw);
+    assert!(consts_msl(&k10).contains("constant constexpr uint STQ_PROBIT_K10 = 1u;"));
+    let main = stq_msl_for(&k10);
+    let w6h = wave6h_cfg::library(&k10);
+    for (name, src) in [("main", &main), ("w6h", &w6h)] {
+        assert!(
+            src.contains("constant constexpr uint STQ_TOPK = 10u;"),
+            "{name}"
+        );
+        assert!(
+            src.contains("constant constexpr uint STQ_PROBIT_K10 = 1u;"),
+            "{name}"
+        );
+        assert!(src.contains("stq_probit_write_k10("), "{name}");
+        assert!(
+            src.contains("old_ext > 0xFFFFFFFFu - extra_count"),
+            "{name}"
+        );
+        for row in &PROBIT_K10_U_QMC4_HALF {
+            for &v in row {
+                let s = format!("{v:.9}f");
+                assert!(src.contains(&s), "{name} missing K10 QMC literal {s}");
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let p_ref = crate::backend::open_guards::KernelModelProfile::from_model_cfg(
+            &raw.clone()
+                .with_probit(&parse(&[(KEY_SIGMA, "1.0")]).unwrap().unwrap())
+                .unwrap(),
+        );
+        let p_k10 = crate::backend::open_guards::KernelModelProfile::from_model_cfg(&k10);
+        assert_ne!(p_ref.probit, p_k10.probit);
+        assert_eq!(p_k10.topk, 10);
+    }
+
+    // Host reference fixtures (out-of-band, single-boundary, double-boundary, taper, zero-weight sentinels).
+    let sk = [10u32, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+    let mk_pk = |z: [f32; 10]| -> ([f32; 10], [f32; 4]) {
+        let mx = z.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let ex: [f32; 10] = std::array::from_fn(|i| (z[i] - mx).exp());
+        let tot: f32 = ex.iter().sum();
+        (
+            std::array::from_fn(|i| ex[i] / tot),
+            [z[6], z[7], z[8], z[9]],
+        )
+    };
+    let (pk0, lg0) = mk_pk([4.0, 3.8, 3.6, 3.4, 3.2, 3.0, 2.5, 2.0, -0.5, -1.0]);
+    let (id0, wt0) = probit_write_k10_ref(&sk, &pk0, lg0, 1.0, 2.0, None);
+    assert_eq!((id0[8], id0[9]), (SENTINEL_EID, SENTINEL_EID));
+    assert_eq!((wt0[8].to_bits(), wt0[9].to_bits()), (0, 0));
+
+    let (pk1, lg1) = mk_pk([4.0, 3.8, 3.6, 3.4, 3.2, 3.0, 2.4, 2.0, 1.5, -0.5]);
+    let sk9: [u32; 9] = std::array::from_fn(|i| sk[i]);
+    let pk1_9: [f32; 9] = std::array::from_fn(|i| pk1[i]);
+    let (id1, wt1) = probit_write_k10_ref(&sk, &pk1, lg1, 1.0, 2.0, Some(1.0));
+    let (r_id, r_wt) =
+        probit_write_ref_with(&sk9, &pk1_9, 0.5, 1.0, 2.0, ProbitMode::Ref, Some(1.0));
+    assert_eq!(&id1[..9], &r_id[..]);
+    for k in 0..9 {
+        assert_eq!(wt1[k].to_bits(), r_wt[k].to_bits(), "single-boundary {k}");
+    }
+    assert_eq!((id1[9], wt1[9].to_bits()), (SENTINEL_EID, 0));
+
+    let (pk2, lg2) = mk_pk([4.0, 3.8, 3.6, 3.4, 3.2, 3.0, 2.2, 2.0, 1.5, 0.5]);
+    let (id2, wt2) = probit_write_k10_ref(&sk, &pk2, lg2, 1.0, 2.0, None);
+    let (id2t, wt2t) = probit_write_k10_ref(&sk, &pk2, lg2, 1.0, 2.0, Some(1.0));
+    assert_eq!((id2[8], id2[9], id2t[8], id2t[9]), (18, 19, 18, 19));
+    assert!((wt2.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+    assert!((wt2t.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+    assert!(wt2t[9] > 0.0 && wt2t[9] < wt2[9]);
+
+    let (z_ids, z_wts) = probit_write_k10_ref(&sk, &[0.0; 10], lg0, 0.0, 2.0, None);
+    assert_eq!((z_ids[8], z_ids[9]), (SENTINEL_EID, SENTINEL_EID));
+    assert!(z_wts[..BASE_TOPK].iter().all(|w| *w == 0.125));
 }

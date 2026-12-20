@@ -9,7 +9,7 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   erallm::validate_cuda_bundle_view(view);
   BundleTensorIndex idx(view);
   const w6pre::InitEnv env = w6pre::read_init_env(view->mtp_enabled != 0);
-  // Probit routing (validated above): every topk-sized buffer and launch uses the runtime `K + 1` slots.
+  // Probit routing (validated above): every topk-sized buffer and launch uses runtime `K + 1` (or `K + 2`) slots.
   const ErallmCudaModelConfig run_cfg = erallm::runtime_model_config(view);
   {
     const erallm::CheckedCudaDims pre_dims = erallm::compute_checked_cuda_dims(run_cfg);
@@ -21,8 +21,8 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   cfg = run_cfg;
   probit_on = (view->probit_sigmas != nullptr);
   probit_tau = probit_on ? view->probit_tau : 0.0f;
-  constexpr uint32_t kProbitKernMask =
-      static_cast<uint32_t>(ERALLM_CUDA_PROBIT_FLAG_CHEAP | ERALLM_CUDA_PROBIT_FLAG_TAPER);
+  constexpr uint32_t kProbitKernMask = static_cast<uint32_t>(
+      ERALLM_CUDA_PROBIT_FLAG_CHEAP | ERALLM_CUDA_PROBIT_FLAG_TAPER | ERALLM_CUDA_PROBIT_FLAG_K10);
   probit_flags = probit_on ? (view->probit_flags & kProbitKernMask) : 0u;
   probit_taper_lo = (probit_on && ((view->probit_flags & ERALLM_CUDA_PROBIT_FLAG_TAPER) != 0u))
                         ? view->probit_taper_lo
