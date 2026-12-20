@@ -7,6 +7,7 @@
 #include "qsa_prefill_gqa.h"
 #include "qsa_v2_kernels.cuh"
 #include "test_qsa_gdn_ref.h"
+#include "wave6_preflight.h"
 
 #include <algorithm>
 #include <cfloat>

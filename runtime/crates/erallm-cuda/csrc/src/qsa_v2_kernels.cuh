@@ -40,13 +40,13 @@ QSA2_HD uint32_t qsa_score_to_ordered_u32(float f) {
   return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
 }
 
-// `ERALLM_CUDA_QSA_V2`: unset / "" / "0" -> OFF, "1" -> ON, anything else throws. Call once per engine init.
-inline bool parse_qsa_v2_env(const char* v) {
-  if (v == nullptr || v[0] == '\0') return false;
-  if (v[0] == '0' && v[1] == '\0') return false;
-  if (v[0] == '1' && v[1] == '\0') return true;
-  throw std::runtime_error(
-      std::string("ERALLM_CUDA_QSA_V2 must be unset, empty, \"0\" or \"1\" (got \"") + v + "\")");
+// Eligibility gate for default `ERALLM_CUDA_QSA_V2` (`Tri::Auto`) on SM80+: requires at least one
+// reachable QSA layer (trunk full-attention layer or active MTP head) plus every kernel requirement that
+// explicit `ERALLM_CUDA_QSA_V2=1` enforces at launch so Auto never probes or rejects unexpectedly.
+inline bool qsa_v2_auto_eligible(bool has_qsa, bool qsa_mma, uint32_t hd, uint32_t nq, uint32_t nkv,
+                                 uint32_t kpool, uint32_t budget) {
+  return has_qsa && qsa_mma && hd == 256u && nq > 0u && nq <= 65535u && nkv > 0u &&
+         (nq % nkv) == 0u && kpool > 0u && budget >= kpool;
 }
 
 // True when `n_pools` exceeds the baseline selector capacity (forces the unbounded path even when v2 is OFF).

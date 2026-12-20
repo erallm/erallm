@@ -327,20 +327,137 @@ inline bool test_gqa_decode_and_verify() {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// 6. ERALLM_CUDA_QSA_V2 parser + 0-byte default workspace gating
+// 6. ERALLM_CUDA_QSA_V2 tri-state parser, Auto/On/Off init resolver, and workspace gating
 // ---------------------------------------------------------------------------------------------------
 inline bool test_env_and_workspace() {
-  V2_CHECK(!parse_qsa_v2_env(nullptr) && !parse_qsa_v2_env("") && !parse_qsa_v2_env("0") &&
-           parse_qsa_v2_env("1"));
+  using w6env::Tri;
+  V2_CHECK(w6env::parse_tri01("ERALLM_CUDA_QSA_V2", nullptr) == Tri::Auto &&
+           w6env::parse_tri01("ERALLM_CUDA_QSA_V2", "") == Tri::Auto &&
+           w6env::parse_tri01("ERALLM_CUDA_QSA_V2", "0") == Tri::Off &&
+           w6env::parse_tri01("ERALLM_CUDA_QSA_V2", "1") == Tri::On);
   for (const char* bad : {"2", "-1", "true", " 1 ", "1 ", "01", "10", "on", "false"}) {
     bool threw = false;
     try {
-      (void)parse_qsa_v2_env(bad);
+      (void)w6env::parse_tri01("ERALLM_CUDA_QSA_V2", bad);
     } catch (const std::runtime_error&) {
       threw = true;
     }
     V2_CHECK(threw);
   }
+  // `read_init_env` tri-state + `ERALLM_CUDA_QSA_MMA=0` interaction (Auto yields cleanly; On throws).
+  V2_CHECK(unsetenv("ERALLM_CUDA_QSA_V2") == 0 && unsetenv("ERALLM_CUDA_QSA_MMA") == 0);
+  {
+    const w6pre::InitEnv e = w6pre::read_init_env();
+    V2_CHECK(e.qsa_v2 == Tri::Auto && e.kernel.qsa_mma);
+  }
+  V2_CHECK(setenv("ERALLM_CUDA_QSA_MMA", "0", 1) == 0);
+  {
+    const w6pre::InitEnv e = w6pre::read_init_env();
+    V2_CHECK(e.qsa_v2 == Tri::Auto && !e.kernel.qsa_mma);
+  }
+  V2_CHECK(setenv("ERALLM_CUDA_QSA_V2", "0", 1) == 0);
+  {
+    const w6pre::InitEnv e = w6pre::read_init_env();
+    V2_CHECK(e.qsa_v2 == Tri::Off && !e.kernel.qsa_mma);
+  }
+  V2_CHECK(setenv("ERALLM_CUDA_QSA_V2", "1", 1) == 0);
+  {
+    bool threw = false;
+    try {
+      (void)w6pre::read_init_env();
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    V2_CHECK(threw);
+  }
+  V2_CHECK(unsetenv("ERALLM_CUDA_QSA_MMA") == 0);
+  {
+    const w6pre::InitEnv e = w6pre::read_init_env();
+    V2_CHECK(e.qsa_v2 == Tri::On && e.kernel.qsa_mma);
+  }
+  V2_CHECK(unsetenv("ERALLM_CUDA_QSA_V2") == 0);
+
+  // `bundle_has_qsa` + `qsa_v2_auto_eligible` + `resolve_qsa_v2_init`: Off/On/Auto x all-linear /
+  // active-MTP / SM80+ / pre-SM80 / query error / ineligible geometry.
+  const uint8_t all_lin[3] = {1u, 1u, 1u};
+  const uint8_t hybrid_lin[3] = {1u, 0u, 1u};
+  V2_CHECK(!w6pre::bundle_has_qsa(3u, all_lin, false) && w6pre::bundle_has_qsa(3u, all_lin, true) &&
+           w6pre::bundle_has_qsa(3u, hybrid_lin, false) &&
+           !w6pre::bundle_has_qsa(0u, nullptr, false) && w6pre::bundle_has_qsa(0u, nullptr, true));
+  V2_CHECK(qsa_v2_auto_eligible(true, true, 256u, 16u, 2u, 4u, 2048u));
+  V2_CHECK(!qsa_v2_auto_eligible(false, true, 256u, 16u, 2u, 4u, 2048u) &&
+           !qsa_v2_auto_eligible(true, false, 256u, 16u, 2u, 4u, 2048u) &&
+           !qsa_v2_auto_eligible(true, true, 128u, 16u, 2u, 4u, 2048u) &&
+           !qsa_v2_auto_eligible(true, true, 256u, 0u, 2u, 4u, 2048u) &&
+           !qsa_v2_auto_eligible(true, true, 256u, 65536u, 2u, 4u, 2048u) &&
+           !qsa_v2_auto_eligible(true, true, 256u, 16u, 0u, 4u, 2048u) &&
+           !qsa_v2_auto_eligible(true, true, 256u, 16u, 3u, 4u, 2048u) &&
+           !qsa_v2_auto_eligible(true, true, 256u, 16u, 2u, 0u, 2048u) &&
+           !qsa_v2_auto_eligible(true, true, 256u, 16u, 2u, 4u, 3u));
+  int req_n = 0, prb_n = 0;
+  bool on = true;
+  auto req_ok = [&] {
+    ++req_n;
+    return 0;
+  };
+  auto req_222 = [&] {
+    ++req_n;
+    return kCudaErrorUnsupportedPtxVersion;
+  };
+  auto prb_yes = [&](bool* sup, const char** why) {
+    ++prb_n;
+    *sup = true;
+    *why = nullptr;
+    return 0;
+  };
+  auto prb_no = [&](bool* sup, const char** why) {
+    ++prb_n;
+    *sup = false;
+    *why = "sm75";
+    return 0;
+  };
+  auto prb_err = [&](bool* sup, const char** why) {
+    ++prb_n;
+    *sup = false;
+    *why = kQsaMmaQueryFailed;
+    return 35;
+  };
+  V2_CHECK(w6pre::resolve_qsa_v2_init(Tri::Off, true, true, 256u, 16u, 2u, 4u, 2048u, req_ok,
+                                      prb_yes, &on) == 0 &&
+           !on && req_n == 0 && prb_n == 0);
+  V2_CHECK(w6pre::resolve_qsa_v2_init(Tri::On, true, true, 256u, 16u, 2u, 4u, 2048u, req_ok, prb_no,
+                                      &on) == 0 &&
+           on && req_n == 1 && prb_n == 0);
+  V2_CHECK(w6pre::resolve_qsa_v2_init(Tri::On, true, true, 256u, 16u, 2u, 4u, 2048u, req_222,
+                                      prb_yes, &on) == kCudaErrorUnsupportedPtxVersion &&
+           !on && req_n == 2 && prb_n == 0);
+  V2_CHECK(w6pre::resolve_qsa_v2_init(Tri::Auto, true, true, 256u, 16u, 2u, 4u, 2048u, req_222,
+                                      prb_yes, &on) == 0 &&
+           on && req_n == 2 && prb_n == 1);
+  V2_CHECK(w6pre::resolve_qsa_v2_init(Tri::Auto, true, true, 256u, 16u, 2u, 4u, 2048u, req_222,
+                                      prb_no, &on) == 0 &&
+           !on && req_n == 2 && prb_n == 2);
+  V2_CHECK(w6pre::resolve_qsa_v2_init(Tri::Auto, true, true, 256u, 16u, 2u, 4u, 2048u, req_222,
+                                      prb_err, &on) == 35 &&
+           !on && req_n == 2 && prb_n == 3);
+  // All-linear bundle without active MTP: Auto skips probe (0 calls, never fails on query error).
+  V2_CHECK(w6pre::resolve_qsa_v2_init(Tri::Auto, w6pre::bundle_has_qsa(3u, all_lin, false), true,
+                                      256u, 16u, 2u, 4u, 2048u, req_222, prb_err, &on) == 0 &&
+           !on && req_n == 2 && prb_n == 3);
+  // All-linear bundle WITH active MTP: Auto probes (enables on SM80+, propagates query errors).
+  V2_CHECK(w6pre::resolve_qsa_v2_init(Tri::Auto, w6pre::bundle_has_qsa(3u, all_lin, true), true,
+                                      256u, 16u, 2u, 4u, 2048u, req_222, prb_yes, &on) == 0 &&
+           on && req_n == 2 && prb_n == 4);
+  V2_CHECK(w6pre::resolve_qsa_v2_init(Tri::Auto, w6pre::bundle_has_qsa(3u, all_lin, true), true,
+                                      256u, 16u, 2u, 4u, 2048u, req_222, prb_err, &on) == 35 &&
+           !on && req_n == 2 && prb_n == 5);
+  // Ineligible Auto (QSA_MMA=0 or hd != 256): OFF with 0 CUDA probe calls.
+  V2_CHECK(w6pre::resolve_qsa_v2_init(Tri::Auto, true, false, 256u, 16u, 2u, 4u, 2048u, req_222,
+                                      prb_err, &on) == 0 &&
+           !on && req_n == 2 && prb_n == 5);
+  V2_CHECK(w6pre::resolve_qsa_v2_init(Tri::Auto, true, true, 128u, 16u, 2u, 4u, 2048u, req_222,
+                                      prb_err, &on) == 0 &&
+           !on && req_n == 2 && prb_n == 5);
   V2_CHECK(!needs_unbounded_select(4096u) && needs_unbounded_select(4097u));
   for (uint32_t kpool : {1u, 2u, 4u, 8u}) {
     for (uint32_t max_seq : {64u, 2048u, 4096u * kpool - 1u, 4096u * kpool}) {

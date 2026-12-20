@@ -108,8 +108,10 @@ void ErallmCudaEngine::ensure_prefill_arena(uint32_t T, bool need_gdn_chunk) {
   prefill_arena_layout = layout;
 }
 
-// Lazy tiled-prefill score scratch: allocated once (<= 4 MiB unless one row needs more) only when
-// `ERALLM_CUDA_QSA_V2=1` or this call has > 4096 pools; nullptr (0 B) on the default <= 4096-pool path.
+// Lazy tiled-prefill score scratch: allocated once (`prefill_scores_cap`: <= 4 MiB unless one row
+// exceeds it or the V2 union scratch floor `2 * max_pools + 1` dominates) only when QSA v2 is active
+// (`qsa_v2_on`) or this call has > 4096 pools; nullptr (0 B) while `seq_tot <= idx_budget` or when
+// `ERALLM_CUDA_QSA_V2=0` with `<= 4096` pools.
 float* ErallmCudaEngine::ensure_qsa_v2_scores(uint32_t T, uint32_t pos0) {
   const uint64_t n_pool_max = (static_cast<uint64_t>(pos0) + T) / idx_kpool;
   if (!qsa_v2_on && !q4qsa2::needs_unbounded_select(n_pool_max)) return nullptr;

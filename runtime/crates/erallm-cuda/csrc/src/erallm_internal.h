@@ -683,7 +683,8 @@ cudaError_t launch_mtp_input_fuse(const uint16_t* emb_bf16_m, const float* w_emb
 }  // namespace q4spec
 
 // Wave 4 QSA v2 (`qsa_v2_kernels.cu`): unbounded radix selectors (always used when pools > 4096) and
-// opt-in `ERALLM_CUDA_QSA_V2=1` union-MMA sparse prefill + GQA-8 shared-KV decode / verify (hd == 256).
+// `ERALLM_CUDA_QSA_V2` (default Auto = ON on eligible SM80+ when QSA_MMA != 0, `=0` off, `=1` strict)
+// union-MMA sparse prefill + GQA-8 shared-KV decode / verify (hd == 256).
 namespace q4qsa2 {
 cudaError_t launch_qsa_select_cells_unbounded(const float* pool_scores, const int32_t* pos_buf,
                                               int32_t* sel_cells, int32_t* sel_len_buf,
