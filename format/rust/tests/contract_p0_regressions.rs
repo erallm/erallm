@@ -201,3 +201,144 @@ fn f05_and_f06_reject_empty_shards_bad_safetensors_and_neg_mu_scale() {
     write_m(d3.path(), &m3);
     assert!(open_checkpoint(d3.path()).is_err());
 }
+
+fn write_raw_safetensors(path: &Path, hdr_json: &str, data_len: usize) {
+    let mut hb = hdr_json.as_bytes().to_vec();
+    while !hb.len().is_multiple_of(8) {
+        hb.push(b' ');
+    }
+    let mut raw = (hb.len() as u64).to_le_bytes().to_vec();
+    raw.extend_from_slice(&hb);
+    raw.resize(raw.len() + data_len, 0u8);
+    fs::write(path, raw).expect("write raw st");
+}
+
+#[test]
+fn r1_rejects_huge_shapes_overlap_gaps_trailing_bytes_cross_shard_dups_and_missing_ple_aux() {
+    // 1. Finding 1 parity: huge shape dimensions fail fast (u64 / checked_mul overflow).
+    let d_huge = ScratchDir::from_minimal("r1_huge_shape");
+    let shard = d_huge.path().join("model-00001-of-00001.safetensors");
+    fs::remove_file(d_huge.path().join("weights_00001.bin")).expect("rm");
+    let mut m = read_m(d_huge.path());
+    m["tensors"] = json!({
+        "a": {"codec": "raw", "dtype": "BF16", "shape": [1], "shard": "model-00001-of-00001.safetensors"}
+    });
+    write_m(d_huge.path(), &m);
+    for huge_hdr in [
+        r#"{"a":{"dtype":"BF16","shape":[1000000000,1000000000,1000000000],"data_offsets":[0,2]}}"#,
+        r#"{"a":{"dtype":"BF16","shape":[18446744073709551615,2],"data_offsets":[0,2]}}"#,
+    ] {
+        write_raw_safetensors(&shard, huge_hdr, 2);
+        let t0 = std::time::Instant::now();
+        assert!(open_checkpoint(d_huge.path()).is_err());
+        assert!(t0.elapsed().as_millis() < 50);
+    }
+
+    // 2. Finding 2: global offset coverage & disjointness (overlap, gap, trailing, leading gap).
+    let d_off = ScratchDir::from_minimal("r1_offsets");
+    fs::remove_file(d_off.path().join("weights_00001.bin")).expect("rm");
+    let s_off = d_off.path().join("s.safetensors");
+    let mut m_two = read_m(d_off.path());
+    m_two["tensors"] = json!({
+        "a": {"codec": "raw", "dtype": "BF16", "shape": [1], "shard": "s.safetensors"},
+        "b": {"codec": "raw", "dtype": "BF16", "shape": [1], "shard": "s.safetensors"}
+    });
+    write_m(d_off.path(), &m_two);
+
+    // Control: contiguous [0, 2] + [2, 4] with data_len = 4 passes.
+    write_raw_safetensors(
+        &s_off,
+        r#"{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]}}"#,
+        4,
+    );
+    assert!(open_checkpoint(d_off.path()).is_ok());
+
+    // (a) Overlapping intervals [0, 2] + [0, 2] with data_len = 4 must fail.
+    write_raw_safetensors(
+        &s_off,
+        r#"{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]}}"#,
+        4,
+    );
+    let err = open_checkpoint(d_off.path()).expect_err("overlap");
+    assert!(err.to_string().contains("overlapping"), "{err}");
+
+    // (b) Gap [0, 2] + [4, 6] with data_len = 6 must fail.
+    write_raw_safetensors(
+        &s_off,
+        r#"{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]}}"#,
+        6,
+    );
+    let err = open_checkpoint(d_off.path()).expect_err("gap");
+    assert!(err.to_string().contains("gap"), "{err}");
+
+    // (c) Trailing unreferenced bytes [0, 2] + [2, 4] with data_len = 6 must fail.
+    write_raw_safetensors(
+        &s_off,
+        r#"{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]}}"#,
+        6,
+    );
+    let err = open_checkpoint(d_off.path()).expect_err("trailing");
+    assert!(err.to_string().contains("trailing"), "{err}");
+
+    // (d) Leading gap [2, 4] + [4, 6] with data_len = 6 must fail.
+    write_raw_safetensors(
+        &s_off,
+        r#"{"a":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]}}"#,
+        6,
+    );
+    let err = open_checkpoint(d_off.path()).expect_err("leading gap");
+    assert!(err.to_string().contains("gap"), "{err}");
+
+    // 3. Finding 3: cross-shard duplicate physical tensor key `x.weight` across affine and raw shards.
+    let d_dup = ScratchDir::from_minimal("r1_cross_shard_dup");
+    fs::remove_file(d_dup.path().join("weights_00001.bin")).expect("rm");
+    let aff_shard = d_dup.path().join("affine.safetensors");
+    let raw_shard = d_dup.path().join("raw.safetensors");
+    // affine `x` shape [2, 32] bits=4 group_size=32 => x.weight U32 [2, 4] (32B), scales/biases BF16 [2, 1] (4B each)
+    write_raw_safetensors(
+        &aff_shard,
+        r#"{"x.weight":{"dtype":"U32","shape":[2,4],"data_offsets":[0,32]},"x.scales":{"dtype":"BF16","shape":[2,1],"data_offsets":[32,36]},"x.biases":{"dtype":"BF16","shape":[2,1],"data_offsets":[36,40]}}"#,
+        40,
+    );
+    write_raw_safetensors(
+        &raw_shard,
+        r#"{"x.weight":{"dtype":"U32","shape":[2,4],"data_offsets":[0,32]}}"#,
+        32,
+    );
+    let mut m_dup = read_m(d_dup.path());
+    m_dup["tensors"] = json!({
+        "x": {"codec": "affine", "bits": 4, "group_size": 32, "shape": [2, 32], "shard": "affine.safetensors"},
+        "x.weight": {"codec": "raw", "dtype": "U32", "shape": [2, 4], "shard": "raw.safetensors"}
+    });
+    write_m(d_dup.path(), &m_dup);
+    let err = open_checkpoint(d_dup.path()).expect_err("cross-shard duplicate x.weight");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("duplicate tensor key")
+            && msg.contains("x.weight")
+            && msg.contains("affine.safetensors")
+            && msg.contains("raw.safetensors"),
+        "{msg}"
+    );
+
+    // Same-shard alias (`x` affine + `x.weight` raw in the same shard) must also fail.
+    m_dup["tensors"]["x.weight"]["shard"] = json!("affine.safetensors");
+    write_m(d_dup.path(), &m_dup);
+    assert!(open_checkpoint(d_dup.path()).is_err());
+
+    // 4. Finding 4: removing `aux_containers.ple` when `ple_layer_ids` is non-empty must fail.
+    let d_ple = ScratchDir::from_minimal("r1_missing_ple_aux");
+    let mut m_ple = read_m(d_ple.path());
+    m_ple["aux_containers"]
+        .as_object_mut()
+        .expect("aux")
+        .remove("ple");
+    write_m(d_ple.path(), &m_ple);
+    let err = open_checkpoint(d_ple.path()).expect_err("missing aux_containers.ple");
+    assert!(err.to_string().contains("aux_containers.ple"), "{err}");
+
+    // Disabling PLE (`ple_layer_ids: []`) allows empty `aux_containers`.
+    m_ple["architecture"]["topology"]["ple_layer_ids"] = json!([]);
+    write_m(d_ple.path(), &m_ple);
+    assert!(open_checkpoint(d_ple.path()).is_ok());
+}

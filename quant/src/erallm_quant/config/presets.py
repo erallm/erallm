@@ -312,7 +312,9 @@ def resolve_bpw_preset(
         cfg_path = check_read_path(cand_builtin, (builtin_cfg_dir,), "preset.internal_config")
     else:
         raise FileNotFoundError(f"Registered preset config for {best.variant} is missing on disk.")
-    cfg_doc = json.loads(cfg_path.read_text(encoding="utf-8"), parse_constant=_reject_json_nonfinite)
+    cfg_doc = json.loads(
+        cfg_path.read_text(encoding="utf-8"), parse_constant=_reject_json_nonfinite
+    )
     if isinstance(cfg_doc, dict):
         cfg_name = cfg_doc.get("name")
         if isinstance(cfg_name, str) and VARIANT_BPW_RE.match(cfg_name):

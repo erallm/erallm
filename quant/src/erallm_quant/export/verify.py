@@ -79,9 +79,7 @@ def _scan_and_verify_shards(
                         f"shard {sname!r}: forbidden legacy naming in __metadata__[{mk!r}]={mv!r}"
                     )
                 if mk == "codec" and mv not in (CODEC_TRELLIS_W15, CODEC_AFFINE, CODEC_RAW):
-                    raise ValueError(
-                        f"shard {sname!r}: unsupported __metadata__['codec']={mv!r}"
-                    )
+                    raise ValueError(f"shard {sname!r}: unsupported __metadata__['codec']={mv!r}")
         spans: list[tuple[int, int, str]] = []
         for tk, meta in hdr.items():
             if tk in headers:

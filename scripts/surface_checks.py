@@ -495,7 +495,9 @@ def cmd_self_test(_: argparse.Namespace) -> int:
             card_b.write_text(broken, encoding="utf-8")
             assert main(["terms", str(root)]) == 1
 
-    print("[surface-self-test] ok: commands lock, site-commands, terms, and model-card checks verified")
+    print(
+        "[surface-self-test] ok: commands lock, site-commands, terms, and model-card checks verified"
+    )
     return 0
 
 

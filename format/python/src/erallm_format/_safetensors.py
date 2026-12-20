@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import struct
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -39,6 +38,7 @@ _SAFETENSORS_DTYPE_BYTES: dict[str, int] = {
 }
 _MAX_SAFETENSORS_HEADER_BYTES = 256 * 1024 * 1024
 _U32_MAX = (1 << 32) - 1
+_U64_MAX = (1 << 64) - 1
 _TILE = 16
 
 
@@ -167,6 +167,7 @@ def _parse_safetensors_header(path: Path, rel: str) -> dict[str, tuple[str, tupl
 
     data_len = file_len - 8 - n_bytes
     out: dict[str, tuple[str, tuple[int, ...]]] = {}
+    spans: list[tuple[int, int, str]] = []
     for tk, entry in hdr.items():
         reject_legacy_name(tk, f"safetensors {rel!r} tensor key")
         if not isinstance(entry, dict):
@@ -178,11 +179,14 @@ def _parse_safetensors_header(path: Path, rel: str) -> dict[str, tuple[str, tupl
         if not isinstance(raw_shape, list):
             raise ValueError(f"safetensors shard {rel!r} tensor {tk!r} invalid shape {raw_shape!r}")
         shape_list: list[int] = []
+        has_zero = False
         for dim in raw_shape:
-            if isinstance(dim, bool) or not isinstance(dim, int) or dim < 0:
+            if isinstance(dim, bool) or not isinstance(dim, int) or dim < 0 or dim > _U64_MAX:
                 raise ValueError(
                     f"safetensors shard {rel!r} tensor {tk!r} invalid shape dim {dim!r}"
                 )
+            if dim == 0:
+                has_zero = True
             shape_list.append(dim)
         raw_offs = entry.get("data_offsets")
         if (
@@ -201,12 +205,46 @@ def _parse_safetensors_header(path: Path, rel: str) -> dict[str, tuple[str, tupl
             raise ValueError(
                 f"safetensors shard {rel!r} tensor {tk!r} offsets [{o0}, {o1}] exceed data length {data_len}"
             )
-        expect_bytes = math.prod(shape_list) * _SAFETENSORS_DTYPE_BYTES[dt]
+        itemsize = _SAFETENSORS_DTYPE_BYTES[dt]
+        elems = 1
+        for dim in shape_list:
+            elems *= dim
+            if elems > _U64_MAX:
+                raise ValueError(f"safetensors shard {rel!r} tensor {tk!r} element count overflow")
+            if not has_zero and elems > data_len:
+                raise ValueError(
+                    f"safetensors shard {rel!r} tensor {tk!r} byte len {o1 - o0} != expected (> {data_len})"
+                )
+        expect_bytes = elems * itemsize
+        if expect_bytes > _U64_MAX:
+            raise ValueError(f"safetensors shard {rel!r} tensor {tk!r} byte size overflow")
         if (o1 - o0) != expect_bytes:
             raise ValueError(
                 f"safetensors shard {rel!r} tensor {tk!r} byte len {o1 - o0} != expected {expect_bytes}"
             )
+        spans.append((o0, o1, tk))
         out[tk] = (dt, tuple(shape_list))
+
+    spans.sort(key=lambda x: (x[0], x[1]))
+    cursor = 0
+    prev_tk = ""
+    for o0, o1, tk in spans:
+        if o0 < cursor:
+            raise ValueError(
+                f"safetensors shard {rel!r} overlapping tensor spans: "
+                f"{prev_tk!r} overlaps {tk!r} at offset {o0} (prev end {cursor})"
+            )
+        if o0 > cursor:
+            raise ValueError(
+                f"safetensors shard {rel!r} unmapped gap [{cursor}, {o0}) before {tk!r}"
+            )
+        cursor = o1
+        prev_tk = tk
+    if cursor != data_len:
+        raise ValueError(
+            f"safetensors shard {rel!r} trailing unindexed bytes: "
+            f"data end {cursor} != data length {data_len}"
+        )
     return out
 
 
@@ -223,9 +261,18 @@ def validate_safetensors_shards(manifest: Manifest, directory: Path) -> None:
     if not st_shards:
         return
 
-    parsed: dict[str, dict[str, tuple[str, tuple[int, ...]]]] = {
-        rel: _parse_safetensors_header(directory / rel, rel) for rel in sorted(st_shards)
-    }
+    parsed: dict[str, dict[str, tuple[str, tuple[int, ...]]]] = {}
+    seen_keys: dict[str, str] = {}
+    for rel in sorted(st_shards):
+        hdr = _parse_safetensors_header(directory / rel, rel)
+        for tk in hdr:
+            if tk in seen_keys:
+                raise ValueError(
+                    f"duplicate tensor key {tk!r} across safetensors shards "
+                    f"{seen_keys[tk]!r} and {rel!r}"
+                )
+            seen_keys[tk] = rel
+        parsed[rel] = hdr
     claimed: dict[str, set[str]] = {rel: set() for rel in parsed}
 
     def _expect(shard: str, key: str, dtype: str, shape: tuple[int, ...]) -> None:
@@ -236,6 +283,10 @@ def validate_safetensors_shards(manifest: Manifest, directory: Path) -> None:
         if got_dt != dtype or got_shape != shape:
             raise ValueError(
                 f"{key} in {shard!r}: expected {dtype} {list(shape)}, got {got_dt} {list(got_shape)}"
+            )
+        if key in claimed[shard]:
+            raise ValueError(
+                f"safetensors shard {shard!r} tensor key {key!r} claimed by multiple manifest entries"
             )
         claimed[shard].add(key)
 
@@ -251,11 +302,7 @@ def validate_safetensors_shards(manifest: Manifest, directory: Path) -> None:
                     g_stem = f"{name}.g{g.group_id}"
                     if f"{g_stem}.trellis" in hdr:
                         stem = g_stem
-                    elif (
-                        len(t.groups) == 1
-                        and g.group_id == 0
-                        and f"{name}.trellis" in hdr
-                    ):
+                    elif len(t.groups) == 1 and g.group_id == 0 and f"{name}.trellis" in hdr:
                         stem = name
                     else:
                         raise ValueError(
@@ -267,7 +314,9 @@ def validate_safetensors_shards(manifest: Manifest, directory: Path) -> None:
             elif t.shard is not None and t.shard.endswith(".safetensors"):
                 assert t.rate_n is not None
                 out_d, in_d = t.shape
-                _expect(t.shard, f"{name}.trellis", "U16", (in_d // _TILE, out_d // _TILE, t.rate_n))
+                _expect(
+                    t.shard, f"{name}.trellis", "U16", (in_d // _TILE, out_d // _TILE, t.rate_n)
+                )
                 _expect(t.shard, f"{name}.suh", "F16", (in_d,))
                 _expect(t.shard, f"{name}.svh", "F16", (out_d,))
         elif t.codec == "affine" and t.shard is not None and t.shard.endswith(".safetensors"):

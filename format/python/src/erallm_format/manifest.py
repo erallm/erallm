@@ -265,7 +265,7 @@ def _validate_non_empty_shard(directory: Path, rel: str, label: str) -> Path:
     return path
 
 
-def _validate_architecture(arch: ArchitectureSpec) -> int | None:
+def _validate_architecture(arch: ArchitectureSpec) -> tuple[int | None, bool]:
     if not arch.id.strip():
         raise ValueError("architecture.id must not be empty")
     reject_legacy_name(arch.id, "architecture.id")
@@ -307,11 +307,11 @@ def _validate_architecture(arch: ArchitectureSpec) -> int | None:
                 "(expected 'plus_one_bf16' or 'zero_centred')"
             )
     if "num_experts" not in arch.topology:
-        return None
+        return None, has_ple_layers
     ne = _require_uint(arch.topology["num_experts"], "architecture.topology.num_experts", _U64_MAX)
     if ne <= 0:
         raise ValueError("architecture.topology.num_experts must be positive")
-    return ne
+    return ne, has_ple_layers
 
 
 def _validate_codecs(codecs: dict[str, CodecDeclaration]) -> None:
@@ -458,8 +458,11 @@ def _validate_ragged_gate_up_pairs(tensors: dict[str, EncodedTensorSpec]) -> Non
 def _validate_aux_containers(
     aux_containers: dict[str, AuxContainerSpec],
     codecs: dict[str, CodecDeclaration],
+    has_ple_layers: bool,
     directory: Path,
 ) -> None:
+    if has_ple_layers and "ple" not in aux_containers:
+        raise ValueError("topology declares ple_layer_ids but aux_containers.ple is missing")
     for aname, aux in aux_containers.items():
         if not aname.strip():
             raise ValueError("aux_containers key must not be empty")
@@ -495,7 +498,7 @@ def validate_manifest(manifest: Manifest, directory: Path) -> None:
         _require_uint(x, "eos_token_ids[]", _U32_MAX)
     validate_generation_config_eos(directory, tuple(manifest.eos_token_ids))
 
-    num_experts = _validate_architecture(manifest.architecture)
+    num_experts, has_ple_layers = _validate_architecture(manifest.architecture)
     _validate_codecs(manifest.codecs)
     if not manifest.tensors:
         raise ValueError("manifest.tensors must not be empty (at least one shard is required)")
@@ -525,7 +528,7 @@ def validate_manifest(manifest: Manifest, directory: Path) -> None:
             raise ValueError(f"tensor {name!r} uses unsupported codec {tensor.codec!r}")
     _validate_ragged_gate_up_pairs(manifest.tensors)
     validate_safetensors_shards(manifest, directory)
-    _validate_aux_containers(manifest.aux_containers, manifest.codecs, directory)
+    _validate_aux_containers(manifest.aux_containers, manifest.codecs, has_ple_layers, directory)
 
 
 def _parse_manifest_dict(raw: dict[str, Any]) -> Manifest:

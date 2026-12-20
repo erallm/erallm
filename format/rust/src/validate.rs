@@ -54,16 +54,21 @@ pub fn validate_manifest(manifest: &Manifest, dir: &Path) -> Result<()> {
     }
     validate_generation_config_eos(dir, &manifest.eos_token_ids)?;
 
-    let num_experts = validate_architecture(&manifest.architecture)?;
+    let (num_experts, has_ple_layers) = validate_architecture(&manifest.architecture)?;
     validate_codecs(&manifest.codecs)?;
     validate_tensors(&manifest.tensors, &manifest.codecs, num_experts, dir)?;
     validate_ragged_gate_up_pairs(&manifest.tensors)?;
     validate_safetensors_shards(manifest, dir)?;
-    validate_aux_containers(&manifest.aux_containers, &manifest.codecs, dir)?;
+    validate_aux_containers(
+        &manifest.aux_containers,
+        &manifest.codecs,
+        has_ple_layers,
+        dir,
+    )?;
     Ok(())
 }
 
-fn validate_architecture(arch: &ArchitectureSpec) -> Result<Option<usize>> {
+fn validate_architecture(arch: &ArchitectureSpec) -> Result<(Option<usize>, bool)> {
     if arch.id.trim().is_empty() {
         return Err(FormatError::Contract(
             "architecture.id must not be empty".to_string(),
@@ -134,7 +139,7 @@ fn validate_architecture(arch: &ArchitectureSpec) -> Result<Option<usize>> {
         }
     }
     let Some(raw_experts) = arch.topology.get("num_experts") else {
-        return Ok(None);
+        return Ok((None, has_ple_layers));
     };
     let n = raw_experts.as_u64().ok_or_else(|| {
         FormatError::Contract(format!(
@@ -149,7 +154,7 @@ fn validate_architecture(arch: &ArchitectureSpec) -> Result<Option<usize>> {
             "architecture.topology.num_experts must be positive".to_string(),
         ));
     }
-    Ok(Some(n_usize))
+    Ok((Some(n_usize), has_ple_layers))
 }
 
 fn validate_codecs(codecs: &BTreeMap<String, CodecDeclaration>) -> Result<()> {
@@ -451,8 +456,14 @@ fn validate_raw_tensor(name: &str, tensor: &EncodedTensorSpec, dir: &Path) -> Re
 fn validate_aux_containers(
     aux_containers: &BTreeMap<String, AuxContainerSpec>,
     codecs: &BTreeMap<String, CodecDeclaration>,
+    has_ple_layers: bool,
     dir: &Path,
 ) -> Result<()> {
+    if has_ple_layers && !aux_containers.contains_key("ple") {
+        return Err(FormatError::Contract(
+            "topology declares ple_layer_ids but aux_containers.ple is missing".to_string(),
+        ));
+    }
     for (name, aux) in aux_containers {
         if name.trim().is_empty() {
             return Err(FormatError::Contract(

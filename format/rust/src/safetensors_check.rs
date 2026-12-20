@@ -152,7 +152,7 @@ fn parse_st_tensor_entry(
     tk: &str,
     meta: &Map<String, Value>,
     data_len: u64,
-) -> Result<StEntry> {
+) -> Result<(StEntry, u64, u64)> {
     let Some(dt) = meta.get("dtype").and_then(Value::as_str) else {
         return Err(FormatError::Contract(format!(
             "safetensors shard `{rel}` tensor `{tk}` missing string dtype"
@@ -224,10 +224,14 @@ fn parse_st_tensor_entry(
             o1 - o0
         )));
     }
-    Ok(StEntry {
-        dtype: dt.to_string(),
-        shape,
-    })
+    Ok((
+        StEntry {
+            dtype: dt.to_string(),
+            shape,
+        },
+        o0,
+        o1,
+    ))
 }
 
 fn parse_safetensors_header(path: &Path, rel: &str) -> Result<BTreeMap<String, StEntry>> {
@@ -263,6 +267,7 @@ fn parse_safetensors_header(path: &Path, rel: &str) -> Result<BTreeMap<String, S
 
     let data_len = file_len - 8 - n_bytes;
     let mut entries = BTreeMap::new();
+    let mut spans: Vec<(u64, u64, &str)> = Vec::new();
     for (tk, entry_val) in obj {
         if tk == "__metadata__" {
             validate_st_metadata(rel, entry_val)?;
@@ -274,11 +279,36 @@ fn parse_safetensors_header(path: &Path, rel: &str) -> Result<BTreeMap<String, S
                 "safetensors shard `{rel}` tensor `{tk}` metadata must be an object"
             )));
         };
-        entries.insert(tk.clone(), parse_st_tensor_entry(rel, tk, meta, data_len)?);
+        let (entry, o0, o1) = parse_st_tensor_entry(rel, tk, meta, data_len)?;
+        spans.push((o0, o1, tk.as_str()));
+        entries.insert(tk.clone(), entry);
     }
     if entries.is_empty() {
         return Err(FormatError::Contract(format!(
             "safetensors shard `{rel}` contains 0 tensors"
+        )));
+    }
+    spans.sort_unstable_by_key(|&(o0, o1, _)| (o0, o1));
+    let mut cursor = 0u64;
+    let mut prev_tk: Option<&str> = None;
+    for &(o0, o1, tk) in &spans {
+        if o0 < cursor {
+            return Err(FormatError::Contract(format!(
+                "safetensors shard `{rel}` overlapping tensor spans: `{}` overlaps `{tk}` at offset {o0} (prev end {cursor})",
+                prev_tk.unwrap_or("<start>")
+            )));
+        }
+        if o0 > cursor {
+            return Err(FormatError::Contract(format!(
+                "safetensors shard `{rel}` unmapped gap [{cursor}, {o0}) before `{tk}`"
+            )));
+        }
+        cursor = o1;
+        prev_tk = Some(tk);
+    }
+    if cursor != data_len {
+        return Err(FormatError::Contract(format!(
+            "safetensors shard `{rel}` trailing unindexed bytes: data end {cursor} != data length {data_len}"
         )));
     }
     Ok(entries)
@@ -307,7 +337,11 @@ fn expect_st_entry(
         )));
     }
     if let Some(set) = claimed.get_mut(shard) {
-        set.insert(key.to_string());
+        if !set.insert(key.to_string()) {
+            return Err(FormatError::Contract(format!(
+                "safetensors shard `{shard}` tensor key `{key}` claimed by multiple manifest entries"
+            )));
+        }
     }
     Ok(())
 }
@@ -468,8 +502,17 @@ pub(crate) fn validate_safetensors_shards(manifest: &Manifest, dir: &Path) -> Re
 
     let mut parsed = BTreeMap::new();
     let mut claimed = BTreeMap::new();
+    let mut seen_keys: BTreeMap<String, String> = BTreeMap::new();
     for rel in &st_shards {
-        parsed.insert(rel.clone(), parse_safetensors_header(&dir.join(rel), rel)?);
+        let hdr = parse_safetensors_header(&dir.join(rel), rel)?;
+        for tk in hdr.keys() {
+            if let Some(prev_shard) = seen_keys.insert(tk.clone(), rel.clone()) {
+                return Err(FormatError::Contract(format!(
+                    "duplicate tensor key `{tk}` across safetensors shards `{prev_shard}` and `{rel}`"
+                )));
+            }
+        }
+        parsed.insert(rel.clone(), hdr);
         claimed.insert(rel.clone(), BTreeSet::new());
     }
 

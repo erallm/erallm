@@ -162,7 +162,10 @@ def run_hygiene_self_test(root: Path) -> int:
     # 31-32. F11: matrix runner allowlist rejects unlisted labels in matrix.<key> and matrix.include.
     for tag, strat in (
         ("matrix_list_bad", {"matrix": {"os": ["ubuntu-latest", "private-gpu-pool"]}}),
-        ("matrix_inc_bad", {"matrix": {"include": [{"os": "macos-15"}, {"os": "private-gpu-pool"}]}}),
+        (
+            "matrix_inc_bad",
+            {"matrix": {"include": [{"os": "macos-15"}, {"os": "private-gpu-pool"}]}},
+        ),
     ):
         rep = Report("config")
         check_workflow(

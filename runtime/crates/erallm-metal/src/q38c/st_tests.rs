@@ -63,7 +63,7 @@ fn declared_store_enforces_exact_payload_len_while_filtered_overlay_opts_out() {
     write_raw_safetensors(
         &shard,
         r#"{"layers.0.norm":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]}}"#,
-        8,
+        4,
     );
     let ckpt = Arc::new(CheckpointConfig::open(&dir).expect("open valid manifest"));
     let st_open = Store::try_open(&dir).expect("exact span passes try_open");

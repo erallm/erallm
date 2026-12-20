@@ -344,7 +344,10 @@ fn full_moe_affine_raw_q4ples1_roundtrip_passes() {
 
     let mut empty_aux = loaded;
     empty_aux.aux_containers.clear();
-    validate_manifest(&empty_aux, td.path()).expect("empty aux_containers passes");
+    // Non-empty `ple_layer_ids` requires `aux_containers.ple`.
+    assert!(validate_manifest(&empty_aux, td.path()).is_err());
+    empty_aux.architecture.topology.remove("ple_layer_ids");
+    validate_manifest(&empty_aux, td.path()).expect("empty aux_containers passes without PLE");
 }
 
 #[test]

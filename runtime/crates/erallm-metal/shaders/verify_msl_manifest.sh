@@ -6,7 +6,24 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../../.." && pwd)"
 bin="${1:-$repo/target/release/erallm}"
-root="$repo/target/ref_audit/msl_verify"
+if [ ! -x "$bin" ]; then
+  echo "verify_msl_manifest: executable not found: $bin" >&2
+  exit 1
+fi
+audit_base="$repo/target/ref_audit"
+created_audit_base=0
+if [ ! -d "$audit_base" ]; then
+  mkdir -p "$audit_base"
+  created_audit_base=1
+fi
+root="$audit_base/msl_verify.$$"
+cleanup() {
+  rm -rf "$root"
+  if [ "$created_audit_base" -eq 1 ]; then
+    rmdir "$audit_base" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
 rm -rf "$root"
 mkdir -p "$root/shaders" "$root/air"
 "$bin" check --dump-msl "$root/qwen4_35b" --arch qwen4-35b >/dev/null

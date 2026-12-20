@@ -78,7 +78,11 @@ impl<'a> Checker<'a> {
                 "manifest declares `{key}` but no shard header carries it"
             )));
         };
-        self.claimed.insert(k.as_str());
+        if !self.claimed.insert(k.as_str()) {
+            return Err(FormatError::Contract(format!(
+                "manifest claims physical tensor `{key}` more than once"
+            )));
+        }
         let want_shard = normalize_shard_path(Path::new(shard))?;
         if h.shard != want_shard {
             return Err(FormatError::Contract(format!(

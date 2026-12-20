@@ -134,6 +134,42 @@ pub fn manifest_shard_names(manifest: &Manifest) -> Vec<String> {
     names.into_iter().collect()
 }
 
+/// Verify that sorted `(start, end)` tensor byte spans form an exact contiguous,
+/// non-overlapping partition of `[0, data_len]` (including boundary-placed 0-byte tensors).
+fn validate_contiguous_spans(
+    path: &Path,
+    spans: &mut [(u64, u64, &str)],
+    data_len: u64,
+) -> Result<()> {
+    spans.sort_unstable_by_key(|&(o0, o1, _)| (o0, o1));
+    let mut cursor = 0u64;
+    let mut prev_name: Option<&str> = None;
+    for &(o0, o1, name) in spans.iter() {
+        if o0 < cursor {
+            return Err(FormatError::Contract(format!(
+                "{}: overlapping tensor spans: `{}` overlaps `{name}` at offset {o0} (prev end {cursor})",
+                path.display(),
+                prev_name.unwrap_or("<start>")
+            )));
+        }
+        if o0 > cursor {
+            return Err(FormatError::Contract(format!(
+                "{}: unmapped gap [{cursor}, {o0}) before `{name}`",
+                path.display()
+            )));
+        }
+        cursor = o1;
+        prev_name = Some(name);
+    }
+    if cursor != data_len {
+        return Err(FormatError::Contract(format!(
+            "{}: trailing unindexed bytes: data end {cursor} != data length {data_len}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Memory-mapped multi-shard Safetensors directory loader.
 #[derive(Debug)]
 pub struct SafetensorsStore {
@@ -219,6 +255,8 @@ impl SafetensorsStore {
                 ))
             })?;
 
+            let data_len = (bytes.len() - hdr_end) as u64;
+            let mut spans: Vec<(u64, u64, &str)> = Vec::new();
             for (name, val) in obj {
                 if name == "__metadata__" {
                     continue;
@@ -287,6 +325,7 @@ impl SafetensorsStore {
                         path.display()
                     )));
                 }
+                spans.push((o0, o1, name.as_str()));
                 tensors.insert(
                     name.clone(),
                     TensorDescriptor {
@@ -298,6 +337,7 @@ impl SafetensorsStore {
                     },
                 );
             }
+            validate_contiguous_spans(path, &mut spans, data_len)?;
             maps.push(map);
         }
 
@@ -358,5 +398,92 @@ impl SafetensorsStore {
         })?;
         map.advise_dontneed_range(0, map.as_bytes().len() as u64)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(unsafe_code)] // test-owned scratch files are never modified while mapped
+mod tests {
+    use super::*;
+
+    fn write_raw(dir: &Path, name: &str, hdr_json: &str, data_len: usize) -> PathBuf {
+        let p = dir.join(name);
+        let hb = hdr_json.as_bytes();
+        let mut blob = Vec::with_capacity(8 + hb.len() + data_len);
+        blob.extend_from_slice(&(hb.len() as u64).to_le_bytes());
+        blob.extend_from_slice(hb);
+        blob.resize(blob.len() + data_len, 0u8);
+        std::fs::write(&p, blob).unwrap();
+        p
+    }
+
+    #[test]
+    fn safetensors_enforces_contiguous_non_overlapping_byte_spans() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ref_audit")
+            .join(format!("assets_st_spans_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let open_one = |name: &str, hdr: &str, data_len: usize| {
+            let p = write_raw(&dir, name, hdr, data_len);
+            // SAFETY: test-owned file is unmodified while mapped.
+            unsafe { SafetensorsStore::open_files(&dir, vec![p]) }
+        };
+
+        // Valid contiguous partition + valid 0-byte tensor placements at start/middle/end.
+        assert!(open_one(
+            "ok.safetensors",
+            r#"{"z0":{"dtype":"BF16","shape":[0],"data_offsets":[0,0]},"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"z1":{"dtype":"BF16","shape":[0],"data_offsets":[2,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]},"z2":{"dtype":"BF16","shape":[0],"data_offsets":[4,4]}}"#,
+            4
+        )
+        .is_ok());
+
+        // Overlap: [0, 2] + [0, 2] with data_len = 4
+        let err = open_one(
+            "overlap.safetensors",
+            r#"{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]}}"#,
+            4,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("overlapping"), "{err}");
+
+        // Interior 0-byte tensor strictly inside [0, 4] at [2, 2] fails as overlap.
+        let err = open_one(
+            "zero_inside.safetensors",
+            r#"{"a":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]},"z":{"dtype":"BF16","shape":[0],"data_offsets":[2,2]}}"#,
+            4,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("overlapping"), "{err}");
+
+        // Gap: [0, 2] + [4, 6] with data_len = 6
+        let err = open_one(
+            "gap.safetensors",
+            r#"{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]}}"#,
+            6,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("gap"), "{err}");
+
+        // Leading gap: [2, 4] with data_len = 4
+        let err = open_one(
+            "lead_gap.safetensors",
+            r#"{"a":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]}}"#,
+            4,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("gap"), "{err}");
+
+        // Trailing unreferenced bytes: [0, 2] with data_len = 4
+        let err = open_one(
+            "trailing.safetensors",
+            r#"{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]}}"#,
+            4,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("trailing"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -113,7 +113,7 @@ def test_inspect_checkpoint_manifest_via_erallm_format(tmp_path: Path) -> None:
     cp = shutil.copytree(repo_root / "format/vectors/minimal_checkpoint", tmp_path / "cp")
     other = cp / "other.json"
     other.write_text('{"format":"legacy","format_version":999}', encoding="utf-8")
-    with pytest.raises(ValueError, match="manifest.json"):
+    with pytest.raises(ValueError, match=r"manifest\.json"):
         inspect_checkpoint_manifest(other)
 
     # Optional shard digest inspection distinguishes payload edits with identical manifests.

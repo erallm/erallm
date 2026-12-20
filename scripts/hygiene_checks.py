@@ -510,11 +510,10 @@ def _extract_str_literal(node: ast.AST) -> str | None:
 
 
 def _dynamic_import_targets(node: ast.Call, import_mod_aliases: set[str]) -> list[str]:
-    is_dyn = False
-    if isinstance(node.func, ast.Name) and node.func.id in ({"__import__", "import_module"} | import_mod_aliases):
-        is_dyn = True
-    elif isinstance(node.func, ast.Attribute) and node.func.attr == "import_module":
-        is_dyn = True
+    is_dyn = (
+        isinstance(node.func, ast.Name)
+        and node.func.id in ({"__import__", "import_module"} | import_mod_aliases)
+    ) or (isinstance(node.func, ast.Attribute) and node.func.attr == "import_module")
     if not is_dyn:
         return []
     targets: list[str] = []
