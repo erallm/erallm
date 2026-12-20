@@ -527,8 +527,8 @@ def validate_manifest(manifest: Manifest, directory: Path) -> None:
         else:
             raise ValueError(f"tensor {name!r} uses unsupported codec {tensor.codec!r}")
     _validate_ragged_gate_up_pairs(manifest.tensors)
-    validate_safetensors_shards(manifest, directory)
     _validate_aux_containers(manifest.aux_containers, manifest.codecs, has_ple_layers, directory)
+    validate_safetensors_shards(manifest, directory)
 
 
 def _parse_manifest_dict(raw: dict[str, Any]) -> Manifest:

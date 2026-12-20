@@ -58,13 +58,13 @@ pub fn validate_manifest(manifest: &Manifest, dir: &Path) -> Result<()> {
     validate_codecs(&manifest.codecs)?;
     validate_tensors(&manifest.tensors, &manifest.codecs, num_experts, dir)?;
     validate_ragged_gate_up_pairs(&manifest.tensors)?;
-    validate_safetensors_shards(manifest, dir)?;
     validate_aux_containers(
         &manifest.aux_containers,
         &manifest.codecs,
         has_ple_layers,
         dir,
     )?;
+    validate_safetensors_shards(manifest, dir)?;
     Ok(())
 }
 

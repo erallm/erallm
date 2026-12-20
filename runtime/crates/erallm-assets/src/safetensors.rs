@@ -486,4 +486,90 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn open_manifest_loads_minimal_checkpoint_bin_shard() {
+        let ckpt_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../format/vectors/minimal_checkpoint");
+        let manifest = erallm_format::open_checkpoint(&ckpt_dir)
+            .expect("minimal_checkpoint manifest must validate");
+        // SAFETY: checked-in conformance vector files are immutable during test execution.
+        let store = unsafe { SafetensorsStore::open_manifest(&ckpt_dir, &manifest) }.expect(
+            "SafetensorsStore::open_manifest must open minimal_checkpoint weights_00001.bin",
+        );
+        assert_eq!(store.len(), 3);
+        assert_eq!(
+            store.tensor_bytes("layers.0.proj.trellis").unwrap().len(),
+            8192
+        );
+        assert_eq!(store.tensor_bytes("layers.0.proj.suh").unwrap().len(), 256);
+        assert_eq!(store.tensor_bytes("layers.0.proj.svh").unwrap().len(), 256);
+    }
+
+    #[test]
+    fn open_manifest_rejects_cross_shard_duplicates_and_dummy_non_safetensors_extensions() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ref_audit")
+            .join(format!("assets_r2_ext_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let aff_hdr = r#"{"x.weight":{"dtype":"U32","shape":[2,4],"data_offsets":[0,32]},"x.scales":{"dtype":"BF16","shape":[2,1],"data_offsets":[32,36]},"x.biases":{"dtype":"BF16","shape":[2,1],"data_offsets":[36,40]}}"#;
+        let raw_hdr = r#"{"x.weight":{"dtype":"U32","shape":[2,4],"data_offsets":[0,32]}}"#;
+
+        for (tag, aff_shard, raw_shard) in [
+            ("raw_bin", "affine.safetensors", "raw.bin"),
+            ("raw_upper", "affine.safetensors", "raw.SAFETENSORS"),
+            ("both_bin", "affine.bin", "raw.bin"),
+        ] {
+            let sub = root.join(tag);
+            std::fs::create_dir_all(&sub).unwrap();
+            write_raw(&sub, aff_shard, aff_hdr, 40);
+            write_raw(&sub, raw_shard, raw_hdr, 32);
+            let manifest: Manifest = serde_json::from_value(serde_json::json!({
+                "format": "erallm-checkpoint",
+                "format_version": 1,
+                "architecture": {"id": "qwen4_moe", "num_layers": 1, "hidden_size": 32, "topology": {}},
+                "codecs": {"affine": {}, "raw": {}},
+                "eos_token_ids": [1],
+                "aux_containers": {},
+                "tensors": {
+                    "x": {"codec": "affine", "bits": 4, "group_size": 32, "shape": [2, 32], "shard": aff_shard},
+                    "x.weight": {"codec": "raw", "dtype": "U32", "shape": [2, 4], "shard": raw_shard}
+                }
+            }))
+            .unwrap();
+            // SAFETY: test-owned files are unmodified while mapped.
+            let err = unsafe { SafetensorsStore::open_manifest(&sub, &manifest) }
+                .expect_err(&format!("{tag}: cross-shard duplicate must fail"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("duplicate tensor") && msg.contains("x.weight"),
+                "{tag}: unexpected error `{msg}`"
+            );
+        }
+
+        // Non-safetensors dummy shard (`raw.bin` = b"NOT_ST") also fails closed in open_manifest.
+        let dummy_dir = root.join("dummy_bin");
+        std::fs::create_dir_all(&dummy_dir).unwrap();
+        std::fs::write(dummy_dir.join("raw.bin"), b"NOT_ST").unwrap();
+        let dummy_manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "format": "erallm-checkpoint",
+            "format_version": 1,
+            "architecture": {"id": "qwen4_moe", "num_layers": 1, "hidden_size": 32, "topology": {}},
+            "codecs": {"raw": {}},
+            "eos_token_ids": [1],
+            "aux_containers": {},
+            "tensors": {
+                "a": {"codec": "raw", "dtype": "BF16", "shape": [1], "shard": "raw.bin"}
+            }
+        }))
+        .unwrap();
+        // SAFETY: test-owned file is unmodified while mapped.
+        let dummy_err = unsafe { SafetensorsStore::open_manifest(&dummy_dir, &dummy_manifest) }
+            .expect_err("dummy raw.bin must fail closed");
+        assert!(dummy_err.to_string().contains("too short"), "{dummy_err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

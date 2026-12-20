@@ -119,7 +119,9 @@ def test_inspect_checkpoint_manifest_via_erallm_format(tmp_path: Path) -> None:
     # Optional shard digest inspection distinguishes payload edits with identical manifests.
     d1 = inspect_checkpoint_manifest(cp, include_shard_digests=True)
     assert "shard_digests" in d1 and len(d1["payload_sha256"]) == 64
-    (cp / "weights_00001.bin").write_bytes(b"UPDATED_SHARD_PAYLOAD")
+    raw_shard = bytearray((cp / "weights_00001.bin").read_bytes())
+    raw_shard[-1] ^= 0x01
+    (cp / "weights_00001.bin").write_bytes(bytes(raw_shard))
     d2 = inspect_checkpoint_manifest(cp, include_shard_digests=True)
     assert d1["manifest_sha256"] == d2["manifest_sha256"]
     assert d1["payload_sha256"] != d2["payload_sha256"]

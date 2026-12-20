@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _st_fixtures import write_manifest_safetensors_shards
 
 from erallm_format import (
     CHECKPOINT_FORMAT_ID,
@@ -74,8 +75,6 @@ def test_python_full_moe_checkpoint_passes_rust_erallm_cli(tmp_path: Path) -> No
     """Cross-language round-trip: Python writes full MoE+affine+raw+Q4PLES1, Rust CLI validates."""
     ckpt = tmp_path / "moe_ckpt"
     ckpt.mkdir()
-    (ckpt / "shard_00001.bin").write_bytes(b"SHARD1")
-    (ckpt / "shard_00002.bin").write_bytes(b"SHARD2")
     ple_path = ckpt / "ple_table.bin"
     ple_path.write_bytes(pack_q4ples1_bytes(code_bits=256, total_rows=16))
     digest = verify_builtin_trellis_w15()
@@ -163,6 +162,7 @@ def test_python_full_moe_checkpoint_passes_rust_erallm_cli(tmp_path: Path) -> No
         },
     )
     legacy_tok = "spec" + "1"
+    write_manifest_safetensors_shards(manifest, ckpt)
     mpath = write_checkpoint_manifest(manifest, ckpt)
     assert legacy_tok not in mpath.read_text(encoding="utf-8").lower()
     loaded = open_checkpoint(ckpt)

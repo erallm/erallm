@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
 from pathlib import Path
 
 from erallm_format._trellis_w15_table import (
@@ -38,6 +39,31 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _pack_minimal_trellis_safetensors() -> bytes:
+    """Build deterministic Safetensors bytes for `layers.0.proj` (`trellis-w15`, rate_n=64, [128,128])."""
+    trellis_bytes = bytes(((i * 31 + 7) & 0xFF) for i in range(8 * 8 * 64 * 2))
+    suh_bytes = b"".join(struct.pack("<H", 0x3C00 if i % 2 == 0 else 0xBC00) for i in range(128))
+    svh_bytes = b"".join(
+        struct.pack("<H", 0x3C00 if (i + 1) % 2 == 0 else 0xBC00) for i in range(128)
+    )
+    entries: tuple[tuple[str, str, list[int], bytes], ...] = (
+        ("layers.0.proj.trellis", "U16", [8, 8, 64], trellis_bytes),
+        ("layers.0.proj.suh", "F16", [128], suh_bytes),
+        ("layers.0.proj.svh", "F16", [128], svh_bytes),
+    )
+    hdr: dict[str, object] = {
+        "__metadata__": {"codec": CODEC_ID, "format": CHECKPOINT_FORMAT_ID},
+    }
+    payload = bytearray()
+    for key, dtype, shape, raw in entries:
+        start = len(payload)
+        payload.extend(raw)
+        hdr[key] = {"dtype": dtype, "shape": shape, "data_offsets": [start, len(payload)]}
+    hdr_bytes = json.dumps(hdr, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    hdr_bytes += b" " * (-len(hdr_bytes) % 8)
+    return struct.pack("<Q", len(hdr_bytes)) + hdr_bytes + bytes(payload)
+
+
 def generate_vectors(vectors_dir: Path) -> dict[str, object]:
     """Generate the deterministic minimal native v1 conformance vector."""
     digest = verify_builtin_trellis_w15()
@@ -45,7 +71,7 @@ def generate_vectors(vectors_dir: Path) -> dict[str, object]:
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     shard_name = "weights_00001.bin"
     ple_name = "ple_table.bin"
-    shard_bytes = b"ERALLM_SYNTH_SHARD_V1\0" + bytes(range(64))
+    shard_bytes = _pack_minimal_trellis_safetensors()
     (ckpt_dir / shard_name).write_bytes(shard_bytes)
     ple_bytes = pack_q4ples1_bytes(code_bits=256, total_rows=16)
     (ckpt_dir / ple_name).write_bytes(ple_bytes)

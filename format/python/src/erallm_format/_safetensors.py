@@ -249,15 +249,14 @@ def _parse_safetensors_header(path: Path, rel: str) -> dict[str, tuple[str, tupl
 
 
 def validate_safetensors_shards(manifest: Manifest, directory: Path) -> None:
-    """Validate headers, dtypes, shapes, and __metadata__ of all referenced `.safetensors` shards."""
+    """Validate headers, dtypes, shapes, and __metadata__ of every manifest-referenced shard."""
     st_shards: set[str] = set()
     for t in manifest.tensors.values():
-        if t.shard is not None and t.shard.endswith(".safetensors"):
+        if t.shard is not None:
             st_shards.add(t.shard)
         if t.groups is not None:
             for g in t.groups:
-                if g.shard.endswith(".safetensors"):
-                    st_shards.add(g.shard)
+                st_shards.add(g.shard)
     if not st_shards:
         return
 
@@ -296,8 +295,6 @@ def validate_safetensors_shards(manifest: Manifest, directory: Path) -> None:
                 _, out_d, in_d = t.shape
                 in_t, out_t = in_d // _TILE, out_d // _TILE
                 for g in t.groups:
-                    if not g.shard.endswith(".safetensors"):
-                        continue
                     hdr = parsed[g.shard]
                     g_stem = f"{name}.g{g.group_id}"
                     if f"{g_stem}.trellis" in hdr:
@@ -311,7 +308,7 @@ def validate_safetensors_shards(manifest: Manifest, directory: Path) -> None:
                     _expect(g.shard, f"{stem}.trellis", "U16", (g.count, in_t, out_t, g.rate_n))
                     _expect(g.shard, f"{stem}.suh", "F16", (g.count, in_d))
                     _expect(g.shard, f"{stem}.svh", "F16", (g.count, out_d))
-            elif t.shard is not None and t.shard.endswith(".safetensors"):
+            elif t.shard is not None:
                 assert t.rate_n is not None
                 out_d, in_d = t.shape
                 _expect(
@@ -319,7 +316,7 @@ def validate_safetensors_shards(manifest: Manifest, directory: Path) -> None:
                 )
                 _expect(t.shard, f"{name}.suh", "F16", (in_d,))
                 _expect(t.shard, f"{name}.svh", "F16", (out_d,))
-        elif t.codec == "affine" and t.shard is not None and t.shard.endswith(".safetensors"):
+        elif t.codec == "affine" and t.shard is not None:
             assert t.bits is not None and t.group_size is not None
             lead = t.shape[:-1]
             in_d = t.shape[-1]
@@ -332,7 +329,7 @@ def validate_safetensors_shards(manifest: Manifest, directory: Path) -> None:
             _expect(t.shard, f"{name}.weight", "U32", (*lead, total_bits // 32))
             _expect(t.shard, f"{name}.scales", "BF16", (*lead, ng))
             _expect(t.shard, f"{name}.biases", "BF16", (*lead, ng))
-        elif t.codec == "raw" and t.shard is not None and t.shard.endswith(".safetensors"):
+        elif t.codec == "raw" and t.shard is not None:
             assert t.dtype is not None
             _expect(t.shard, name, t.dtype, t.shape)
 

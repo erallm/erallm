@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _st_fixtures import write_manifest_safetensors_shards, write_raw_st
 
 from erallm_format import (
     CHECKPOINT_FORMAT_ID,
@@ -45,8 +46,6 @@ from erallm_format.q4ples1 import sha256_file
 
 def _build_valid_moe_ckpt(root: Path) -> tuple[Path, Manifest]:
     root.mkdir(parents=True, exist_ok=True)
-    (root / "shard_00001.bin").write_bytes(b"SHARD_A")
-    (root / "shard_00002.bin").write_bytes(b"SHARD_B")
     ple_path = root / "ple_table.bin"
     ple_path.write_bytes(pack_q4ples1_bytes(code_bits=256, total_rows=16))
     gu = (
@@ -118,6 +117,7 @@ def _build_valid_moe_ckpt(root: Path) -> tuple[Path, Manifest]:
             )
         },
     )
+    write_manifest_safetensors_shards(manifest, root)
     write_checkpoint_manifest(manifest, root)
     return root, manifest
 
@@ -610,12 +610,6 @@ def test_rejects_empty_tensors_empty_shards_bad_safetensors_and_neg_mu_scale(
         validate_q4ples1_file(ple_path, ple_spec)
 
 
-def _write_raw_st(path: Path, hdr_json: str, data_len: int) -> None:
-    hb = hdr_json.encode("utf-8")
-    hb += b" " * (-len(hb) % 8)
-    path.write_bytes(struct.pack("<Q", len(hb)) + hb + bytes(data_len))
-
-
 def test_r1_huge_shape_dims_rejected_instantly(tmp_path: Path) -> None:
     from erallm_format._safetensors import _parse_safetensors_header
 
@@ -639,7 +633,7 @@ def test_r1_huge_shape_dims_rejected_instantly(tmp_path: Path) -> None:
     ]
     for idx, hdr_json in enumerate(cases):
         shard = tmp_path / f"huge_{idx}.safetensors"
-        _write_raw_st(shard, hdr_json, 2)
+        write_raw_st(shard, hdr_json, 2)
         t0 = time.perf_counter()
         with pytest.raises(ValueError):
             _parse_safetensors_header(shard, shard.name)
@@ -667,7 +661,7 @@ def test_r1_safetensors_offset_coverage_and_overlap_checks(tmp_path: Path) -> No
     write_checkpoint_manifest(st_manifest, ckpt)
 
     # Valid contiguous [0, 2] + [2, 4] with data_len = 4 passes.
-    _write_raw_st(
+    write_raw_st(
         shard,
         '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]}}',
         4,
@@ -675,7 +669,7 @@ def test_r1_safetensors_offset_coverage_and_overlap_checks(tmp_path: Path) -> No
     open_checkpoint(ckpt)
 
     # (a) Overlapping [0, 2] + [0, 2] with data_len = 4 rejected.
-    _write_raw_st(
+    write_raw_st(
         shard,
         '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]}}',
         4,
@@ -684,7 +678,7 @@ def test_r1_safetensors_offset_coverage_and_overlap_checks(tmp_path: Path) -> No
         open_checkpoint(ckpt)
 
     # (b) Gap [0, 2] + [4, 6] with data_len = 6 rejected.
-    _write_raw_st(
+    write_raw_st(
         shard,
         '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]}}',
         6,
@@ -693,7 +687,7 @@ def test_r1_safetensors_offset_coverage_and_overlap_checks(tmp_path: Path) -> No
         open_checkpoint(ckpt)
 
     # (c) Trailing unreferenced bytes [0, 2] + [2, 4] with data_len = 6 rejected.
-    _write_raw_st(
+    write_raw_st(
         shard,
         '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]}}',
         6,
@@ -702,7 +696,7 @@ def test_r1_safetensors_offset_coverage_and_overlap_checks(tmp_path: Path) -> No
         open_checkpoint(ckpt)
 
     # (d) Leading gap [2, 4] + [4, 6] with data_len = 6 rejected.
-    _write_raw_st(
+    write_raw_st(
         shard,
         '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]}}',
         6,
@@ -712,14 +706,14 @@ def test_r1_safetensors_offset_coverage_and_overlap_checks(tmp_path: Path) -> No
 
     # (e) 0-byte tensors at boundaries pass header check; interior 0-byte fails as overlap.
     ok_zero = tmp_path / "zero_ok.safetensors"
-    _write_raw_st(
+    write_raw_st(
         ok_zero,
         '{"z0":{"dtype":"BF16","shape":[0],"data_offsets":[0,0]},"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"z1":{"dtype":"BF16","shape":[0],"data_offsets":[2,2]}}',
         2,
     )
     assert set(_parse_safetensors_header(ok_zero, ok_zero.name)) == {"z0", "a", "z1"}
     bad_zero = tmp_path / "zero_bad.safetensors"
-    _write_raw_st(
+    write_raw_st(
         bad_zero,
         '{"a":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]},"z":{"dtype":"BF16","shape":[0],"data_offsets":[2,2]}}',
         4,
@@ -731,12 +725,12 @@ def test_r1_safetensors_offset_coverage_and_overlap_checks(tmp_path: Path) -> No
 def test_r1_cross_shard_duplicate_physical_keys_and_missing_ple_aux(tmp_path: Path) -> None:
     # Finding 3: duplicate physical tensor key `x.weight` across affine and raw shards.
     ckpt, manifest = _build_valid_moe_ckpt(tmp_path / "r1_dup_keys")
-    _write_raw_st(
+    write_raw_st(
         ckpt / "affine.safetensors",
         '{"x.weight":{"dtype":"U32","shape":[2,4],"data_offsets":[0,32]},"x.scales":{"dtype":"BF16","shape":[2,1],"data_offsets":[32,36]},"x.biases":{"dtype":"BF16","shape":[2,1],"data_offsets":[36,40]}}',
         40,
     )
-    _write_raw_st(
+    write_raw_st(
         ckpt / "raw.safetensors",
         '{"x.weight":{"dtype":"U32","shape":[2,4],"data_offsets":[0,32]}}',
         32,

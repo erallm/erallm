@@ -1,5 +1,5 @@
 //! Checkpoint directory layout, legacy naming, `generation_config.json` EOS parity,
-//! and `.safetensors` header / `__metadata__` validation.
+//! and Safetensors shard header / `__metadata__` validation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -356,9 +356,6 @@ fn check_trellis_st(
         let (out_d, in_d) = (t.shape[1], t.shape[2]);
         let (in_t, out_t) = (in_d / TILE, out_d / TILE);
         for g in groups {
-            if !g.shard.ends_with(".safetensors") {
-                continue;
-            }
             let hdr = &parsed[&g.shard];
             let g_stem = format!("{name}.g{}", g.group_id);
             let stem = if hdr.contains_key(&format!("{g_stem}.trellis")) {
@@ -399,7 +396,7 @@ fn check_trellis_st(
                 &[g.count, out_d],
             )?;
         }
-    } else if let Some(shard) = t.shard.as_deref().filter(|s| s.ends_with(".safetensors")) {
+    } else if let Some(shard) = t.shard.as_deref() {
         let rate_n = t.rate_n.unwrap_or(0);
         let (out_d, in_d) = (t.shape[0], t.shape[1]);
         expect_st_entry(
@@ -436,7 +433,7 @@ fn check_affine_st(
     name: &str,
     t: &EncodedTensorSpec,
 ) -> Result<()> {
-    let Some(shard) = t.shard.as_deref().filter(|s| s.ends_with(".safetensors")) else {
+    let Some(shard) = t.shard.as_deref() else {
         return Ok(());
     };
     let bits = usize::from(t.bits.unwrap_or(0));
@@ -486,14 +483,10 @@ pub(crate) fn validate_safetensors_shards(manifest: &Manifest, dir: &Path) -> Re
     let mut st_shards = BTreeSet::new();
     for t in manifest.tensors.values() {
         if let Some(s) = &t.shard {
-            if s.ends_with(".safetensors") {
-                st_shards.insert(s.clone());
-            }
+            st_shards.insert(s.clone());
         }
         for g in t.groups.iter().flatten() {
-            if g.shard.ends_with(".safetensors") {
-                st_shards.insert(g.shard.clone());
-            }
+            st_shards.insert(g.shard.clone());
         }
     }
     if st_shards.is_empty() {
@@ -521,7 +514,7 @@ pub(crate) fn validate_safetensors_shards(manifest: &Manifest, dir: &Path) -> Re
             CODEC_TRELLIS_W15 => check_trellis_st(&parsed, &mut claimed, name, t)?,
             CODEC_AFFINE => check_affine_st(&parsed, &mut claimed, name, t)?,
             CODEC_RAW => {
-                if let Some(shard) = t.shard.as_deref().filter(|s| s.ends_with(".safetensors")) {
+                if let Some(shard) = t.shard.as_deref() {
                     let dtype = t.dtype.as_deref().unwrap_or("");
                     expect_st_entry(&parsed, &mut claimed, shard, name, dtype, &t.shape)?;
                 }

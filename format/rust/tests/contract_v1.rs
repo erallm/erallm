@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod common;
+
 use erallm_format::{
     crc32_ieee, hex_encode, open_checkpoint, parse_q4ples1_header, sha256_bytes, trellis_w15_pair,
     validate_manifest, validate_q4ples1_file, ArchitectureSpec, AuxContainerSpec, CodecDeclaration,
@@ -282,8 +284,6 @@ fn sample_tensors() -> BTreeMap<String, EncodedTensorSpec> {
 }
 
 fn write_full_moe_checkpoint(dir: &Path) -> Manifest {
-    fs::write(dir.join("shard_00001.bin"), b"SHARD_1").expect("write shard 1");
-    fs::write(dir.join("shard_00002.bin"), b"SHARD_2").expect("write shard 2");
     let ple_bytes = pack_q4ples1_bytes(256, 16, 64);
     let ple_sha = hex_encode(&sha256_bytes(&ple_bytes));
     fs::write(dir.join("ple_table.bin"), &ple_bytes).expect("write ple_table.bin");
@@ -322,6 +322,7 @@ fn write_full_moe_checkpoint(dir: &Path) -> Manifest {
         v.aux_containers = aux_containers;
         v
     };
+    common::write_manifest_safetensors_shards(dir, &manifest);
     let json_text = serde_json::to_string_pretty(&manifest).expect("serialize manifest");
     assert!(!json_text
         .to_ascii_lowercase()

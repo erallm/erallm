@@ -81,7 +81,7 @@ def test_cli_inspect_minimal_checkpoint_text_and_json() -> None:
     assert data["tensor_count"] == 1
     assert data["tensors_by_codec"] == {"trellis-w15": 1}
     assert data["shard_count"] == 1
-    assert data["shards"] == [{"file": "weights_00001.bin", "bytes": 86}]
+    assert data["shards"] == [{"file": "weights_00001.bin", "bytes": 9016}]
     assert data["aux_containers"]["ple"]["container"] == "Q4PLES1"
     assert data["aux_containers"]["ple"]["bytes"] == 2960
     assert "layers.0.proj" in data["tensors"]

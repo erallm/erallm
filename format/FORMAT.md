@@ -7,7 +7,7 @@ This document is the normative contract shared by **Quantization** (`erallm-quan
 Every **Checkpoint** is an immutable directory centered on `manifest.json`:
 
 1. `manifest.json`: Root **Manifest** declaring `"format": "erallm-checkpoint"`, `"format_version": 1`, **Architecture** metadata (including `topology`), per-tensor **Codec** declarations, `eos_token_ids`, `aux_containers`, and integrity digests (codec codebook digest and optional auxiliary container SHA-256).
-2. One or more shard files containing **Encoded Tensors**: full release checkpoints store Safetensors shards (`model-00001-of-0000N.safetensors`), while minimal synthetic conformance vectors (`format/vectors/minimal_checkpoint`) may use compact binary shard fixtures (`weights_00001.bin`).
+2. One or more Safetensors shard files containing **Encoded Tensors** (for example `model-00001-of-0000N.safetensors`, or `weights_00001.bin` in `format/vectors/minimal_checkpoint`). Every manifest-declared tensor shard MUST be a valid Safetensors file regardless of filename extension and is validated identically by `erallm-format` and `erallm-assets`.
 3. Auxiliary container payloads referenced by `aux_containers` (for example a `Q4PLES1\0` **PLE** table `ple_table.bin`, or `{}` when unused).
 4. Release checkpoint metadata: `tokenizer.json`, `tokenizer_config.json`, `generation_config.json` (whose `eos_token_id` list MUST equal `manifest.eos_token_ids`), optional `chat_template.jinja` / `tiktoken.model`, and `LICENSE`. Minimal synthetic conformance vectors omit tokenizer assets. Legacy `config.json` and `model.safetensors.index.json` are forbidden in native v1 checkpoints.
 
@@ -29,9 +29,9 @@ Required top-level JSON keys:
 - `eos_token_ids`: Non-empty list of unsigned integer EOS token IDs (single authoritative list; readers MUST NOT guess fallback EOS IDs).
 - `aux_containers`: Mapping (`{}` when unused) from logical container name (e.g. `"ple"`) to `{ "container": "Q4PLES1", "version": 1, "file": "ple_table.bin", "codec": "trellis-w15", "codebook_digest": "<64-hex>", "code_bits": <mult-of-8>, "scale_bits": 8, "total_rows": <u64>, "n_heads": 16, "head_dim": 128, "sha256": "<optional 64-hex>" }`. Standard `Q4PLES1` PLE bit-widths map `3`/`4`/`5`/`6`-bit tables to `code_bits` `384`/`512`/`640`/`768` (see [CONTAINER.md](containers/q4ples1/CONTAINER.md)).
 
-Readers MUST fail closed on unknown `format`, unsupported `format_version`, missing required top-level or architecture fields, unknown codecs, unsafe or symlinked relative paths, missing shards/containers, invalid tensor parameters, mismatched `codebook_digest`, or corrupt `Q4PLES1` headers/offsets/CRC32/SHA-256.
+Readers MUST fail closed on unknown `format`, unsupported `format_version`, missing required top-level or architecture fields, unknown codecs, unsafe or symlinked relative paths, missing shards/containers, invalid tensor parameters, invalid or non-Safetensors shard headers/dtypes/shapes/offsets or cross-shard duplicate keys, mismatched `codebook_digest`, or corrupt `Q4PLES1` headers/offsets/CRC32/SHA-256.
 
 ## 3. Conformance & Determinism
 
-- `format/vectors/MANIFEST.json` currently enforces cross-language manifest, `Q4PLES1` container, and codebook-digest conformance across Python and Rust (`minimal_checkpoint/weights_00001.bin` is a compact structural fixture); bit-exact decoded FP32 tensor conformance vectors are planned.
+- `format/vectors/MANIFEST.json` enforces cross-language manifest, Safetensors shard (`minimal_checkpoint/weights_00001.bin` is a deterministic valid Safetensors file validated identically by `erallm-format` and `erallm-assets`), `Q4PLES1` container, and codebook-digest conformance across Python and Rust; bit-exact decoded FP32 tensor conformance vectors are planned.
 - Floating-point LUT construction and reduction order are pinned by each **Codec** contract; C++ reference builds MUST compile with `-ffp-contract=off`.
