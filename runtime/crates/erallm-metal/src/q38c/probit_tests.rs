@@ -645,10 +645,19 @@ fn probit_k10_cfg_msl_and_f32_writer_fixtures() {
     let main = stq_msl_for(&k10);
     let w6h = wave6h_cfg::library(&k10);
     for (name, src) in [("main", &main), ("w6h", &w6h)] {
-        assert!(src.contains("constant constexpr uint STQ_TOPK = 10u;"), "{name}");
-        assert!(src.contains("constant constexpr uint STQ_PROBIT_K10 = 1u;"), "{name}");
+        assert!(
+            src.contains("constant constexpr uint STQ_TOPK = 10u;"),
+            "{name}"
+        );
+        assert!(
+            src.contains("constant constexpr uint STQ_PROBIT_K10 = 1u;"),
+            "{name}"
+        );
         assert!(src.contains("stq_probit_write_k10("), "{name}");
-        assert!(src.contains("old_ext > 0xFFFFFFFFu - extra_count"), "{name}");
+        assert!(
+            src.contains("old_ext > 0xFFFFFFFFu - extra_count"),
+            "{name}"
+        );
         for row in &PROBIT_K10_U_QMC4_HALF {
             for &v in row {
                 let s = format!("{v:.9}f");
@@ -674,7 +683,10 @@ fn probit_k10_cfg_msl_and_f32_writer_fixtures() {
         let mx = z.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let ex: [f32; 10] = std::array::from_fn(|i| (z[i] - mx).exp());
         let tot: f32 = ex.iter().sum();
-        (std::array::from_fn(|i| ex[i] / tot), [z[6], z[7], z[8], z[9]])
+        (
+            std::array::from_fn(|i| ex[i] / tot),
+            [z[6], z[7], z[8], z[9]],
+        )
     };
     let (pk0, lg0) = mk_pk([4.0, 3.8, 3.6, 3.4, 3.2, 3.0, 2.5, 2.0, -0.5, -1.0]);
     let (id0, wt0) = probit_write_k10_ref(&sk, &pk0, lg0, 1.0, 2.0, None);
@@ -685,7 +697,8 @@ fn probit_k10_cfg_msl_and_f32_writer_fixtures() {
     let sk9: [u32; 9] = std::array::from_fn(|i| sk[i]);
     let pk1_9: [f32; 9] = std::array::from_fn(|i| pk1[i]);
     let (id1, wt1) = probit_write_k10_ref(&sk, &pk1, lg1, 1.0, 2.0, Some(1.0));
-    let (r_id, r_wt) = probit_write_ref_with(&sk9, &pk1_9, 0.5, 1.0, 2.0, ProbitMode::Ref, Some(1.0));
+    let (r_id, r_wt) =
+        probit_write_ref_with(&sk9, &pk1_9, 0.5, 1.0, 2.0, ProbitMode::Ref, Some(1.0));
     assert_eq!(&id1[..9], &r_id[..]);
     for k in 0..9 {
         assert_eq!(wt1[k].to_bits(), r_wt[k].to_bits(), "single-boundary {k}");

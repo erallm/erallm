@@ -148,17 +148,19 @@ impl ProbitMode {
     }
 }
 
-/// Exact native 9th-expert dispatch telemetry accumulated across routed trunk token-layers.
+/// Exact native extra-expert dispatch telemetry accumulated across routed trunk token-layers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProbitDispatchStats {
-    /// Number of routed trunk token-layers where slot `K` carried a live 9th expert (`w9 > 0`).
+    /// Total live extra routed expert dispatches beyond `BASE_TOPK` across trunk token-layers
+    /// (`0` or `1` per token-layer in `ref`/`cheap`, `0`, `1`, or `2` per token-layer in `k10`).
     pub extra_dispatches: u64,
     /// Total routed trunk token-layers evaluated by the probit router.
     pub total_token_layers: u64,
 }
 
 impl ProbitDispatchStats {
-    /// Fraction of routed trunk token-layers that dispatched a 9th expert (`0.0` when total is 0).
+    /// Mean live extra routed experts per trunk token-layer (`0.0` when total is 0; up to `1.0` in
+    /// `ref`/`cheap` and up to `2.0` in `k10`).
     #[inline]
     pub fn extra_rate(&self) -> f64 {
         if self.total_token_layers > 0 {

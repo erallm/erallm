@@ -235,11 +235,12 @@ pub struct ErallmCudaBundleView {
     pub reserved_probit: u32,
 }
 
-/// C-ABI probit 9th-expert dispatch telemetry matching `struct ErallmCudaProbitStats`.
+/// C-ABI probit extra-expert dispatch telemetry matching `struct ErallmCudaProbitStats`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ErallmCudaProbitStats {
-    /// Routed trunk token-layers where slot `K` carried a live 9th expert (`w9 > 0`).
+    /// Live extra routed expert dispatches beyond `BASE_TOPK` across trunk token-layers
+    /// (`0/1` per token-layer in `ref`/`cheap`, `0/1/2` in `k10`).
     pub extra_dispatches: u64,
     /// Total routed trunk token-layers evaluated by the probit router.
     pub total_token_layers: u64,

@@ -614,7 +614,11 @@ fn probit_k10_mode_table_and_blend_invariants() {
     let err = ProbitMode::parse("bogus").unwrap_err();
     assert!(err.contains("'ref', 'cheap', or 'k10'"), "{err}");
 
-    let cfg_ref = parse(&[(KEY_SIGMA, "1.0")]).unwrap().unwrap().resolve(2).unwrap();
+    let cfg_ref = parse(&[(KEY_SIGMA, "1.0")])
+        .unwrap()
+        .unwrap()
+        .resolve(2)
+        .unwrap();
     let cfg_k10 = parse(&[(KEY_SIGMA, "1.0"), (KEY_MODE, "k10"), (KEY_TAU, "2.0")])
         .unwrap()
         .unwrap()
@@ -706,5 +710,8 @@ fn probit_k10_mode_table_and_blend_invariants() {
     let mut meta = BTreeMap::new();
     st.insert_metadata(&cfg_k10, &mut meta);
     assert_eq!(meta.get("probit_mode").map(String::as_str), Some("k10"));
-    assert_eq!(meta.get("probit_k_eff").map(String::as_str), Some("9.450000"));
+    assert_eq!(
+        meta.get("probit_k_eff").map(String::as_str),
+        Some("9.450000")
+    );
 }

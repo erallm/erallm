@@ -94,16 +94,21 @@ pub(crate) fn parse_open_options(
 pub fn resolve_for_bundle(req: &ProbitRequest, bundle: &CheckpointBundle) -> Result<ProbitCfg> {
     let cfg = bundle.config();
     let store = bundle.store();
-    check_geometry_for_mode(cfg.top_k, bundle.norm_topk_prob(), cfg.num_experts, req.mode)
-        .and_then(|()| {
-            check_store(
-                |k| store.descriptor(k).is_some(),
-                |k| store.descriptor(k).map(|d| d.dtype_name.clone()),
-                cfg.num_layers,
-            )
-        })
-        .and_then(|()| req.resolve(cfg.num_layers))
-        .map_err(RuntimeError::Config)
+    check_geometry_for_mode(
+        cfg.top_k,
+        bundle.norm_topk_prob(),
+        cfg.num_experts,
+        req.mode,
+    )
+    .and_then(|()| {
+        check_store(
+            |k| store.descriptor(k).is_some(),
+            |k| store.descriptor(k).map(|d| d.dtype_name.clone()),
+            cfg.num_layers,
+        )
+    })
+    .and_then(|()| req.resolve(cfg.num_layers))
+    .map_err(RuntimeError::Config)
 }
 
 /// Optional wrapper over [`resolve_for_bundle`] for `CudaStepDevice::open`.

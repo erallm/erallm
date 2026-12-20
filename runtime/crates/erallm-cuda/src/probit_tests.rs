@@ -257,7 +257,10 @@ fn probit_erf_constants_and_writer_match_cuda_header() {
     for row in &PROBIT_K10_U_QMC4_HALF {
         for &v in row {
             let s = format!("{v:.9}f");
-            assert!(header.contains(&s), "CUDA header missing K10 QMC literal {s}");
+            assert!(
+                header.contains(&s),
+                "CUDA header missing K10 QMC literal {s}"
+            );
         }
     }
 }
@@ -473,7 +476,10 @@ fn probit_k10_geometry_and_bf16_writer_fixtures() {
         let mx = z.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let ex: [f32; 10] = std::array::from_fn(|i| (z[i] - mx).exp());
         let tot: f32 = ex.iter().sum();
-        (std::array::from_fn(|i| ex[i] / tot), [z[6], z[7], z[8], z[9]])
+        (
+            std::array::from_fn(|i| ex[i] / tot),
+            [z[6], z[7], z[8], z[9]],
+        )
     };
 
     // Out-of-band -> matches hard top-8, sentinels in slots 8 and 9.
@@ -491,7 +497,11 @@ fn probit_k10_geometry_and_bf16_writer_fixtures() {
         let (r_id, r_wt) = probit_write_ref_with(&sk9, &pk1_9, 0.5, 1.0, 2.0, ProbitMode::Ref, tl);
         for k in 0..9 {
             assert_eq!(id1[k], r_id[k], "single-boundary id {k}");
-            assert_eq!(wt1[k].to_bits(), r_wt[k].to_bits(), "single-boundary wt {k}");
+            assert_eq!(
+                wt1[k].to_bits(),
+                r_wt[k].to_bits(),
+                "single-boundary wt {k}"
+            );
         }
         assert_eq!((id1[9], wt1[9].to_bits()), (SENTINEL_EID, 0));
     }
