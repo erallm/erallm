@@ -15,7 +15,7 @@ use erallm_assets::{EmbedHostTable, PleHostEngine, PleSequenceHasher};
 use crate::ffi::{
     dtype_name_to_cuda, ErallmCudaBundleView, ErallmCudaModelConfig, ErallmCudaQuantHint,
     ErallmCudaTensorView, ERALLM_CUDA_DTYPE_U8, ERALLM_CUDA_PROBIT_FLAG_CHEAP,
-    ERALLM_CUDA_PROBIT_FLAG_STATS, ERALLM_CUDA_PROBIT_FLAG_TAPER,
+    ERALLM_CUDA_PROBIT_FLAG_K10, ERALLM_CUDA_PROBIT_FLAG_STATS, ERALLM_CUDA_PROBIT_FLAG_TAPER,
 };
 use crate::probit::{ProbitCfg, ProbitMode};
 use crate::to_i32;
@@ -326,8 +326,10 @@ impl BorrowedBundleView<'_> {
             None => (0u32, 0.0f32),
             Some(p) => {
                 let mut f = 0u32;
-                if p.mode == ProbitMode::Cheap {
-                    f |= ERALLM_CUDA_PROBIT_FLAG_CHEAP;
+                match p.mode {
+                    ProbitMode::Ref => {}
+                    ProbitMode::Cheap => f |= ERALLM_CUDA_PROBIT_FLAG_CHEAP,
+                    ProbitMode::K10 => f |= ERALLM_CUDA_PROBIT_FLAG_K10,
                 }
                 let tl = match p.taper_lo {
                     Some(v) => {
@@ -732,6 +734,20 @@ mod tests {
         // SAFETY: `praw.probit_sigmas` borrows `with_probit`, stationary for this statement.
         let s = unsafe { std::slice::from_raw_parts(praw.probit_sigmas, praw.probit_num_sigmas) };
         assert_eq!(s, &[0.25, 0.0]);
+        let mut with_k10 = build_and_move();
+        with_k10.probit = Some(ProbitCfg {
+            tau: 2.0,
+            sigmas: vec![0.25, 0.5],
+            mode: ProbitMode::K10,
+            taper_lo: Some(1.0),
+        });
+        let k10_raw = with_k10
+            .as_view(&rope, std::ptr::null_mut(), false, false)
+            .as_raw();
+        assert_eq!(
+            k10_raw.probit_flags,
+            ERALLM_CUDA_PROBIT_FLAG_K10 | ERALLM_CUDA_PROBIT_FLAG_TAPER
+        );
         // SAFETY: `raw` borrows `borrowed` and `moved`, both stationary for this block.
         unsafe {
             let tviews = std::slice::from_raw_parts(raw.tensors, raw.num_tensors);

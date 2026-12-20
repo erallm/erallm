@@ -23,6 +23,15 @@ pub(super) fn emit_topk_helper(s: &mut String, cfg: &ModelCfg) {
         1,
         "w6h hard top-K writer moved"
     );
+    let writer = if cfg
+        .probit
+        .as_ref()
+        .is_some_and(|p| p.mode == crate::probit::ProbitMode::K10)
+    {
+        TOPK_PROBIT_K10_WRITE
+    } else {
+        TOPK_PROBIT_WRITE
+    };
     let body = TOPK
         .replace(
             "    constant uint4& cfg,\n    threadgroup float* smem,",
@@ -36,7 +45,7 @@ pub(super) fn emit_topk_helper(s: &mut String, cfg: &ModelCfg) {
             "  w6h_rtr_topk_body(rs, eid, ew, ctl, cfg, smem, t, tid, sg, lane);",
             "  w6h_rtr_topk_body(rs, eid, ew, ctl, cfg, pstats, smem, t, tid, sg, lane);",
         )
-        .replace(TOPK_HARD_WRITE, TOPK_PROBIT_WRITE);
+        .replace(TOPK_HARD_WRITE, writer);
     s.push_str(&body);
 }
 
@@ -110,6 +119,19 @@ const TOPK_PROBIT_WRITE: &str = r#"    (void)sm;
     if (lane == 0u) {
       const float delta = max(0.0f, rs[row_off + sel[STQ_TOPK - 2u]] - rs[row_off + sel[STQ_TOPK - 1u]]);
       stq_probit_write(sel, sw, delta, as_type<float>(cfg.w), eid + ulong(t) * STQ_TOPK, ew + ulong(t) * STQ_TOPK, pstats);
+    }
+"#;
+
+/// Probit K10 writer: lane 0 passes the 4 boundary logits `lg_b = {z_6, z_7, z_8, z_9}` to `stq_probit_write_k10`.
+const TOPK_PROBIT_K10_WRITE: &str = r#"    (void)sm;
+    if (lane == 0u) {
+      const float lg_b[4] = {
+        rs[row_off + sel[STQ_TOPK - 4u]],
+        rs[row_off + sel[STQ_TOPK - 3u]],
+        rs[row_off + sel[STQ_TOPK - 2u]],
+        rs[row_off + sel[STQ_TOPK - 1u]],
+      };
+      stq_probit_write_k10(sel, sw, lg_b, as_type<float>(cfg.w), eid + ulong(t) * STQ_TOPK, ew + ulong(t) * STQ_TOPK, pstats);
     }
 "#;
 

@@ -600,3 +600,111 @@ fn probit_cheap_and_c1_taper_reference_fixtures() {
         Some("8.150000")
     );
 }
+
+#[test]
+fn probit_k10_mode_table_and_blend_invariants() {
+    assert_eq!(ProbitMode::Ref.extra_slots(), 1);
+    assert_eq!(ProbitMode::Cheap.extra_slots(), 1);
+    assert_eq!(ProbitMode::K10.extra_slots(), 2);
+    assert_eq!(
+        (ProbitMode::K10.as_str(), ProbitMode::K10.tag()),
+        ("k10", 2u8)
+    );
+    assert_eq!(ProbitMode::parse(" k10 ").unwrap(), ProbitMode::K10);
+    let err = ProbitMode::parse("bogus").unwrap_err();
+    assert!(err.contains("'ref', 'cheap', or 'k10'"), "{err}");
+
+    let cfg_ref = parse(&[(KEY_SIGMA, "1.0")]).unwrap().unwrap().resolve(2).unwrap();
+    let cfg_k10 = parse(&[(KEY_SIGMA, "1.0"), (KEY_MODE, "k10"), (KEY_TAU, "2.0")])
+        .unwrap()
+        .unwrap()
+        .resolve(2)
+        .unwrap();
+    assert_eq!((cfg_ref.extra_slots(), cfg_ref.runtime_topk()), (1, 9));
+    assert_eq!((cfg_k10.extra_slots(), cfg_k10.runtime_topk()), (2, 10));
+
+    // ZCA-whitened 32-pt antithetic table has Cov = (1/16) sum_{m=0..16} u_m u_m^T == I_4.
+    for i in 0..4 {
+        for j in 0..4 {
+            let cov: f64 = PROBIT_K10_U_QMC4_HALF
+                .iter()
+                .map(|r| f64::from(r[i]) * f64::from(r[j]))
+                .sum::<f64>()
+                / 16.0;
+            let want = if i == j { 1.0 } else { 0.0 };
+            assert!((cov - want).abs() < 1e-5, "cov[{i},{j}]={cov}");
+        }
+    }
+
+    // Helper: construct normalized full softmax pk[0..10] from 10 logits.
+    let mk_pk = |z: [f32; 10]| -> ([f32; 10], f32, [f32; 4]) {
+        let mx = z.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let ex: [f32; 10] = std::array::from_fn(|i| (z[i] - mx).exp());
+        let tot: f32 = ex.iter().sum();
+        let pk: [f32; 10] = std::array::from_fn(|i| ex[i] / tot);
+        let smk: f32 = pk[..BASE_TOPK].iter().copied().sum();
+        (pk, smk, [z[6], z[7], z[8], z[9]])
+    };
+
+    // Branch 0: sigma == 0 or d9 >= tau * sigma -> exact hard top-8, slots 8 and 9 are 0.
+    let (pk0, smk0, lg0) = mk_pk([4.0, 3.8, 3.6, 3.4, 3.2, 3.0, 2.5, 2.0, 0.0, -0.5]);
+    let w_b0 = blend_k10_f32(&pk0, smk0, lg0, 1.0, 2.0, None);
+    let w_s0 = blend_k10_f32(&pk0, smk0, lg0, 0.0, 2.0, None);
+    for w in [w_b0, w_s0] {
+        for k in 0..BASE_TOPK {
+            assert_eq!(w[k].to_bits(), (pk0[k] / smk0).to_bits());
+        }
+        assert_eq!((w[8].to_bits(), w[9].to_bits()), (0, 0));
+    }
+
+    // Branch 1: d9 < tau * sigma && d10 >= tau * sigma -> bit-exact Ref k9, slot 9 == 0.
+    let (pk1, smk1, lg1) = mk_pk([4.0, 3.8, 3.6, 3.4, 3.2, 3.0, 2.4, 2.0, 1.3, -0.2]);
+    let pk1_9: [f32; 9] = std::array::from_fn(|i| pk1[i]);
+    for tl in [None, Some(1.0)] {
+        let w_k10 = blend_k10_f32(&pk1, smk1, lg1, 1.0, 2.0, tl);
+        let w_ref = blend_in_band_with_f32(&pk1_9, smk1, 0.7, 1.0, 2.0, ProbitMode::Ref, tl);
+        for k in 0..9 {
+            assert_eq!(w_k10[k].to_bits(), w_ref[k].to_bits(), "b1 slot {k}");
+        }
+        assert_eq!(w_k10[9].to_bits(), 0);
+    }
+
+    // Branch 2: double-boundary QMC (exact tie + general) sums to 1 with live slots 8 & 9.
+    let (pk2, smk2, lg2) = mk_pk([4.0, 3.8, 3.6, 3.4, 3.2, 3.0, 2.1, 2.0, 1.85, 1.6]);
+    let w_b2 = blend_k10_f32(&pk2, smk2, lg2, 1.0, 2.0, None);
+    assert!((w_b2.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+    assert!(w_b2[8] > 0.0 && w_b2[9] > 0.0);
+
+    // Optional C^1 Hermite taper in Branch 2:
+    // - u10 <= taper_lo is bit-identical to untapered;
+    // - u10 in (taper_lo, tau) smoothly interpolates w_k10 -> w_k9, sums to 1, and hits w_k9 at u10 = tau.
+    let w_t_below = blend_k10_f32(&pk2, smk2, lg2, 1.0, 2.0, Some(1.0));
+    for k in 0..10 {
+        assert_eq!(w_t_below[k].to_bits(), w_b2[k].to_bits(), "below lo {k}");
+    }
+    let (pk_t, smk_t, lg_t) = mk_pk([4.0, 3.8, 3.6, 3.4, 3.2, 3.0, 2.2, 2.0, 1.5, 0.5]);
+    let w_ut = blend_k10_f32(&pk_t, smk_t, lg_t, 1.0, 2.0, None);
+    let w_tp = blend_k10_f32(&pk_t, smk_t, lg_t, 1.0, 2.0, Some(1.0));
+    assert!((w_tp.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+    assert!(w_tp[9] > 0.0 && w_tp[9] < w_ut[9]);
+    // Continuity at u10 = tau = 2.0: just below tau matches Branch 1 within O(eps^2).
+    let (pk_e, smk_e, lg_e) = mk_pk([4.0, 3.8, 3.6, 3.4, 3.2, 3.0, 2.2, 2.0, 1.5, 0.001]);
+    let (pk_c, smk_c, lg_c) = mk_pk([4.0, 3.8, 3.6, 3.4, 3.2, 3.0, 2.2, 2.0, 1.5, 0.0]);
+    let w_near = blend_k10_f32(&pk_e, smk_e, lg_e, 1.0, 2.0, Some(1.0));
+    let w_cut = blend_k10_f32(&pk_c, smk_c, lg_c, 1.0, 2.0, Some(1.0));
+    assert!(w_near[9] < 1e-5 && w_cut[9] == 0.0);
+    for k in 0..9 {
+        assert!((w_near[k] - w_cut[k]).abs() < 1e-4, "continuity slot {k}");
+    }
+
+    // Dispatch stats support 0..2 extra experts per token-layer -> k_eff in [8.0, 10.0].
+    let st = ProbitDispatchStats {
+        extra_dispatches: 145,
+        total_token_layers: 100,
+    };
+    assert!((st.k_eff() - 9.45).abs() < 1e-12);
+    let mut meta = BTreeMap::new();
+    st.insert_metadata(&cfg_k10, &mut meta);
+    assert_eq!(meta.get("probit_mode").map(String::as_str), Some("k10"));
+    assert_eq!(meta.get("probit_k_eff").map(String::as_str), Some("9.450000"));
+}

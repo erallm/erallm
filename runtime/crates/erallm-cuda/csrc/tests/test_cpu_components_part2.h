@@ -210,6 +210,20 @@ static void test_cabi_contract_and_0gpu_security() {
     auto pv_off_flag = v;
     pv_off_flag.probit_flags = ERALLM_CUDA_PROBIT_FLAG_CHEAP;
     must_reject(pv_off_flag, "probit_flags with null probit_sigmas must be rejected");
+    // Probit K10 flag validation and runtime top-k expansion (`8 -> 10`).
+    auto pv_k10 = pv_ok;
+    pv_k10.probit_flags = ERALLM_CUDA_PROBIT_FLAG_K10 | ERALLM_CUDA_PROBIT_FLAG_TAPER |
+                          ERALLM_CUDA_PROBIT_FLAG_STATS;
+    pv_k10.config.num_experts = 10;
+    erallm::validate_cuda_bundle_view(&pv_k10);
+    CHECK(erallm::runtime_model_config(&pv_ok).num_experts_per_tok == 9);
+    CHECK(erallm::runtime_model_config(&pv_k10).num_experts_per_tok == 10);
+    auto pv_k10_cheap = pv_k10;
+    pv_k10_cheap.probit_flags |= ERALLM_CUDA_PROBIT_FLAG_CHEAP;
+    must_reject(pv_k10_cheap, "FLAG_CHEAP | FLAG_K10 must be rejected");
+    auto pv_k10_ne9 = pv_k10;
+    pv_k10_ne9.config.num_experts = 9;
+    must_reject(pv_k10_ne9, "FLAG_K10 with num_experts == 9 must be rejected");
   }
   // Wave 4 / 5A / 5B: ctx32k accepted; invalid env toggles and bad launcher args rejected before CUDA calls.
   auto mk_view = [&](int32_t ms) {

@@ -24,7 +24,8 @@ enum {
 enum {
   ERALLM_CUDA_PROBIT_FLAG_CHEAP = 1u << 0,
   ERALLM_CUDA_PROBIT_FLAG_TAPER = 1u << 1,
-  ERALLM_CUDA_PROBIT_FLAG_STATS = 1u << 2
+  ERALLM_CUDA_PROBIT_FLAG_STATS = 1u << 2,
+  ERALLM_CUDA_PROBIT_FLAG_K10 = 1u << 3
 };
 
 typedef struct ErallmCudaTensorView {
@@ -113,9 +114,11 @@ typedef struct ErallmCudaBundleView {
   // Opt-in calibrated probit soft-boundary MoE routing (`_v5`). Off: `probit_sigmas == NULL`,
   // `probit_num_sigmas == 0`, `probit_tau == 0`, `probit_flags == 0`, `probit_taper_lo == 0` (hard top-K).
   // On: `probit_num_sigmas == num_hidden_layers` per-layer `sigma_l` (finite, >= 0, at least one > 0), `probit_tau`
-  // finite > 0, `probit_flags` subset of `ERALLM_CUDA_PROBIT_FLAG_*`, `probit_taper_lo` in `[0, probit_tau)` when
-  // `ERALLM_CUDA_PROBIT_FLAG_TAPER` is set (else 0); requires `num_experts_per_tok == 8`, `norm_topk_prob == 1`,
-  // `num_experts >= 9`. The engine then routes `num_experts_per_tok + 1` experts per token; MTP stays hard top-K.
+  // finite > 0, `probit_flags` subset of `ERALLM_CUDA_PROBIT_FLAG_*` (`FLAG_CHEAP` and `FLAG_K10` mutually
+  // exclusive), `probit_taper_lo` in `[0, probit_tau)` when `ERALLM_CUDA_PROBIT_FLAG_TAPER` is set (else 0);
+  // requires `num_experts_per_tok == 8`, `norm_topk_prob == 1`, and `num_experts` in `9..=256` (`10..=256` with
+  // `FLAG_K10`). The engine routes `num_experts_per_tok + 1` (or `+ 2` with `FLAG_K10`) experts per token; MTP stays
+  // hard top-8 with dead-slot sentinels in extra slots.
   const float* probit_sigmas;
   size_t probit_num_sigmas;
   float probit_tau;

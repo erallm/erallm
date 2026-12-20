@@ -740,6 +740,8 @@ void check_cheap_taper_and_stats() {
 
 }  // namespace
 
+#include "test_probit_gpu_k10.cuh"
+
 int main() {
   std::mt19937 rng(20261216u);
   check_hard_equivalence(
@@ -757,6 +759,7 @@ int main() {
   check_masked_sum(rng, 130u,
                    "(d) masked prefill combine scalar (D=130): dead rows skipped, no NaN");
   check_cheap_taper_and_stats();
+  check_k10_taper_and_stats();
   std::printf(g_fail == 0 ? "ALL PROBIT GPU TESTS PASSED\n" : "%d PROBIT GPU TESTS FAILED\n",
               g_fail);
   return g_fail == 0 ? 0 : 1;

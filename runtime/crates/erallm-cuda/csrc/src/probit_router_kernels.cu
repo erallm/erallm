@@ -21,15 +21,18 @@ constexpr uint32_t kMaxSlots = 17u;  // runtime topk <= 16 (C ABI bound), select
 
 bool probit_params_ok(uint32_t ne, uint32_t topk, float sigma_l, float tau, uint32_t flags,
                       float taper_lo) {
-  constexpr uint32_t kValid = probit::FLAG_CHEAP | probit::FLAG_TAPER;
+  constexpr uint32_t kValid = probit::FLAG_CHEAP | probit::FLAG_TAPER | probit::FLAG_K10;
   if ((flags & ~kValid) != 0u) return false;
+  const bool k10 = (flags & probit::FLAG_K10) != 0u;
+  if (k10 && (flags & probit::FLAG_CHEAP) != 0u) return false;
   if ((flags & probit::FLAG_TAPER) != 0u) {
     if (!std::isfinite(taper_lo) || taper_lo < 0.0f || !(taper_lo < tau)) return false;
   } else if (taper_lo != 0.0f) {
     return false;
   }
-  return ne > 0u && ne <= 256u && topk >= 2u && topk <= 16u && topk <= ne &&
-         std::isfinite(sigma_l) && sigma_l >= 0.0f && std::isfinite(tau) && tau > 0.0f;
+  const bool topk_ok = k10 ? (topk == probit::BASE_TOPK + 2u) : (topk >= 2u && topk <= 16u);
+  return ne > 0u && ne <= 256u && topk_ok && topk <= ne && std::isfinite(sigma_l) &&
+         sigma_l >= 0.0f && std::isfinite(tau) && tau > 0.0f;
 }
 
 // Block-wide (256 threads) softmax + `topk` warp-argmax picks + probit write, with the same softmax, selection and
@@ -74,7 +77,8 @@ __device__ __forceinline__ void probit_route_block(float logit, uint32_t ne, uin
   __syncthreads();
 
   float p_val = (tid < ne) ? (ex * s_inv_tot) : -1.0f;
-  const uint32_t K = topk - 1u;
+  const bool is_k10 = (flags & probit::FLAG_K10) != 0u;
+  const uint32_t K = is_k10 ? (topk - 2u) : (topk - 1u);
   for (uint32_t k = 0u; k < topk; ++k) {
     float bv = p_val;
     uint32_t bi = tid;
@@ -114,9 +118,15 @@ __device__ __forceinline__ void probit_route_block(float logit, uint32_t ne, uin
   }
   __syncthreads();
   if (tid == 0u) {
-    const float delta = fmaxf(0.0f, s_lg[K - 1u] - s_lg[K]);
-    probit::probit_write(s_sk, s_pk, topk, s_wsum, delta, sigma_l, tau, flags, taper_lo, ids, wts,
-                         stats);
+    if (is_k10) {
+      const float lg_b[4] = {s_lg[K - 2u], s_lg[K - 1u], s_lg[K], s_lg[K + 1u]};
+      probit::probit_write_k10(s_sk, s_pk, s_wsum, lg_b, sigma_l, tau, flags, taper_lo, ids, wts,
+                               stats);
+    } else {
+      const float delta = fmaxf(0.0f, s_lg[K - 1u] - s_lg[K]);
+      probit::probit_write(s_sk, s_pk, topk, s_wsum, delta, sigma_l, tau, flags, taper_lo, ids, wts,
+                           stats);
+    }
   }
 }
 

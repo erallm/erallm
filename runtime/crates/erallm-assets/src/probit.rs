@@ -14,7 +14,7 @@ pub const KEY_SIGMA: &str = "probit_sigma";
 pub const KEY_SIGMAS: &str = "probit_sigmas";
 /// `extra` key: soft-boundary half-width `tau` (units of `sigma_l`).
 pub const KEY_TAU: &str = "probit_tau";
-/// `extra` key: blending mode (`"ref"` default or `"cheap"` single-denominator split).
+/// `extra` key: blending mode (`"ref"` default, `"cheap"` single-denominator split, or `"k10"` multi-boundary `K+2`).
 pub const KEY_MODE: &str = "probit_mode";
 /// `extra` key: optional `C^1` cubic Hermite cutoff taper lower bound `tau_0 in [0, tau)`.
 pub const KEY_TAPER_LO: &str = "probit_taper_lo";
@@ -34,7 +34,7 @@ pub const ENV_TAPER_LO: &str = "ERALLM_PROBIT_TAPER_LO";
 pub const ENV_STATS: &str = "ERALLM_PROBIT_STATS";
 /// Default soft-boundary half-width in units of `sigma_l`.
 pub const DEFAULT_TAU: f32 = 1.5;
-/// Base (hard) top-K supported by the probit router; runtime top-K is `BASE_TOPK + 1`.
+/// Base (hard) top-K supported by the probit router; runtime top-K is `BASE_TOPK + mode.extra_slots()`.
 pub const BASE_TOPK: usize = 8;
 /// Default trunk decoder layer tensor prefix (`{TRUNK_LAYER_PREFIX}{l}.`).
 pub const TRUNK_LAYER_PREFIX: &str = "language_model.model.layers.";
@@ -67,6 +67,29 @@ pub const ERF_POS_AS_LITERALS: [(&str, f32); 6] = [
     ("0.254829592f", 0.254_829_6f32),
 ];
 
+/// Canonical ZCA-whitened antithetic 32-point Halton normal half-table (`16 x 4` `f32`;
+/// rows `16..32` are exact negations `-u[i]`), shared verbatim by Rust, CUDA, and Metal.
+#[allow(clippy::excessive_precision, clippy::unreadable_literal)]
+#[rustfmt::skip]
+pub const PROBIT_K10_U_QMC4_HALF: [[f32; 4]; 16] = [
+    [-0.232906401f32, -0.712804854f32, -1.100437403f32, -1.278355479f32],
+    [-0.748881221f32,  0.386901706f32, -0.388793945f32, -0.622937977f32],
+    [ 0.581886351f32, -1.477847576f32,  0.291923821f32, -0.287849098f32],
+    [-1.182724714f32, -0.261540025f32,  0.883507788f32,  0.165167317f32],
+    [ 0.300042003f32,  0.986863375f32, -1.965705276f32,  0.598059714f32],
+    [-0.476831436f32, -0.936134219f32, -0.841788888f32,  0.982689679f32],
+    [ 1.138751626f32,  0.091369152f32, -0.193347573f32, -2.134204388f32],
+    [-1.538500905f32,  1.271099687f32,  0.262566328f32, -0.981409311f32],
+    [-0.009501562f32, -2.263042450f32,  1.063658714f32, -0.692525804f32],
+    [-0.761382222f32, -0.573919296f32, -1.750908256f32, -0.323454112f32],
+    [ 1.007992029f32,  0.791809142f32, -0.552478254f32,  0.335286796f32],
+    [-1.099966884f32, -1.380220890f32, -0.168532684f32,  0.481663793f32],
+    [ 0.665305197f32,  0.157291681f32,  0.687599778f32,  1.323871851f32],
+    [-0.020299850f32,  0.992438495f32,  1.308547139f32, -1.691880226f32],
+    [ 1.403579593f32, -0.789222300f32, -1.334086299f32, -1.048858166f32],
+    [-2.108914614f32, -0.015090885f32, -0.773033559f32, -0.618417919f32],
+];
+
 /// In-band probit weight blending rule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProbitMode {
@@ -76,34 +99,49 @@ pub enum ProbitMode {
     /// Single-denominator mass-preserving split: leaves baseline top-`(K-1)` weights untouched and
     /// splits only `w_K^(0)` into `q * w_K^(0)` and `(1 - q) * w_K^(0)`.
     Cheap,
+    /// Multi-boundary Top-`(K+2)` isotropic probit routing: exact `Ref` on single-boundary,
+    /// 6-pair 32-point antithetic Halton QMC on double-boundary (`runtime_topk = BASE_TOPK + 2`).
+    K10,
 }
 
 impl ProbitMode {
-    /// Canonical lowercase option value (`"ref"` or `"cheap"`).
+    /// Canonical lowercase option value (`"ref"`, `"cheap"`, or `"k10"`).
     #[inline]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ref => "ref",
             Self::Cheap => "cheap",
+            Self::K10 => "k10",
         }
     }
 
-    /// Compact integer tag for profiles and FFI flags (`0` = `Ref`, `1` = `Cheap`).
+    /// Compact integer tag for profiles and FFI flags (`0` = `Ref`, `1` = `Cheap`, `2` = `K10`).
     #[inline]
     pub const fn tag(self) -> u8 {
         match self {
             Self::Ref => 0,
             Self::Cheap => 1,
+            Self::K10 => 2,
         }
     }
 
-    /// Strictly parse `"ref"` or `"cheap"` (whitespace trimmed).
+    /// Extra routed expert slots added on top of [`BASE_TOPK`] (`1` for `Ref`/`Cheap`, `2` for `K10`).
+    #[inline]
+    pub const fn extra_slots(self) -> usize {
+        match self {
+            Self::Ref | Self::Cheap => 1,
+            Self::K10 => 2,
+        }
+    }
+
+    /// Strictly parse `"ref"`, `"cheap"`, or `"k10"` (whitespace trimmed).
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim() {
             "ref" => Ok(Self::Ref),
             "cheap" => Ok(Self::Cheap),
+            "k10" => Ok(Self::K10),
             _ => Err(format!(
-                "{KEY_MODE}: unknown mode '{}' (expected 'ref' or 'cheap')",
+                "{KEY_MODE}: unknown mode '{}' (expected 'ref', 'cheap', or 'k10')",
                 raw.trim()
             )),
         }
@@ -201,6 +239,18 @@ impl ProbitCfg {
     #[inline]
     pub fn sigma_bits(&self, layer_idx: usize) -> u32 {
         self.sigma(layer_idx).to_bits()
+    }
+
+    /// Extra routed expert slots added on top of [`BASE_TOPK`] (`1` for `Ref`/`Cheap`, `2` for `K10`).
+    #[inline]
+    pub const fn extra_slots(&self) -> usize {
+        self.mode.extra_slots()
+    }
+
+    /// Runtime routed expert slot count (`BASE_TOPK + self.extra_slots()`).
+    #[inline]
+    pub const fn runtime_topk(&self) -> usize {
+        BASE_TOPK + self.extra_slots()
     }
 }
 
@@ -477,7 +527,7 @@ pub fn blend_in_band_with_f32(
     let q = probit_q_tapered(delta, sigma_l, tau, taper_lo);
     let mut out = [0.0f32; BASE_TOPK + 1];
     match mode {
-        ProbitMode::Ref => {
+        ProbitMode::Ref | ProbitMode::K10 => {
             let sm1 = smk - pk[k - 1] + pk[k];
             let c_sh = (if smk > 0.0 { q / smk } else { 0.0 })
                 + (if sm1 > 0.0 { (1.0 - q) / sm1 } else { 0.0 });
@@ -520,6 +570,133 @@ pub fn blend_in_band_f32(
         ProbitMode::Ref,
         None,
     )
+}
+
+/// Map the top-2 indices of a 4-element boundary vector (strict `>` tie-break favoring lowest index)
+/// to unordered pair index `0..6`: `(0,1)->0, (0,2)->1, (0,3)->2, (1,2)->3, (1,3)->4, (2,3)->5`.
+#[inline]
+fn k10_top2_pair(v: [f32; 4]) -> usize {
+    let mut i1 = 0usize;
+    let mut m1 = v[0];
+    for (j, &vj) in v.iter().enumerate().skip(1) {
+        if vj > m1 {
+            m1 = vj;
+            i1 = j;
+        }
+    }
+    let mut i2 = usize::from(i1 == 0);
+    let mut m2 = v[i2];
+    for (j, &vj) in v.iter().enumerate() {
+        if j != i1 && vj > m2 {
+            m2 = vj;
+            i2 = j;
+        }
+    }
+    let (a, b) = if i1 < i2 { (i1, i2) } else { (i2, i1) };
+    if a == 0 {
+        b - 1
+    } else if a == 1 {
+        b + 1
+    } else {
+        5
+    }
+}
+
+/// Unrounded `f32` multi-boundary Top-`(K+2)` probit blend weights for `BASE_TOPK + 2` selected slots,
+/// matching the shared op order of CUDA `probit::probit_write_k10` and Metal `stq_probit_write_k10`
+/// prior to backend rounding and sentinel emission.
+///
+/// `lg_b = [z_6, z_7, z_8, z_9]` are the router logits of selections `K-2, K-1, K, K+1`, and
+/// `smk == pk[..BASE_TOPK].iter().copied().sum::<f32>()`.
+pub fn blend_k10_f32(
+    pk: &[f32; BASE_TOPK + 2],
+    smk: f32,
+    lg_b: [f32; 4],
+    sigma_l: f32,
+    tau: f32,
+    taper_lo: Option<f32>,
+) -> [f32; BASE_TOPK + 2] {
+    let d9 = (lg_b[1] - lg_b[2]).max(0.0f32);
+    let d10 = (lg_b[1] - lg_b[3]).max(0.0f32);
+    let mut out = [0.0f32; BASE_TOPK + 2];
+    if !is_in_band(d9, sigma_l, tau) {
+        if smk > 0.0 {
+            for k in 0..BASE_TOPK {
+                out[k] = pk[k] / smk;
+            }
+        }
+        return out;
+    }
+    let pk9: [f32; BASE_TOPK + 1] = std::array::from_fn(|k| pk[k]);
+    if d10 >= tau * sigma_l {
+        let w9 = blend_in_band_with_f32(&pk9, smk, d9, sigma_l, tau, ProbitMode::Ref, taper_lo);
+        out[..BASE_TOPK + 1].copy_from_slice(&w9);
+        return out;
+    }
+    let mut cnt = [0u32; 6];
+    for u in &PROBIT_K10_U_QMC4_HALF {
+        let du = [
+            sigma_l * u[0],
+            sigma_l * u[1],
+            sigma_l * u[2],
+            sigma_l * u[3],
+        ];
+        let vp = [
+            lg_b[0] + du[0],
+            lg_b[1] + du[1],
+            lg_b[2] + du[2],
+            lg_b[3] + du[3],
+        ];
+        let vm = [
+            lg_b[0] - du[0],
+            lg_b[1] - du[1],
+            lg_b[2] - du[2],
+            lg_b[3] - du[3],
+        ];
+        cnt[k10_top2_pair(vp)] += 1;
+        cnt[k10_top2_pair(vm)] += 1;
+    }
+    let s_safe = pk[0] + pk[1] + pk[2] + pk[3] + pk[4] + pk[5];
+    let (p0, p1, p2, p3) = (pk[6], pk[7], pk[8], pk[9]);
+    let pair_c = |n: u32, pa: f32, pb: f32| -> f32 {
+        let z = s_safe + pa + pb;
+        if n > 0 && z > 0.0 {
+            (n as f32) * (1.0f32 / 32.0f32) / z
+        } else {
+            0.0f32
+        }
+    };
+    let c01 = pair_c(cnt[0], p0, p1);
+    let c02 = pair_c(cnt[1], p0, p2);
+    let c03 = pair_c(cnt[2], p0, p3);
+    let c12 = pair_c(cnt[3], p1, p2);
+    let c13 = pair_c(cnt[4], p1, p3);
+    let c23 = pair_c(cnt[5], p2, p3);
+    let c_safe = c01 + c02 + c03 + c12 + c13 + c23;
+    let mut w_k10 = [0.0f32; BASE_TOPK + 2];
+    for k in 0..(BASE_TOPK - 2) {
+        w_k10[k] = pk[k] * c_safe;
+    }
+    w_k10[6] = p0 * (c01 + c02 + c03);
+    w_k10[7] = p1 * (c01 + c12 + c13);
+    w_k10[8] = p2 * (c02 + c12 + c23);
+    w_k10[9] = p3 * (c03 + c13 + c23);
+    if let Some(lo) = taper_lo {
+        let u10 = d10 / sigma_l;
+        if u10 > lo {
+            let t10 = ((u10 - lo) / (tau - lo)).min(1.0f32);
+            let h10 = t10 * t10 * (3.0f32 - 2.0f32 * t10);
+            let w_k9 =
+                blend_in_band_with_f32(&pk9, smk, d9, sigma_l, tau, ProbitMode::Ref, Some(lo));
+            let one_m = 1.0f32 - h10;
+            for k in 0..(BASE_TOPK + 1) {
+                out[k] = one_m * w_k10[k] + h10 * w_k9[k];
+            }
+            out[BASE_TOPK + 1] = one_m * w_k10[BASE_TOPK + 1];
+            return out;
+        }
+    }
+    w_k10
 }
 
 #[cfg(test)]

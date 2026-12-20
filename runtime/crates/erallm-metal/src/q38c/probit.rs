@@ -15,7 +15,9 @@
 
 use erallm_assets::probit::check_stq_moe_store;
 #[cfg(test)]
-use erallm_assets::probit::{blend_in_band_f32, blend_in_band_with_f32, is_in_band};
+use erallm_assets::probit::{
+    blend_in_band_f32, blend_in_band_with_f32, blend_k10_f32, is_in_band, PROBIT_K10_U_QMC4_HALF,
+};
 pub use erallm_assets::probit::{
     parse_stats_env, probit_q_tapered, ProbitCfg, ProbitDispatchStats, ProbitMode, ProbitRequest,
     ProbitSigma, BASE_TOPK, DEFAULT_TAU, ENV_MODE, ENV_SIGMA, ENV_SIGMAS, ENV_STATS, ENV_TAPER_LO,
@@ -29,7 +31,8 @@ pub const SENTINEL_EID: u32 = 0xFFFF_FFFF;
 
 impl ModelCfg {
     /// Enable probit routing on a validated STQ MoE architecture (`Qwen4-35B-A3B` geometry, hard top-8).
-    /// Raises the runtime `topk` to `base_topk + 1`. Rejects every geometry the probit kernels do not cover.
+    /// Raises the runtime `topk` to `cfg.runtime_topk()` (`9` for `Ref`/`Cheap`, `10` for `K10`).
+    /// Rejects every geometry the probit kernels do not cover.
     pub fn with_probit(mut self, req: &ProbitRequest) -> Result<Self, String> {
         if self.probit.is_some() {
             return Err("probit routing already enabled".into());
@@ -40,8 +43,9 @@ impl ModelCfg {
                 self.model_type, self.d, self.ne, self.topk
             ));
         }
-        self.probit = Some(req.resolve(self.nl)?);
-        self.topk = BASE_TOPK + 1;
+        let cfg = req.resolve(self.nl)?;
+        self.topk = cfg.runtime_topk();
+        self.probit = Some(cfg);
         Ok(self)
     }
 }
@@ -132,12 +136,17 @@ pub fn consts_msl(cfg: &ModelCfg) -> String {
                 Some(v) => (1u32, v),
                 None => (0u32, 0.0f32),
             };
+            let k10_line = if p.mode == ProbitMode::K10 {
+                "\nconstant constexpr uint STQ_PROBIT_K10 = 1u;"
+            } else {
+                ""
+            };
             format!(
                 "\nconstant constexpr uint STQ_PROBIT_ON = 1u;\n\
                  constant constexpr float STQ_PROBIT_TAU = {:?}f;\n\
                  constant constexpr uint STQ_PROBIT_CHEAP = {cheap}u;\n\
                  constant constexpr uint STQ_PROBIT_TAPER_ON = {taper_on}u;\n\
-                 constant constexpr float STQ_PROBIT_TAPER_LO = {taper_lo:?}f;",
+                 constant constexpr float STQ_PROBIT_TAPER_LO = {taper_lo:?}f;{k10_line}",
                 p.tau
             )
         }
@@ -243,12 +252,214 @@ static inline __attribute__((unused)) void stq_probit_write_rows(
 
 "#;
 
+/// Multi-boundary Top-(K+2) probit helper MSL (`probit_mode=k10`, `STQ_TOPK = K + 2 = 10`).
+/// Emitted only for `ProbitMode::K10` so `Ref`/`Cheap` shaders stay lean and manifest-identical.
+const HELPER_K10_MSL: &str = r#"// Calibrated multi-boundary Top-(K+2) probit router writer (opt-in; STQ_TOPK = K + 2).
+static inline float stq_probit_erf_pos(float x) {
+  const float t = 1.0f / (1.0f + 0.3275911f * x);
+  const float poly = (((((1.061405429f * t - 1.453152027f) * t) + 1.421413741f) * t - 0.284496736f) * t + 0.254829592f) * t;
+  return 1.0f - poly * exp(-x * x);
+}
+
+static inline float stq_probit_q(float delta, float sigma_l) {
+  const float q_raw = 0.5f * (1.0f + stq_probit_erf_pos(delta / (2.0f * sigma_l)));
+  if (STQ_PROBIT_TAPER_ON != 0u) {
+    const float u = delta / sigma_l;
+    if (u > STQ_PROBIT_TAPER_LO) {
+      const float t = min(1.0f, (u - STQ_PROBIT_TAPER_LO) / (STQ_PROBIT_TAU - STQ_PROBIT_TAPER_LO));
+      const float h = t * t * (3.0f - 2.0f * t);
+      return min(1.0f, q_raw + h * (1.0f - q_raw));
+    }
+  }
+  return q_raw;
+}
+
+static inline void stq_probit_stats_add(device atomic_uint* stats, uint extra_count) {
+  const uint old_tot = atomic_fetch_add_explicit(stats + 1u, 1u, memory_order_relaxed);
+  if (old_tot == 0xFFFFFFFFu) {
+    atomic_fetch_add_explicit(stats + 3u, 1u, memory_order_relaxed);
+  }
+  if (extra_count > 0u) {
+    const uint old_ext = atomic_fetch_add_explicit(stats + 0u, extra_count, memory_order_relaxed);
+    if (old_ext > 0xFFFFFFFFu - extra_count) {
+      atomic_fetch_add_explicit(stats + 2u, 1u, memory_order_relaxed);
+    }
+  }
+}
+
+constant float PROBIT_K10_U_QMC4_HALF[16][4] = {
+    {-0.232906401f, -0.712804854f, -1.100437403f, -1.278355479f},
+    {-0.748881221f,  0.386901706f, -0.388793945f, -0.622937977f},
+    { 0.581886351f, -1.477847576f,  0.291923821f, -0.287849098f},
+    {-1.182724714f, -0.261540025f,  0.883507788f,  0.165167317f},
+    { 0.300042003f,  0.986863375f, -1.965705276f,  0.598059714f},
+    {-0.476831436f, -0.936134219f, -0.841788888f,  0.982689679f},
+    { 1.138751626f,  0.091369152f, -0.193347573f, -2.134204388f},
+    {-1.538500905f,  1.271099687f,  0.262566328f, -0.981409311f},
+    {-0.009501562f, -2.263042450f,  1.063658714f, -0.692525804f},
+    {-0.761382222f, -0.573919296f, -1.750908256f, -0.323454112f},
+    { 1.007992029f,  0.791809142f, -0.552478254f,  0.335286796f},
+    {-1.099966884f, -1.380220890f, -0.168532684f,  0.481663793f},
+    { 0.665305197f,  0.157291681f,  0.687599778f,  1.323871851f},
+    {-0.020299850f,  0.992438495f,  1.308547139f, -1.691880226f},
+    { 1.403579593f, -0.789222300f, -1.334086299f, -1.048858166f},
+    {-2.108914614f, -0.015090885f, -0.773033559f, -0.618417919f},
+};
+
+static inline void stq_probit_k10_bump_pair(
+    float v0, float v1, float v2, float v3,
+    thread uint& c0, thread uint& c1, thread uint& c2,
+    thread uint& c3, thread uint& c4, thread uint& c5) {
+  uint i1 = 0u;
+  float m1 = v0;
+  if (v1 > m1) { m1 = v1; i1 = 1u; }
+  if (v2 > m1) { m1 = v2; i1 = 2u; }
+  if (v3 > m1) { m1 = v3; i1 = 3u; }
+  uint i2 = (i1 == 0u) ? 1u : 0u;
+  float m2 = (i1 == 0u) ? v1 : v0;
+  if (i1 != 1u && v1 > m2) { m2 = v1; i2 = 1u; }
+  if (i1 != 2u && v2 > m2) { m2 = v2; i2 = 2u; }
+  if (i1 != 3u && v3 > m2) { m2 = v3; i2 = 3u; }
+  const uint a = (i1 < i2) ? i1 : i2;
+  const uint b = (i1 < i2) ? i2 : i1;
+  const uint p = (a == 0u) ? (b - 1u) : ((a == 1u) ? (b + 1u) : 5u);
+  if (p == 0u) c0++;
+  else if (p == 1u) c1++;
+  else if (p == 2u) c2++;
+  else if (p == 3u) c3++;
+  else if (p == 4u) c4++;
+  else c5++;
+}
+
+static inline void stq_probit_write_k10(
+    thread const uint* sk, thread const float* pk, thread const float* lg_b, float sigma_l,
+    device uint* eid_out, device float* ew_out, device atomic_uint* stats) {
+  (void)STQ_PROBIT_ON;
+  (void)STQ_PROBIT_CHEAP;
+  (void)STQ_PROBIT_K10;
+  constexpr uint K = STQ_TOPK - 2u;
+  float smk = 0.0f;
+  for (uint k = 0u; k < K; k++) smk += pk[k];
+  const float d9 = max(0.0f, lg_b[1] - lg_b[2]);
+  const float d10 = max(0.0f, lg_b[1] - lg_b[3]);
+  uint extra = 0u;
+  if (!(sigma_l > 0.0f && d9 < STQ_PROBIT_TAU * sigma_l)) {
+    for (uint k = 0u; k < K; k++) {
+      eid_out[k] = sk[k];
+      ew_out[k] = (smk > 0.0f) ? (pk[k] / smk) : (1.0f / float(K));
+    }
+    eid_out[K] = 0xFFFFFFFFu;
+    ew_out[K] = 0.0f;
+    eid_out[K + 1u] = 0xFFFFFFFFu;
+    ew_out[K + 1u] = 0.0f;
+  } else if (d10 >= STQ_PROBIT_TAU * sigma_l) {
+    const float q = stq_probit_q(d9, sigma_l);
+    const float sm1 = smk - pk[K - 1u] + pk[K];
+    const float c_sh = (smk > 0.0f ? (q / smk) : 0.0f) + (sm1 > 0.0f ? ((1.0f - q) / sm1) : 0.0f);
+    for (uint k = 0u; k + 1u < K; k++) {
+      eid_out[k] = sk[k];
+      ew_out[k] = pk[k] * c_sh;
+    }
+    eid_out[K - 1u] = sk[K - 1u];
+    ew_out[K - 1u] = (smk > 0.0f) ? (q * pk[K - 1u] / smk) : 0.0f;
+    const float w8 = (sm1 > 0.0f) ? ((1.0f - q) * pk[K] / sm1) : 0.0f;
+    const bool live9 = (w8 > 0.0f);
+    eid_out[K] = live9 ? sk[K] : 0xFFFFFFFFu;
+    ew_out[K] = live9 ? w8 : 0.0f;
+    eid_out[K + 1u] = 0xFFFFFFFFu;
+    ew_out[K + 1u] = 0.0f;
+    extra = live9 ? 1u : 0u;
+  } else {
+    uint cnt0 = 0u, cnt1 = 0u, cnt2 = 0u, cnt3 = 0u, cnt4 = 0u, cnt5 = 0u;
+    for (uint m = 0u; m < 16u; m++) {
+      const float du0 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][0];
+      const float du1 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][1];
+      const float du2 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][2];
+      const float du3 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][3];
+      stq_probit_k10_bump_pair(lg_b[0] + du0, lg_b[1] + du1, lg_b[2] + du2, lg_b[3] + du3,
+                               cnt0, cnt1, cnt2, cnt3, cnt4, cnt5);
+      stq_probit_k10_bump_pair(lg_b[0] - du0, lg_b[1] - du1, lg_b[2] - du2, lg_b[3] - du3,
+                               cnt0, cnt1, cnt2, cnt3, cnt4, cnt5);
+    }
+    const float s_safe = pk[0] + pk[1] + pk[2] + pk[3] + pk[4] + pk[5];
+    const float p0 = pk[6], p1 = pk[7], p2 = pk[8], p3 = pk[9];
+    const float z01 = s_safe + p0 + p1;
+    const float z02 = s_safe + p0 + p2;
+    const float z03 = s_safe + p0 + p3;
+    const float z12 = s_safe + p1 + p2;
+    const float z13 = s_safe + p1 + p3;
+    const float z23 = s_safe + p2 + p3;
+    constexpr float kInv32 = 1.0f / 32.0f;
+    const float c01 = (cnt0 > 0u && z01 > 0.0f) ? (float(cnt0) * kInv32 / z01) : 0.0f;
+    const float c02 = (cnt1 > 0u && z02 > 0.0f) ? (float(cnt1) * kInv32 / z02) : 0.0f;
+    const float c03 = (cnt2 > 0u && z03 > 0.0f) ? (float(cnt2) * kInv32 / z03) : 0.0f;
+    const float c12 = (cnt3 > 0u && z12 > 0.0f) ? (float(cnt3) * kInv32 / z12) : 0.0f;
+    const float c13 = (cnt4 > 0u && z13 > 0.0f) ? (float(cnt4) * kInv32 / z13) : 0.0f;
+    const float c23 = (cnt5 > 0u && z23 > 0.0f) ? (float(cnt5) * kInv32 / z23) : 0.0f;
+    const float c_safe = c01 + c02 + c03 + c12 + c13 + c23;
+    float w[10];
+    for (uint k = 0u; k < 6u; k++) w[k] = pk[k] * c_safe;
+    w[6] = p0 * (c01 + c02 + c03);
+    w[7] = p1 * (c01 + c12 + c13);
+    w[8] = p2 * (c02 + c12 + c23);
+    w[9] = p3 * (c03 + c13 + c23);
+    if (STQ_PROBIT_TAPER_ON != 0u) {
+      const float u10 = d10 / sigma_l;
+      if (u10 > STQ_PROBIT_TAPER_LO) {
+        const float t10 = min(1.0f, (u10 - STQ_PROBIT_TAPER_LO) / (STQ_PROBIT_TAU - STQ_PROBIT_TAPER_LO));
+        const float h10 = t10 * t10 * (3.0f - 2.0f * t10);
+        const float one_m = 1.0f - h10;
+        const float q9 = stq_probit_q(d9, sigma_l);
+        const float sm1 = smk - pk[7] + pk[8];
+        const float c_sh = (smk > 0.0f ? (q9 / smk) : 0.0f) + (sm1 > 0.0f ? ((1.0f - q9) / sm1) : 0.0f);
+        for (uint k = 0u; k < 7u; k++) w[k] = one_m * w[k] + h10 * (pk[k] * c_sh);
+        w[7] = one_m * w[7] + h10 * ((smk > 0.0f) ? (q9 * pk[7] / smk) : 0.0f);
+        w[8] = one_m * w[8] + h10 * ((sm1 > 0.0f) ? ((1.0f - q9) * pk[8] / sm1) : 0.0f);
+        w[9] = one_m * w[9];
+      }
+    }
+    for (uint k = 0u; k < K; k++) {
+      eid_out[k] = sk[k];
+      ew_out[k] = w[k];
+    }
+    const bool live9 = (w[K] > 0.0f);
+    const bool live10 = (w[K + 1u] > 0.0f);
+    eid_out[K] = live9 ? sk[K] : 0xFFFFFFFFu;
+    ew_out[K] = live9 ? w[K] : 0.0f;
+    eid_out[K + 1u] = live10 ? sk[K + 1u] : 0xFFFFFFFFu;
+    ew_out[K + 1u] = live10 ? w[K + 1u] : 0.0f;
+    extra = (live9 ? 1u : 0u) + (live10 ? 1u : 0u);
+  }
+  stq_probit_stats_add(stats, extra);
+}
+
+// Gathers (sk, pk, lg_b) from a threadgroup softmax `p`, selection `sel` and the device logit row `g`.
+static inline __attribute__((unused)) void stq_probit_write_rows(
+    device const float* g, threadgroup const float* p, threadgroup const uint* sel,
+    device uint* eid_out, device float* ew_out, float sigma_l, device atomic_uint* stats) {
+  uint sk[STQ_TOPK];
+  float pk[STQ_TOPK];
+  for (uint k = 0u; k < STQ_TOPK; k++) {
+    sk[k] = sel[k];
+    pk[k] = p[sel[k]];
+  }
+  const float lg_b[4] = {
+    g[sk[STQ_TOPK - 4u]],
+    g[sk[STQ_TOPK - 3u]],
+    g[sk[STQ_TOPK - 2u]],
+    g[sk[STQ_TOPK - 1u]],
+  };
+  stq_probit_write_k10(sk, pk, lg_b, sigma_l, eid_out, ew_out, stats);
+}
+
+"#;
+
 /// Shared helper MSL, or empty when probit is off.
 pub fn helper_msl(cfg: &ModelCfg) -> &'static str {
-    if cfg.probit.is_some() {
-        HELPER_MSL
-    } else {
-        ""
+    match &cfg.probit {
+        None => "",
+        Some(p) if p.mode == ProbitMode::K10 => HELPER_K10_MSL,
+        Some(_) => HELPER_MSL,
     }
 }
 
@@ -337,6 +548,45 @@ pub fn probit_write_ref(
     tau: f32,
 ) -> ([u32; BASE_TOPK + 1], [f32; BASE_TOPK + 1]) {
     probit_write_ref_with(sk, pk, delta, sigma_l, tau, ProbitMode::Ref, None)
+}
+
+/// Host reference of the Metal MSL `stq_probit_write_k10`, preserving unrounded `f32` weights,
+/// `pk[k] / smk` (else `1.0 / BASE_TOPK`) out-of-band division, and independent [`SENTINEL_EID`]
+/// guards on slots `8` and `9`.
+#[cfg(test)]
+pub fn probit_write_k10_ref(
+    sk: &[u32; BASE_TOPK + 2],
+    pk: &[f32; BASE_TOPK + 2],
+    lg_b: [f32; 4],
+    sigma_l: f32,
+    tau: f32,
+    taper_lo: Option<f32>,
+) -> ([u32; BASE_TOPK + 2], [f32; BASE_TOPK + 2]) {
+    let smk: f32 = pk[..BASE_TOPK].iter().copied().sum();
+    let d9 = (lg_b[1] - lg_b[2]).max(0.0f32);
+    let mut ids = [SENTINEL_EID; BASE_TOPK + 2];
+    let mut wts = [0.0f32; BASE_TOPK + 2];
+    if !is_in_band(d9, sigma_l, tau) {
+        for k in 0..BASE_TOPK {
+            ids[k] = sk[k];
+            wts[k] = if smk > 0.0 {
+                pk[k] / smk
+            } else {
+                1.0f32 / BASE_TOPK as f32
+            };
+        }
+        return (ids, wts);
+    }
+    let raw = blend_k10_f32(pk, smk, lg_b, sigma_l, tau, taper_lo);
+    ids[..BASE_TOPK].copy_from_slice(&sk[..BASE_TOPK]);
+    wts[..BASE_TOPK].copy_from_slice(&raw[..BASE_TOPK]);
+    for slot in [BASE_TOPK, BASE_TOPK + 1] {
+        if raw[slot] > 0.0 {
+            ids[slot] = sk[slot];
+            wts[slot] = raw[slot];
+        }
+    }
+    (ids, wts)
 }
 
 #[cfg(test)]
