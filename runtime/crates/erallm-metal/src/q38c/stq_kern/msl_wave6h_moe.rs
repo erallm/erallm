@@ -122,16 +122,16 @@ const TOPK_PROBIT_WRITE: &str = r#"    (void)sm;
     }
 "#;
 
-/// Probit K10 writer: lane 0 passes the 4 boundary logits `lg_b = {z_6, z_7, z_8, z_9}` to `stq_probit_write_k10`.
+/// Probit K10 writer: all 32 lanes of simdgroup 0 evaluate the 32 QMC draws in parallel via `simd_ballot`.
 const TOPK_PROBIT_K10_WRITE: &str = r#"    (void)sm;
-    if (lane == 0u) {
+    {
       const float lg_b[4] = {
         rs[row_off + sel[STQ_TOPK - 4u]],
         rs[row_off + sel[STQ_TOPK - 3u]],
         rs[row_off + sel[STQ_TOPK - 2u]],
         rs[row_off + sel[STQ_TOPK - 1u]],
       };
-      stq_probit_write_k10(sel, sw, lg_b, as_type<float>(cfg.w), eid + ulong(t) * STQ_TOPK, ew + ulong(t) * STQ_TOPK, pstats);
+      stq_probit_write_k10_simd(sel, sw, lg_b, as_type<float>(cfg.w), lane, eid + ulong(t) * STQ_TOPK, ew + ulong(t) * STQ_TOPK, pstats);
     }
 "#;
 

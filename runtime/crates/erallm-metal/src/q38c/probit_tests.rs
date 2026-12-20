@@ -654,6 +654,8 @@ fn probit_k10_cfg_msl_and_f32_writer_fixtures() {
             "{name}"
         );
         assert!(src.contains("stq_probit_write_k10("), "{name}");
+        assert!(src.contains("stq_probit_write_k10_simd("), "{name}");
+        assert!(src.contains("simd_ballot(p == 0u)"), "{name}");
         assert!(
             src.contains("old_ext > 0xFFFFFFFFu - extra_count"),
             "{name}"

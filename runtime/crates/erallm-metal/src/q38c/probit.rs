@@ -306,10 +306,7 @@ constant float PROBIT_K10_U_QMC4_HALF[16][4] = {
     {-2.108914614f, -0.015090885f, -0.773033559f, -0.618417919f},
 };
 
-static inline void stq_probit_k10_bump_pair(
-    float v0, float v1, float v2, float v3,
-    thread uint& c0, thread uint& c1, thread uint& c2,
-    thread uint& c3, thread uint& c4, thread uint& c5) {
+static inline uint stq_probit_k10_pair_idx(float v0, float v1, float v2, float v3) {
   uint i1 = 0u;
   float m1 = v0;
   if (v1 > m1) { m1 = v1; i1 = 1u; }
@@ -322,13 +319,62 @@ static inline void stq_probit_k10_bump_pair(
   if (i1 != 3u && v3 > m2) { m2 = v3; i2 = 3u; }
   const uint a = (i1 < i2) ? i1 : i2;
   const uint b = (i1 < i2) ? i2 : i1;
-  const uint p = (a == 0u) ? (b - 1u) : ((a == 1u) ? (b + 1u) : 5u);
-  if (p == 0u) c0++;
-  else if (p == 1u) c1++;
-  else if (p == 2u) c2++;
-  else if (p == 3u) c3++;
-  else if (p == 4u) c4++;
-  else c5++;
+  return (a == 0u) ? (b - 1u) : ((a == 1u) ? (b + 1u) : 5u);
+}
+
+static inline void stq_probit_k10_emit_counts(
+    thread const uint* sk, thread const float* pk, float smk, float d9, float d10, float sigma_l,
+    uint cnt0, uint cnt1, uint cnt2, uint cnt3, uint cnt4, uint cnt5,
+    device uint* eid_out, device float* ew_out, device atomic_uint* stats) {
+  constexpr uint K = STQ_TOPK - 2u;
+  const float s_safe = pk[0] + pk[1] + pk[2] + pk[3] + pk[4] + pk[5];
+  const float p0 = pk[6], p1 = pk[7], p2 = pk[8], p3 = pk[9];
+  const float z01 = s_safe + p0 + p1;
+  const float z02 = s_safe + p0 + p2;
+  const float z03 = s_safe + p0 + p3;
+  const float z12 = s_safe + p1 + p2;
+  const float z13 = s_safe + p1 + p3;
+  const float z23 = s_safe + p2 + p3;
+  constexpr float kInv32 = 1.0f / 32.0f;
+  const float c01 = (cnt0 > 0u && z01 > 0.0f) ? (float(cnt0) * kInv32 / z01) : 0.0f;
+  const float c02 = (cnt1 > 0u && z02 > 0.0f) ? (float(cnt1) * kInv32 / z02) : 0.0f;
+  const float c03 = (cnt2 > 0u && z03 > 0.0f) ? (float(cnt2) * kInv32 / z03) : 0.0f;
+  const float c12 = (cnt3 > 0u && z12 > 0.0f) ? (float(cnt3) * kInv32 / z12) : 0.0f;
+  const float c13 = (cnt4 > 0u && z13 > 0.0f) ? (float(cnt4) * kInv32 / z13) : 0.0f;
+  const float c23 = (cnt5 > 0u && z23 > 0.0f) ? (float(cnt5) * kInv32 / z23) : 0.0f;
+  const float c_safe = c01 + c02 + c03 + c12 + c13 + c23;
+  float w[10];
+  for (uint k = 0u; k < 6u; k++) w[k] = pk[k] * c_safe;
+  w[6] = p0 * (c01 + c02 + c03);
+  w[7] = p1 * (c01 + c12 + c13);
+  w[8] = p2 * (c02 + c12 + c23);
+  w[9] = p3 * (c03 + c13 + c23);
+  if (STQ_PROBIT_TAPER_ON != 0u) {
+    const float u10 = d10 / sigma_l;
+    if (u10 > STQ_PROBIT_TAPER_LO) {
+      const float t10 = min(1.0f, (u10 - STQ_PROBIT_TAPER_LO) / (STQ_PROBIT_TAU - STQ_PROBIT_TAPER_LO));
+      const float h10 = t10 * t10 * (3.0f - 2.0f * t10);
+      const float one_m = 1.0f - h10;
+      const float q9 = stq_probit_q(d9, sigma_l);
+      const float sm1 = smk - pk[7] + pk[8];
+      const float c_sh = (smk > 0.0f ? (q9 / smk) : 0.0f) + (sm1 > 0.0f ? ((1.0f - q9) / sm1) : 0.0f);
+      for (uint k = 0u; k < 7u; k++) w[k] = one_m * w[k] + h10 * (pk[k] * c_sh);
+      w[7] = one_m * w[7] + h10 * ((smk > 0.0f) ? (q9 * pk[7] / smk) : 0.0f);
+      w[8] = one_m * w[8] + h10 * ((sm1 > 0.0f) ? ((1.0f - q9) * pk[8] / sm1) : 0.0f);
+      w[9] = one_m * w[9];
+    }
+  }
+  for (uint k = 0u; k < K; k++) {
+    eid_out[k] = sk[k];
+    ew_out[k] = w[k];
+  }
+  const bool live9 = (w[K] > 0.0f);
+  const bool live10 = (w[K + 1u] > 0.0f);
+  eid_out[K] = live9 ? sk[K] : 0xFFFFFFFFu;
+  ew_out[K] = live9 ? w[K] : 0.0f;
+  eid_out[K + 1u] = live10 ? sk[K + 1u] : 0xFFFFFFFFu;
+  ew_out[K + 1u] = live10 ? w[K + 1u] : 0.0f;
+  stq_probit_stats_add(stats, (live9 ? 1u : 0u) + (live10 ? 1u : 0u));
 }
 
 static inline void stq_probit_write_k10(
@@ -342,7 +388,6 @@ static inline void stq_probit_write_k10(
   for (uint k = 0u; k < K; k++) smk += pk[k];
   const float d9 = max(0.0f, lg_b[1] - lg_b[2]);
   const float d10 = max(0.0f, lg_b[1] - lg_b[3]);
-  uint extra = 0u;
   if (!(sigma_l > 0.0f && d9 < STQ_PROBIT_TAU * sigma_l)) {
     for (uint k = 0u; k < K; k++) {
       eid_out[k] = sk[k];
@@ -352,6 +397,7 @@ static inline void stq_probit_write_k10(
     ew_out[K] = 0.0f;
     eid_out[K + 1u] = 0xFFFFFFFFu;
     ew_out[K + 1u] = 0.0f;
+    stq_probit_stats_add(stats, 0u);
   } else if (d10 >= STQ_PROBIT_TAU * sigma_l) {
     const float q = stq_probit_q(d9, sigma_l);
     const float sm1 = smk - pk[K - 1u] + pk[K];
@@ -368,69 +414,54 @@ static inline void stq_probit_write_k10(
     ew_out[K] = live9 ? w8 : 0.0f;
     eid_out[K + 1u] = 0xFFFFFFFFu;
     ew_out[K + 1u] = 0.0f;
-    extra = live9 ? 1u : 0u;
+    stq_probit_stats_add(stats, live9 ? 1u : 0u);
   } else {
-    uint cnt0 = 0u, cnt1 = 0u, cnt2 = 0u, cnt3 = 0u, cnt4 = 0u, cnt5 = 0u;
+    uint cnt[6] = {0u, 0u, 0u, 0u, 0u, 0u};
     for (uint m = 0u; m < 16u; m++) {
       const float du0 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][0];
       const float du1 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][1];
       const float du2 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][2];
       const float du3 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][3];
-      stq_probit_k10_bump_pair(lg_b[0] + du0, lg_b[1] + du1, lg_b[2] + du2, lg_b[3] + du3,
-                               cnt0, cnt1, cnt2, cnt3, cnt4, cnt5);
-      stq_probit_k10_bump_pair(lg_b[0] - du0, lg_b[1] - du1, lg_b[2] - du2, lg_b[3] - du3,
-                               cnt0, cnt1, cnt2, cnt3, cnt4, cnt5);
+      cnt[stq_probit_k10_pair_idx(lg_b[0] + du0, lg_b[1] + du1, lg_b[2] + du2, lg_b[3] + du3)]++;
+      cnt[stq_probit_k10_pair_idx(lg_b[0] - du0, lg_b[1] - du1, lg_b[2] - du2, lg_b[3] - du3)]++;
     }
-    const float s_safe = pk[0] + pk[1] + pk[2] + pk[3] + pk[4] + pk[5];
-    const float p0 = pk[6], p1 = pk[7], p2 = pk[8], p3 = pk[9];
-    const float z01 = s_safe + p0 + p1;
-    const float z02 = s_safe + p0 + p2;
-    const float z03 = s_safe + p0 + p3;
-    const float z12 = s_safe + p1 + p2;
-    const float z13 = s_safe + p1 + p3;
-    const float z23 = s_safe + p2 + p3;
-    constexpr float kInv32 = 1.0f / 32.0f;
-    const float c01 = (cnt0 > 0u && z01 > 0.0f) ? (float(cnt0) * kInv32 / z01) : 0.0f;
-    const float c02 = (cnt1 > 0u && z02 > 0.0f) ? (float(cnt1) * kInv32 / z02) : 0.0f;
-    const float c03 = (cnt2 > 0u && z03 > 0.0f) ? (float(cnt2) * kInv32 / z03) : 0.0f;
-    const float c12 = (cnt3 > 0u && z12 > 0.0f) ? (float(cnt3) * kInv32 / z12) : 0.0f;
-    const float c13 = (cnt4 > 0u && z13 > 0.0f) ? (float(cnt4) * kInv32 / z13) : 0.0f;
-    const float c23 = (cnt5 > 0u && z23 > 0.0f) ? (float(cnt5) * kInv32 / z23) : 0.0f;
-    const float c_safe = c01 + c02 + c03 + c12 + c13 + c23;
-    float w[10];
-    for (uint k = 0u; k < 6u; k++) w[k] = pk[k] * c_safe;
-    w[6] = p0 * (c01 + c02 + c03);
-    w[7] = p1 * (c01 + c12 + c13);
-    w[8] = p2 * (c02 + c12 + c23);
-    w[9] = p3 * (c03 + c13 + c23);
-    if (STQ_PROBIT_TAPER_ON != 0u) {
-      const float u10 = d10 / sigma_l;
-      if (u10 > STQ_PROBIT_TAPER_LO) {
-        const float t10 = min(1.0f, (u10 - STQ_PROBIT_TAPER_LO) / (STQ_PROBIT_TAU - STQ_PROBIT_TAPER_LO));
-        const float h10 = t10 * t10 * (3.0f - 2.0f * t10);
-        const float one_m = 1.0f - h10;
-        const float q9 = stq_probit_q(d9, sigma_l);
-        const float sm1 = smk - pk[7] + pk[8];
-        const float c_sh = (smk > 0.0f ? (q9 / smk) : 0.0f) + (sm1 > 0.0f ? ((1.0f - q9) / sm1) : 0.0f);
-        for (uint k = 0u; k < 7u; k++) w[k] = one_m * w[k] + h10 * (pk[k] * c_sh);
-        w[7] = one_m * w[7] + h10 * ((smk > 0.0f) ? (q9 * pk[7] / smk) : 0.0f);
-        w[8] = one_m * w[8] + h10 * ((sm1 > 0.0f) ? ((1.0f - q9) * pk[8] / sm1) : 0.0f);
-        w[9] = one_m * w[9];
-      }
-    }
-    for (uint k = 0u; k < K; k++) {
-      eid_out[k] = sk[k];
-      ew_out[k] = w[k];
-    }
-    const bool live9 = (w[K] > 0.0f);
-    const bool live10 = (w[K + 1u] > 0.0f);
-    eid_out[K] = live9 ? sk[K] : 0xFFFFFFFFu;
-    ew_out[K] = live9 ? w[K] : 0.0f;
-    eid_out[K + 1u] = live10 ? sk[K + 1u] : 0xFFFFFFFFu;
-    ew_out[K + 1u] = live10 ? w[K + 1u] : 0.0f;
-    extra = (live9 ? 1u : 0u) + (live10 ? 1u : 0u);
+    stq_probit_k10_emit_counts(sk, pk, smk, d9, d10, sigma_l, cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5],
+                               eid_out, ew_out, stats);
   }
-  stq_probit_stats_add(stats, extra);
+}
+
+// SIMD-32 ballot-parallel K10 writer: all 32 lanes of a simdgroup call uniformly; each lane evaluates 1 QMC draw.
+static inline __attribute__((unused)) void stq_probit_write_k10_simd(
+    thread const uint* sk, thread const float* pk, thread const float* lg_b, float sigma_l, uint lane,
+    device uint* eid_out, device float* ew_out, device atomic_uint* stats) {
+  (void)STQ_PROBIT_ON;
+  (void)STQ_PROBIT_CHEAP;
+  (void)STQ_PROBIT_K10;
+  const float d9 = max(0.0f, lg_b[1] - lg_b[2]);
+  const float d10 = max(0.0f, lg_b[1] - lg_b[3]);
+  if (!(sigma_l > 0.0f && d10 < STQ_PROBIT_TAU * sigma_l)) {
+    if (lane == 0u) stq_probit_write_k10(sk, pk, lg_b, sigma_l, eid_out, ew_out, stats);
+    return;
+  }
+  const uint row = lane & 15u;
+  const float sgn = (lane < 16u) ? sigma_l : -sigma_l;
+  const uint p = stq_probit_k10_pair_idx(
+      lg_b[0] + sgn * PROBIT_K10_U_QMC4_HALF[row][0],
+      lg_b[1] + sgn * PROBIT_K10_U_QMC4_HALF[row][1],
+      lg_b[2] + sgn * PROBIT_K10_U_QMC4_HALF[row][2],
+      lg_b[3] + sgn * PROBIT_K10_U_QMC4_HALF[row][3]);
+  const uint cnt0 = popcount(uint(static_cast<simd_vote::vote_t>(simd_ballot(p == 0u))));
+  const uint cnt1 = popcount(uint(static_cast<simd_vote::vote_t>(simd_ballot(p == 1u))));
+  const uint cnt2 = popcount(uint(static_cast<simd_vote::vote_t>(simd_ballot(p == 2u))));
+  const uint cnt3 = popcount(uint(static_cast<simd_vote::vote_t>(simd_ballot(p == 3u))));
+  const uint cnt4 = popcount(uint(static_cast<simd_vote::vote_t>(simd_ballot(p == 4u))));
+  if (lane != 0u) return;
+  constexpr uint K = STQ_TOPK - 2u;
+  float smk = 0.0f;
+  for (uint k = 0u; k < K; k++) smk += pk[k];
+  const uint cnt5 = 32u - cnt0 - cnt1 - cnt2 - cnt3 - cnt4;
+  stq_probit_k10_emit_counts(sk, pk, smk, d9, d10, sigma_l, cnt0, cnt1, cnt2, cnt3, cnt4, cnt5,
+                             eid_out, ew_out, stats);
 }
 
 // Gathers (sk, pk, lg_b) from a threadgroup softmax `p`, selection `sel` and the device logit row `g`.

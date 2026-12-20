@@ -19,6 +19,29 @@ using namespace q4math;
 
 constexpr uint32_t kMaxSlots = 17u;  // runtime topk <= 16 (C ABI bound), selection buffer topk + 1
 
+// Canonical ZCA-whitened antithetic 32-pt Halton normal half-table in `__constant__` cache (shared
+// verbatim with Rust `PROBIT_K10_U_QMC4_HALF` and Metal `PROBIT_K10_U_QMC4_HALF`).
+// clang-format off
+__constant__ float4 kProbitK10UHalf[16] = {
+    {-0.232906401f, -0.712804854f, -1.100437403f, -1.278355479f},
+    {-0.748881221f,  0.386901706f, -0.388793945f, -0.622937977f},
+    { 0.581886351f, -1.477847576f,  0.291923821f, -0.287849098f},
+    {-1.182724714f, -0.261540025f,  0.883507788f,  0.165167317f},
+    { 0.300042003f,  0.986863375f, -1.965705276f,  0.598059714f},
+    {-0.476831436f, -0.936134219f, -0.841788888f,  0.982689679f},
+    { 1.138751626f,  0.091369152f, -0.193347573f, -2.134204388f},
+    {-1.538500905f,  1.271099687f,  0.262566328f, -0.981409311f},
+    {-0.009501562f, -2.263042450f,  1.063658714f, -0.692525804f},
+    {-0.761382222f, -0.573919296f, -1.750908256f, -0.323454112f},
+    { 1.007992029f,  0.791809142f, -0.552478254f,  0.335286796f},
+    {-1.099966884f, -1.380220890f, -0.168532684f,  0.481663793f},
+    { 0.665305197f,  0.157291681f,  0.687599778f,  1.323871851f},
+    {-0.020299850f,  0.992438495f,  1.308547139f, -1.691880226f},
+    { 1.403579593f, -0.789222300f, -1.334086299f, -1.048858166f},
+    {-2.108914614f, -0.015090885f, -0.773033559f, -0.618417919f},
+};
+// clang-format on
+
 bool probit_params_ok(uint32_t ne, uint32_t topk, float sigma_l, float tau, uint32_t flags,
                       float taper_lo) {
   constexpr uint32_t kValid = probit::FLAG_CHEAP | probit::FLAG_TAPER | probit::FLAG_K10;
@@ -117,16 +140,16 @@ __device__ __forceinline__ void probit_route_block(float logit, uint32_t ne, uin
     }
   }
   __syncthreads();
-  if (tid == 0u) {
-    if (is_k10) {
+  if (is_k10) {
+    if (warp_id == 0u) {
       const float lg_b[4] = {s_lg[K - 2u], s_lg[K - 1u], s_lg[K], s_lg[K + 1u]};
-      probit::probit_write_k10(s_sk, s_pk, s_wsum, lg_b, sigma_l, tau, flags, taper_lo, ids, wts,
-                               stats);
-    } else {
-      const float delta = fmaxf(0.0f, s_lg[K - 1u] - s_lg[K]);
-      probit::probit_write(s_sk, s_pk, topk, s_wsum, delta, sigma_l, tau, flags, taper_lo, ids, wts,
-                           stats);
+      probit::probit_write_k10_warp(s_sk, s_pk, s_wsum, lg_b, kProbitK10UHalf, sigma_l, tau, flags,
+                                    taper_lo, lane, ids, wts, stats);
     }
+  } else if (tid == 0u) {
+    const float delta = fmaxf(0.0f, s_lg[K - 1u] - s_lg[K]);
+    probit::probit_write(s_sk, s_pk, topk, s_wsum, delta, sigma_l, tau, flags, taper_lo, ids, wts,
+                         stats);
   }
 }
 
