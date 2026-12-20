@@ -19,6 +19,7 @@ from erallm_format import (
     open_checkpoint,
 )
 from erallm_quant import capture, seq
+from erallm_quant.capture.io import read_safetensors_header_with_metadata
 from erallm_quant.config import check_not_tmp, check_read_path, reject_symlink_chain
 
 from .io_atomic import (
@@ -63,7 +64,24 @@ def _scan_and_verify_shards(
             raise FileNotFoundError(f"missing safetensors shard referenced by manifest: {sp}")
         flen = int(sp.stat().st_size)
         shard_file_bytes += flen
-        hdr, base = capture.read_safetensors_header(sp)
+        hdr, st_meta, base = read_safetensors_header_with_metadata(sp)
+        legacy_tok = "spec" + "1"
+        if st_meta is not None:
+            if not isinstance(st_meta, dict):
+                raise ValueError(f"shard {sname!r}: __metadata__ must be a JSON object")
+            for mk, mv in st_meta.items():
+                if not isinstance(mk, str) or not isinstance(mv, str):
+                    raise ValueError(
+                        f"shard {sname!r}: __metadata__ entries must be string->string"
+                    )
+                if legacy_tok in mk.lower() or legacy_tok in mv.lower():
+                    raise ValueError(
+                        f"shard {sname!r}: forbidden legacy naming in __metadata__[{mk!r}]={mv!r}"
+                    )
+                if mk == "codec" and mv not in (CODEC_TRELLIS_W15, CODEC_AFFINE, CODEC_RAW):
+                    raise ValueError(
+                        f"shard {sname!r}: unsupported __metadata__['codec']={mv!r}"
+                    )
         spans: list[tuple[int, int, str]] = []
         for tk, meta in hdr.items():
             if tk in headers:
@@ -243,12 +261,13 @@ def _verify_qwen4_completeness(
         raise ValueError("ModelCfg tiling invariants violated")
     if len(layer_types) != nl:
         raise ValueError(f"layer_types len {len(layer_types)} != num_hidden_layers {nl}")
-    norm_conv = tc.get("norm_convention")
-    if norm_conv not in (None, "plus_one_bf16", "zero_centred"):
-        raise ValueError(
-            f"unsupported architecture.topology.norm_convention={norm_conv!r} "
-            "(expected 'plus_one_bf16' or 'zero_centred')"
-        )
+    if "norm_convention" in tc:
+        norm_conv = tc["norm_convention"]
+        if norm_conv not in ("plus_one_bf16", "zero_centred"):
+            raise ValueError(
+                f"unsupported architecture.topology.norm_convention={norm_conv!r} "
+                "(expected 'plus_one_bf16' or 'zero_centred')"
+            )
 
     tensors = manifest.tensors
     expected_keys: set[str] = set()

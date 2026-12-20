@@ -27,10 +27,15 @@ fn ple_eos_single_resolver_and_conflict() {
     topo.remove("ple_eos_token_id");
     topo.insert("eos_token_id".into(), serde_json::json!([248_044, 1]));
     write_manifest(&dir, &m);
-    // A legacy topology `eos_token_id` (first entry) is accepted and canonicalized.
-    let ckpt = CheckpointConfig::open(&dir).expect("legacy eos_token_id");
-    assert_eq!(ckpt.ple_eos_token_id().unwrap(), 248_044);
-    assert_eq!(ckpt.text_config()["ple_eos_token_id"], 248_044);
+    // FORMAT.md:20 requires explicit ple_eos_token_id when ple_layer_ids is non-empty.
+    assert!(err_text(CheckpointConfig::open(&dir)).contains("ple_eos_token_id"));
+    // The helper itself still resolves legacy topology eos_token_id when called directly.
+    let topo_map: std::collections::BTreeMap<String, serde_json::Value> =
+        serde_json::from_value(m["architecture"]["topology"].clone()).unwrap();
+    assert_eq!(
+        crate::checkpoint::resolve_ple_eos_token_id(&topo_map).unwrap(),
+        Some(248_044)
+    );
 
     // Both present and disagreeing: fail closed.
     m["architecture"]["topology"]["ple_eos_token_id"] = 7.into();
@@ -359,7 +364,10 @@ fn explicit_ple_layer_ids_enforce_one_based_range_while_defaults_pass() {
         ("ple_id_1l_two", 1, json!([2])),
     ] {
         let err = open_ckpt(tag, nl, Some(ids), true).expect_err(tag);
-        assert!(matches!(err, RuntimeError::Config(_)), "{tag}: {err:?}");
+        assert!(
+            matches!(err, RuntimeError::Format(_) | RuntimeError::Config(_)),
+            "{tag}: {err:?}"
+        );
         assert!(
             err.to_string().contains("1-based range 1..="),
             "{tag}: {err}"

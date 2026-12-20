@@ -356,7 +356,7 @@ fn parse_shared_ple_metadata(
     for (h, slot) in head_scale_lo_step.iter_mut().enumerate() {
         let lo = f32::from_bits(read_u32_le(bytes, off)?);
         let step = f32::from_bits(read_u32_le(bytes, off + 4)?);
-        if !lo.is_finite() || !step.is_finite() || step < 0.0 {
+        if !lo.is_finite() || !step.is_finite() || step <= 0.0 {
             return Err(FormatError::Contract(format!(
                 "{}: Q4PLES1 head {h} invalid scale params ({lo}, {step})",
                 path.display()

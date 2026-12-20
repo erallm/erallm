@@ -1,10 +1,15 @@
 //! Fail-closed validation for native `erallm-checkpoint` v1 **Manifest** invariants.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
 
 use crate::path_safety::validate_safe_relative_file;
 use crate::q4ples1::{validate_q4ples1_file, AuxContainerSpec, CONTAINER_Q4PLES1};
+use crate::safetensors_check::{
+    reject_legacy_in_value, reject_legacy_name, validate_checkpoint_dir_layout,
+    validate_generation_config_eos, validate_safetensors_shards,
+};
 use crate::{
     trellis_w15_pair, verify_builtin_trellis_w15, ArchitectureSpec, CodecDeclaration,
     EncodedTensorSpec, FormatError, Manifest, RaggedGroupSpec, Result, CHECKPOINT_FORMAT_ID,
@@ -16,8 +21,20 @@ const ALLOWED_RAW_DTYPES: &[&str] = &["BF16", "F16", "I64", "U16", "U32"];
 const ALLOWED_AFFINE_BITS: &[u8] = &[4, 8];
 const ALLOWED_AFFINE_GROUP_SIZES: &[usize] = &[32, 64, 128];
 
+fn validate_non_empty_shard(dir: &Path, shard: &str, label: &str) -> Result<()> {
+    reject_legacy_name(shard, label)?;
+    let path = validate_safe_relative_file(dir, shard, label)?;
+    if fs::metadata(&path)?.len() == 0 {
+        return Err(FormatError::Contract(format!(
+            "{label}: shard `{shard}` must not be empty (0 bytes)"
+        )));
+    }
+    Ok(())
+}
+
 /// Validate a parsed **Manifest** against contract invariants, shards, and aux containers.
 pub fn validate_manifest(manifest: &Manifest, dir: &Path) -> Result<()> {
+    validate_checkpoint_dir_layout(dir)?;
     if manifest.format != CHECKPOINT_FORMAT_ID {
         return Err(FormatError::Contract(format!(
             "unsupported format `{}` (expected `{CHECKPOINT_FORMAT_ID}`)",
@@ -35,11 +52,13 @@ pub fn validate_manifest(manifest: &Manifest, dir: &Path) -> Result<()> {
             "eos_token_ids must not be empty".to_string(),
         ));
     }
+    validate_generation_config_eos(dir, &manifest.eos_token_ids)?;
 
     let num_experts = validate_architecture(&manifest.architecture)?;
     validate_codecs(&manifest.codecs)?;
     validate_tensors(&manifest.tensors, &manifest.codecs, num_experts, dir)?;
     validate_ragged_gate_up_pairs(&manifest.tensors)?;
+    validate_safetensors_shards(manifest, dir)?;
     validate_aux_containers(&manifest.aux_containers, &manifest.codecs, dir)?;
     Ok(())
 }
@@ -50,11 +69,69 @@ fn validate_architecture(arch: &ArchitectureSpec) -> Result<Option<usize>> {
             "architecture.id must not be empty".to_string(),
         ));
     }
+    reject_legacy_name(&arch.id, "architecture.id")?;
+    for (k, v) in &arch.topology {
+        reject_legacy_name(k, "architecture.topology key")?;
+        reject_legacy_in_value(v, &format!("architecture.topology.{k}"))?;
+    }
     if arch.num_layers == 0 || arch.hidden_size == 0 {
         return Err(FormatError::Contract(format!(
             "architecture num_layers ({}) and hidden_size ({}) must be positive",
             arch.num_layers, arch.hidden_size
         )));
+    }
+    let mut has_ple_layers = false;
+    if let Some(raw_ple) = arch.topology.get("ple_layer_ids") {
+        if !raw_ple.is_null() {
+            let Some(arr) = raw_ple.as_array() else {
+                return Err(FormatError::Contract(
+                    "architecture.topology.ple_layer_ids must be an array".to_string(),
+                ));
+            };
+            for (idx, entry) in arr.iter().enumerate() {
+                let pid = entry
+                    .as_u64()
+                    .and_then(|x| usize::try_from(x).ok())
+                    .ok_or_else(|| {
+                        FormatError::Contract(format!(
+                            "architecture.topology.ple_layer_ids[{idx}] must be an integer, got {entry}"
+                        ))
+                    })?;
+                if pid < 1 || pid > arch.num_layers {
+                    return Err(FormatError::Contract(format!(
+                        "architecture.topology.ple_layer_ids[{idx}]={pid} out of 1-based range 1..={}",
+                        arch.num_layers
+                    )));
+                }
+            }
+            has_ple_layers = !arr.is_empty();
+        }
+    }
+    if let Some(raw_eos) = arch.topology.get("ple_eos_token_id") {
+        let valid = raw_eos
+            .as_u64()
+            .and_then(|x| u32::try_from(x).ok())
+            .is_some();
+        if !valid {
+            return Err(FormatError::Contract(format!(
+                "architecture.topology.ple_eos_token_id must be a strict u32 integer, got {raw_eos}"
+            )));
+        }
+    } else if has_ple_layers {
+        return Err(FormatError::Contract(
+            "architecture.topology.ple_eos_token_id is required when ple_layer_ids is non-empty"
+                .to_string(),
+        ));
+    }
+    if let Some(raw_nc) = arch.topology.get("norm_convention") {
+        match raw_nc.as_str() {
+            Some("plus_one_bf16" | "zero_centred") => {}
+            _ => {
+                return Err(FormatError::Contract(format!(
+                    "unsupported architecture.topology.norm_convention: {raw_nc} (expected \"plus_one_bf16\" or \"zero_centred\")"
+                )));
+            }
+        }
     }
     let Some(raw_experts) = arch.topology.get("num_experts") else {
         return Ok(None);
@@ -116,12 +193,18 @@ fn validate_tensors(
     num_experts: Option<usize>,
     dir: &Path,
 ) -> Result<()> {
+    if tensors.is_empty() {
+        return Err(FormatError::Contract(
+            "manifest.tensors must not be empty (at least one shard is required)".to_string(),
+        ));
+    }
     for (name, tensor) in tensors {
         if name.trim().is_empty() {
             return Err(FormatError::Contract(
                 "tensor name must not be empty".to_string(),
             ));
         }
+        reject_legacy_name(name, "tensor name")?;
         if !codecs.contains_key(&tensor.codec) {
             return Err(FormatError::Contract(format!(
                 "tensor `{name}` references undeclared codec `{}`",
@@ -194,7 +277,7 @@ fn validate_trellis_tensor(
     let shard = tensor.shard.as_deref().ok_or_else(|| {
         FormatError::Contract(format!("dense trellis-w15 tensor `{name}` requires shard"))
     })?;
-    validate_safe_relative_file(dir, shard, &format!("tensor `{name}` shard"))?;
+    validate_non_empty_shard(dir, shard, &format!("tensor `{name}` shard"))?;
     Ok(())
 }
 
@@ -239,7 +322,7 @@ fn validate_ragged_groups(
                 group.rate_n
             )));
         }
-        validate_safe_relative_file(
+        validate_non_empty_shard(
             dir,
             &group.shard,
             &format!("ragged tensor `{name}` group {idx} shard"),
@@ -334,7 +417,7 @@ fn validate_affine_tensor(name: &str, tensor: &EncodedTensorSpec, dir: &Path) ->
         .shard
         .as_deref()
         .ok_or_else(|| FormatError::Contract(format!("affine tensor `{name}` requires shard")))?;
-    validate_safe_relative_file(dir, shard, &format!("tensor `{name}` shard"))?;
+    validate_non_empty_shard(dir, shard, &format!("tensor `{name}` shard"))?;
     Ok(())
 }
 
@@ -361,7 +444,7 @@ fn validate_raw_tensor(name: &str, tensor: &EncodedTensorSpec, dir: &Path) -> Re
         .shard
         .as_deref()
         .ok_or_else(|| FormatError::Contract(format!("raw tensor `{name}` requires shard")))?;
-    validate_safe_relative_file(dir, shard, &format!("tensor `{name}` shard"))?;
+    validate_non_empty_shard(dir, shard, &format!("tensor `{name}` shard"))?;
     Ok(())
 }
 
@@ -376,6 +459,8 @@ fn validate_aux_containers(
                 "aux_containers key must not be empty".to_string(),
             ));
         }
+        reject_legacy_name(name, "aux_containers key")?;
+        reject_legacy_name(&aux.file, &format!("aux container `{name}` file"))?;
         if aux.container != CONTAINER_Q4PLES1 {
             return Err(FormatError::Contract(format!(
                 "aux container `{name}` has unsupported container `{}`",

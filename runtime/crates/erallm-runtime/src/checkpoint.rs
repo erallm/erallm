@@ -192,7 +192,7 @@ pub fn resolve_ple_eos_token_id(topology: &BTreeMap<String, Value>) -> Result<Op
 /// (`true`). Any other value fails closed.
 pub fn resolve_norm_zero_centred(topology: &BTreeMap<String, Value>) -> Result<bool> {
     match topology.get("norm_convention") {
-        None | Some(Value::Null) => Ok(false),
+        None => Ok(false),
         Some(Value::String(s)) if s == "plus_one_bf16" => Ok(false),
         Some(Value::String(s)) if s == "zero_centred" => Ok(true),
         Some(other) => Err(RuntimeError::Format(format!(
@@ -559,6 +559,12 @@ impl CheckpointConfig {
             }
         }
         let declares_ple = explicit_ple && layer_has_ple.iter().any(|&b| b);
+        if declares_ple && ple_eos.is_none() {
+            return Err(RuntimeError::Format(
+                "architecture.topology.ple_eos_token_id is required when ple_layer_ids is non-empty"
+                    .into(),
+            ));
+        }
         if ple_path.is_none() && declares_ple {
             return Err(RuntimeError::Format(format!(
                 "topology declares ple_layer_ids but aux_containers.{PLE_AUX_KEY} is missing"

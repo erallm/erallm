@@ -68,6 +68,7 @@ def generate_vectors(vectors_dir: Path) -> dict[str, object]:
                 "head_dim": 128,
                 "num_attention_heads": 2,
                 "num_key_value_heads": 1,
+                "ple_eos_token_id": 1023,
                 "ple_layer_ids": [1],
                 "rms_norm_eps": 1e-6,
             },

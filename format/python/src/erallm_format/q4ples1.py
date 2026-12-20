@@ -224,8 +224,8 @@ def _validate_q4ples1_metadata(meta: bytes, n_heads: int, head_dim: int) -> None
                 f"Q4PLES1 head {h} codebook pair (0x{mult:08x}, 0x{mask:08x}) is not in trellis-w15"
             )
         (mu_scale,) = struct.unpack_from("<f", meta, mu_scale_off + h * 4)
-        if not math.isfinite(mu_scale):
-            raise ValueError(f"Q4PLES1 head {h} mu_scale is non-finite")
+        if not math.isfinite(mu_scale) or mu_scale < 0.0:
+            raise ValueError(f"Q4PLES1 head {h} mu_scale invalid ({mu_scale})")
         lo, step = struct.unpack_from("<ff", meta, lo_step_off + h * 8)
         if not math.isfinite(lo) or not math.isfinite(step) or step <= 0.0:
             raise ValueError(f"Q4PLES1 head {h} scale parameters invalid (lo={lo}, step={step})")

@@ -554,22 +554,48 @@ class EvidenceBundle:
         }
 
 
-def inspect_checkpoint_manifest(checkpoint_or_manifest: Path) -> dict[str, Any]:
+def inspect_checkpoint_manifest(
+    checkpoint_or_manifest: Path,
+    *,
+    include_shard_digests: bool = False,
+) -> dict[str, Any]:
     """Read and fail-closed validate an EraLLM Checkpoint Manifest via `erallm_format`."""
+    if checkpoint_or_manifest.is_symlink():
+        raise ValueError(f"checkpoint path must not be a symlink: {checkpoint_or_manifest}")
     if checkpoint_or_manifest.is_dir():
         directory = checkpoint_or_manifest
         manifest_path = directory / "manifest.json"
     else:
+        if checkpoint_or_manifest.name != "manifest.json":
+            raise ValueError(
+                "checkpoint manifest file must be named 'manifest.json', "
+                f"got {checkpoint_or_manifest.name!r}"
+            )
         manifest_path = checkpoint_or_manifest
         directory = manifest_path.parent
     manifest = open_checkpoint(directory)
-    return {
+    out: dict[str, Any] = {
         "manifest_sha256": sha256_file(manifest_path),
         "format": manifest.format,
         "format_version": manifest.format_version,
         "architecture": manifest.architecture.id,
         "tensor_count": len(manifest.tensors),
     }
+    if include_shard_digests:
+        shards: set[str] = set()
+        for spec in manifest.tensors.values():
+            if spec.shard is not None:
+                shards.add(spec.shard)
+            if spec.groups is not None:
+                for grp in spec.groups:
+                    shards.add(grp.shard)
+        for aux in manifest.aux_containers.values():
+            shards.add(aux.file)
+        shard_digests = {rel: sha256_file(directory / rel) for rel in sorted(shards)}
+        payload_lines = "".join(f"{rel}:{dig}\n" for rel, dig in shard_digests.items())
+        out["shard_digests"] = shard_digests
+        out["payload_sha256"] = hashlib.sha256(payload_lines.encode("utf-8")).hexdigest()
+    return out
 
 
 def load_verified_pack(

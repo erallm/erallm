@@ -8,6 +8,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from erallm_format._safetensors import (
+    reject_legacy_in_json,
+    reject_legacy_name,
+    validate_checkpoint_dir_layout,
+    validate_generation_config_eos,
+    validate_safetensors_shards,
+)
 from erallm_format._trellis_w15_table import (
     CODEBOOK_DIGEST_PREFIX,
     CODEBOOK_DIGEST_SHA256,
@@ -250,9 +257,19 @@ def write_checkpoint_manifest(manifest: Manifest, directory: Path) -> Path:
     return out
 
 
+def _validate_non_empty_shard(directory: Path, rel: str, label: str) -> Path:
+    reject_legacy_name(rel, label)
+    path = validate_safe_relative_file(directory, rel, label)
+    if path.stat().st_size == 0:
+        raise ValueError(f"{label}: shard {rel!r} must not be empty (0 bytes)")
+    return path
+
+
 def _validate_architecture(arch: ArchitectureSpec) -> int | None:
     if not arch.id.strip():
         raise ValueError("architecture.id must not be empty")
+    reject_legacy_name(arch.id, "architecture.id")
+    reject_legacy_in_json(arch.topology, "architecture.topology")
     num_layers = _require_uint(arch.num_layers, "architecture.num_layers", _U64_MAX)
     hidden_size = _require_uint(arch.hidden_size, "architecture.hidden_size", _U64_MAX)
     if num_layers <= 0 or hidden_size <= 0:
@@ -260,6 +277,35 @@ def _validate_architecture(arch: ArchitectureSpec) -> int | None:
             f"architecture num_layers ({num_layers}) and hidden_size "
             f"({hidden_size}) must be positive"
         )
+    has_ple_layers = False
+    if "ple_layer_ids" in arch.topology and arch.topology["ple_layer_ids"] is not None:
+        raw_ple = arch.topology["ple_layer_ids"]
+        if not isinstance(raw_ple, list):
+            raise ValueError("architecture.topology.ple_layer_ids must be an array")
+        for idx, entry in enumerate(raw_ple):
+            pid = _require_uint(entry, f"architecture.topology.ple_layer_ids[{idx}]", _U64_MAX)
+            if pid < 1 or pid > num_layers:
+                raise ValueError(
+                    f"architecture.topology.ple_layer_ids[{idx}]={pid} out of 1-based range 1..={num_layers}"
+                )
+        has_ple_layers = len(raw_ple) > 0
+    if "ple_eos_token_id" in arch.topology:
+        _require_uint(
+            arch.topology["ple_eos_token_id"],
+            "architecture.topology.ple_eos_token_id",
+            _U32_MAX,
+        )
+    elif has_ple_layers:
+        raise ValueError(
+            "architecture.topology.ple_eos_token_id is required when ple_layer_ids is non-empty"
+        )
+    if "norm_convention" in arch.topology:
+        norm_conv = arch.topology["norm_convention"]
+        if not isinstance(norm_conv, str) or norm_conv not in ("plus_one_bf16", "zero_centred"):
+            raise ValueError(
+                f"unsupported architecture.topology.norm_convention: {norm_conv!r} "
+                "(expected 'plus_one_bf16' or 'zero_centred')"
+            )
     if "num_experts" not in arch.topology:
         return None
     ne = _require_uint(arch.topology["num_experts"], "architecture.topology.num_experts", _U64_MAX)
@@ -311,7 +357,7 @@ def _validate_ragged_groups(
             raise ValueError(
                 f"ragged tensor {name!r} group {idx} has invalid trellis-w15 rate_n={rn}"
             )
-        validate_safe_relative_file(directory, g.shard, f"ragged tensor {name!r} group {idx} shard")
+        _validate_non_empty_shard(directory, g.shard, f"ragged tensor {name!r} group {idx} shard")
         total_count += cnt
         if total_count > _U64_MAX:
             raise ValueError(f"ragged tensor {name!r} expert count overflow")
@@ -350,7 +396,7 @@ def _validate_trellis_tensor(
         raise ValueError(f"invalid trellis-w15 shape={tensor.shape} for {name!r}")
     if tensor.shard is None:
         raise ValueError(f"dense trellis-w15 tensor {name!r} requires shard")
-    validate_safe_relative_file(directory, tensor.shard, f"tensor {name!r} shard")
+    _validate_non_empty_shard(directory, tensor.shard, f"tensor {name!r} shard")
 
 
 def _validate_affine_tensor(name: str, tensor: EncodedTensorSpec, directory: Path) -> None:
@@ -369,7 +415,7 @@ def _validate_affine_tensor(name: str, tensor: EncodedTensorSpec, directory: Pat
         )
     if tensor.shard is None:
         raise ValueError(f"affine tensor {name!r} requires shard")
-    validate_safe_relative_file(directory, tensor.shard, f"tensor {name!r} shard")
+    _validate_non_empty_shard(directory, tensor.shard, f"tensor {name!r} shard")
 
 
 def _validate_raw_tensor(name: str, tensor: EncodedTensorSpec, directory: Path) -> None:
@@ -384,7 +430,7 @@ def _validate_raw_tensor(name: str, tensor: EncodedTensorSpec, directory: Path) 
         raise ValueError(f"raw tensor {name!r} has unsupported dtype={tensor.dtype!r}")
     if tensor.shard is None:
         raise ValueError(f"raw tensor {name!r} requires shard")
-    validate_safe_relative_file(directory, tensor.shard, f"tensor {name!r} shard")
+    _validate_non_empty_shard(directory, tensor.shard, f"tensor {name!r} shard")
 
 
 def _validate_ragged_gate_up_pairs(tensors: dict[str, EncodedTensorSpec]) -> None:
@@ -417,6 +463,8 @@ def _validate_aux_containers(
     for aname, aux in aux_containers.items():
         if not aname.strip():
             raise ValueError("aux_containers key must not be empty")
+        reject_legacy_name(aname, "aux_containers key")
+        reject_legacy_name(aux.file, f"aux container {aname!r} file")
         if aux.container != CONTAINER_Q4PLES1:
             raise ValueError(f"aux container {aname!r} has unsupported container {aux.container!r}")
         if aux.codec != CODEC_TRELLIS_W15:
@@ -435,6 +483,7 @@ def _validate_aux_containers(
 
 def validate_manifest(manifest: Manifest, directory: Path) -> None:
     """Validate a `Manifest` against contract invariants, shards, and aux containers."""
+    validate_checkpoint_dir_layout(directory)
     if manifest.format != CHECKPOINT_FORMAT_ID:
         raise ValueError(f"unsupported format: {manifest.format!r}")
     ver = _require_uint(manifest.format_version, "format_version", _U32_MAX)
@@ -444,12 +493,16 @@ def validate_manifest(manifest: Manifest, directory: Path) -> None:
         raise ValueError("eos_token_ids must not be empty")
     for x in manifest.eos_token_ids:
         _require_uint(x, "eos_token_ids[]", _U32_MAX)
+    validate_generation_config_eos(directory, tuple(manifest.eos_token_ids))
 
     num_experts = _validate_architecture(manifest.architecture)
     _validate_codecs(manifest.codecs)
+    if not manifest.tensors:
+        raise ValueError("manifest.tensors must not be empty (at least one shard is required)")
     for name, tensor in manifest.tensors.items():
         if not name.strip():
             raise ValueError("tensor name must not be empty")
+        reject_legacy_name(name, "tensor name")
         if tensor.codec not in manifest.codecs:
             raise ValueError(f"tensor {name!r} references undeclared codec {tensor.codec!r}")
         if not tensor.shape:
@@ -471,6 +524,7 @@ def validate_manifest(manifest: Manifest, directory: Path) -> None:
         else:
             raise ValueError(f"tensor {name!r} uses unsupported codec {tensor.codec!r}")
     _validate_ragged_gate_up_pairs(manifest.tensors)
+    validate_safetensors_shards(manifest, directory)
     _validate_aux_containers(manifest.aux_containers, manifest.codecs, directory)
 
 
@@ -602,6 +656,7 @@ def _parse_manifest_dict(raw: dict[str, Any]) -> Manifest:
 
 def open_checkpoint(directory: Path) -> Manifest:
     """Open and fail-closed validate a checkpoint directory."""
+    validate_checkpoint_dir_layout(directory)
     manifest_path = directory / "manifest.json"
     if manifest_path.is_symlink():
         raise ValueError("manifest.json: symlink forbidden")
@@ -610,6 +665,8 @@ def open_checkpoint(directory: Path) -> Manifest:
         parse_constant=_reject_json_constant,
         object_pairs_hook=_no_duplicate_keys_hook,
     )
-    manifest = _parse_manifest_dict(_require_mapping(raw_obj, "manifest"))
+    raw_map = _require_mapping(raw_obj, "manifest")
+    reject_legacy_in_json(raw_map, "manifest")
+    manifest = _parse_manifest_dict(raw_map)
     validate_manifest(manifest, directory)
     return manifest

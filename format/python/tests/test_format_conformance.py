@@ -96,7 +96,12 @@ def test_python_full_moe_checkpoint_passes_rust_erallm_cli(tmp_path: Path) -> No
             id="qwen4_moe",
             num_layers=2,
             hidden_size=256,
-            topology={"num_experts": 4, "num_experts_per_tok": 2, "ple_layer_ids": [2]},
+            topology={
+                "num_experts": 4,
+                "num_experts_per_tok": 2,
+                "ple_eos_token_id": 248044,
+                "ple_layer_ids": [2],
+            },
         ),
         codecs={
             CODEC_ID: CodecDeclaration(

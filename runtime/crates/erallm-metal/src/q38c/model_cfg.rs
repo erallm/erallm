@@ -247,7 +247,7 @@ impl ModelCfg {
         let max_pos = u("max_position_embeddings", base.max_pos)?;
         let rope = RopeConfig::from_runtime(rt.rope);
         let norm_zero_centred = match tc.get("norm_convention") {
-            None | Some(serde_json::Value::Null) => false,
+            None => false,
             Some(serde_json::Value::String(v)) if v == "plus_one_bf16" => false,
             Some(serde_json::Value::String(v)) if v == "zero_centred" => true,
             Some(other) => {

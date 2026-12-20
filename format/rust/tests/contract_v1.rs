@@ -114,6 +114,7 @@ fn sample_topology() -> BTreeMap<String, serde_json::Value> {
         ("head_dim".to_string(), json!(128)),
         ("num_attention_heads".to_string(), json!(2)),
         ("num_key_value_heads".to_string(), json!(1)),
+        ("ple_eos_token_id".to_string(), json!(1023)),
         ("ple_layer_ids".to_string(), json!([2])),
         ("rms_norm_eps".to_string(), json!(1e-6)),
     ])

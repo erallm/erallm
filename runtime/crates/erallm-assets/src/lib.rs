@@ -767,4 +767,19 @@ mod tests {
             .expect_err("total_rows > u32::MAX must fail closed");
         assert!(row_err.to_string().contains("32-bit"), "{row_err}");
     }
+
+    #[test]
+    fn q4ples1_rejects_zero_scale_step() {
+        let vec_ple = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../format/vectors/minimal_checkpoint/ple_table.bin");
+        let mut raw = std::fs::read(&vec_ple).expect("read vector ple");
+        assert!(Q4Ples1Header::parse_bytes(vec_ple.clone(), &raw, raw.len() as u64).is_ok());
+        let step_off = 64 + 16 * (8 + 128) + 16 * 4 + 4;
+        raw[step_off..step_off + 4].copy_from_slice(&0.0f32.to_le_bytes());
+        let crc = erallm_format::crc32_ieee(&raw[64..2432]);
+        raw[56..60].copy_from_slice(&crc.to_le_bytes());
+        let err = Q4Ples1Header::parse_bytes(vec_ple, &raw, raw.len() as u64)
+            .expect_err("step == 0.0 must fail closed");
+        assert!(err.to_string().contains("invalid scale params"), "{err}");
+    }
 }
