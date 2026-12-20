@@ -377,6 +377,12 @@ static inline void stq_probit_k10_emit_counts(
   stq_probit_stats_add(stats, (live9 ? 1u : 0u) + (live10 ? 1u : 0u));
 }
 
+static inline float stq_probit_k10_perturb(float base, float sigma_l, float u, bool pos) {
+#pragma clang fp contract(off)
+  const float du = sigma_l * u;
+  return pos ? (base + du) : (base - du);
+}
+
 static inline void stq_probit_write_k10(
     thread const uint* sk, thread const float* pk, thread const float* lg_b, float sigma_l,
     device uint* eid_out, device float* ew_out, device atomic_uint* stats) {
@@ -418,12 +424,16 @@ static inline void stq_probit_write_k10(
   } else {
     uint cnt[6] = {0u, 0u, 0u, 0u, 0u, 0u};
     for (uint m = 0u; m < 16u; m++) {
-      const float du0 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][0];
-      const float du1 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][1];
-      const float du2 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][2];
-      const float du3 = sigma_l * PROBIT_K10_U_QMC4_HALF[m][3];
-      cnt[stq_probit_k10_pair_idx(lg_b[0] + du0, lg_b[1] + du1, lg_b[2] + du2, lg_b[3] + du3)]++;
-      cnt[stq_probit_k10_pair_idx(lg_b[0] - du0, lg_b[1] - du1, lg_b[2] - du2, lg_b[3] - du3)]++;
+      cnt[stq_probit_k10_pair_idx(
+          stq_probit_k10_perturb(lg_b[0], sigma_l, PROBIT_K10_U_QMC4_HALF[m][0], true),
+          stq_probit_k10_perturb(lg_b[1], sigma_l, PROBIT_K10_U_QMC4_HALF[m][1], true),
+          stq_probit_k10_perturb(lg_b[2], sigma_l, PROBIT_K10_U_QMC4_HALF[m][2], true),
+          stq_probit_k10_perturb(lg_b[3], sigma_l, PROBIT_K10_U_QMC4_HALF[m][3], true))]++;
+      cnt[stq_probit_k10_pair_idx(
+          stq_probit_k10_perturb(lg_b[0], sigma_l, PROBIT_K10_U_QMC4_HALF[m][0], false),
+          stq_probit_k10_perturb(lg_b[1], sigma_l, PROBIT_K10_U_QMC4_HALF[m][1], false),
+          stq_probit_k10_perturb(lg_b[2], sigma_l, PROBIT_K10_U_QMC4_HALF[m][2], false),
+          stq_probit_k10_perturb(lg_b[3], sigma_l, PROBIT_K10_U_QMC4_HALF[m][3], false))]++;
     }
     stq_probit_k10_emit_counts(sk, pk, smk, d9, d10, sigma_l, cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5],
                                eid_out, ew_out, stats);
@@ -439,17 +449,19 @@ static inline __attribute__((unused)) void stq_probit_write_k10_simd(
   (void)STQ_PROBIT_K10;
   const float d9 = max(0.0f, lg_b[1] - lg_b[2]);
   const float d10 = max(0.0f, lg_b[1] - lg_b[3]);
-  if (!(sigma_l > 0.0f && d10 < STQ_PROBIT_TAU * sigma_l)) {
+  // Require BOTH `d9` and `d10` gates so softmax-tie non-monotone logits (`d10 < tau*sigma <= d9`)
+  // match scalar `stq_probit_write_k10` (Branch 0 hard top-8) identically.
+  if (!(sigma_l > 0.0f && d9 < STQ_PROBIT_TAU * sigma_l && d10 < STQ_PROBIT_TAU * sigma_l)) {
     if (lane == 0u) stq_probit_write_k10(sk, pk, lg_b, sigma_l, eid_out, ew_out, stats);
     return;
   }
   const uint row = lane & 15u;
-  const float sgn = (lane < 16u) ? sigma_l : -sigma_l;
+  const bool pos = (lane < 16u);
   const uint p = stq_probit_k10_pair_idx(
-      lg_b[0] + sgn * PROBIT_K10_U_QMC4_HALF[row][0],
-      lg_b[1] + sgn * PROBIT_K10_U_QMC4_HALF[row][1],
-      lg_b[2] + sgn * PROBIT_K10_U_QMC4_HALF[row][2],
-      lg_b[3] + sgn * PROBIT_K10_U_QMC4_HALF[row][3]);
+      stq_probit_k10_perturb(lg_b[0], sigma_l, PROBIT_K10_U_QMC4_HALF[row][0], pos),
+      stq_probit_k10_perturb(lg_b[1], sigma_l, PROBIT_K10_U_QMC4_HALF[row][1], pos),
+      stq_probit_k10_perturb(lg_b[2], sigma_l, PROBIT_K10_U_QMC4_HALF[row][2], pos),
+      stq_probit_k10_perturb(lg_b[3], sigma_l, PROBIT_K10_U_QMC4_HALF[row][3], pos));
   const uint cnt0 = popcount(uint(static_cast<simd_vote::vote_t>(simd_ballot(p == 0u))));
   const uint cnt1 = popcount(uint(static_cast<simd_vote::vote_t>(simd_ballot(p == 1u))));
   const uint cnt2 = popcount(uint(static_cast<simd_vote::vote_t>(simd_ballot(p == 2u))));

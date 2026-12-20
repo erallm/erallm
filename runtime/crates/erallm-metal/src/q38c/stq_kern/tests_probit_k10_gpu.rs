@@ -441,3 +441,52 @@ fn probit_k10_gpu_parity_taper_stats_and_double_sentinel_safety() {
         "probit k10 GPU parity: max_err_u={max_err_u:.2e}, max_err_t={max_err_t:.2e}, stats=20/16, plan=8/9/10"
     );
 }
+
+#[test]
+#[ignore = "Metal GPU parity test; run under qrun.sh gpu --"]
+fn probit_k10_simd_matches_scalar_on_softmax_tie_reordered_logits() {
+    let dev = Device::system_default().expect("Metal device");
+    let q = dev.new_command_queue();
+    let cfg = mk_cfg(1.0, 2.0, ProbitMode::K10, None);
+    let lib = compile_libs(&dev, &cfg);
+    // Construct a softmax-underflow tie where smaller expert IDs win slots 7/8/9 despite raw logits
+    // being non-monotone (`z_7 = -10`, `z_8 = -15`, `z_9 = -11`): `d9 = 5 >= 2*1`, `d10 = 1 < 2*1`.
+    // Both scalar `pf` and SIMD `w6h` MUST honor the `d9` gate and emit hard top-8 + 2 sentinels.
+    let mut row = vec![-200.0f32; STRIDE];
+    for v in row.iter_mut().take(7) {
+        *v = 100.0;
+    }
+    row[7] = -10.0;
+    row[8] = -15.0;
+    row[9] = -11.0;
+    let b_stats = zero_buf(&dev, 32);
+    reset_stats_buf(&b_stats);
+    let (pf_id, pf_w) = route_pf(&dev, &q, &lib, 10, &row, 1, 1.0f32.to_bits(), &b_stats, 0);
+    let st_pf = read_stats_buf(&b_stats);
+    reset_stats_buf(&b_stats);
+    let (w6_id, w6_w) = route_w6h(&dev, &q, &lib, 10, &row, 1, 1.0f32.to_bits(), &b_stats, 0);
+    let st_w6 = read_stats_buf(&b_stats);
+    let (ref_id, ref_w) = ref_k10_from_logits(&row[..cfg.ne], 1.0, 2.0, None);
+    assert_eq!(pf_id, ref_id, "pf vs ref on softmax-tie non-monotone row");
+    assert_eq!(
+        w6_id, pf_id,
+        "w6h SIMD vs pf scalar eid on d10 < tau*sigma <= d9"
+    );
+    assert_bits_eq(
+        &w6_w,
+        &pf_w,
+        "w6h SIMD vs pf scalar ew on d10 < tau*sigma <= d9",
+    );
+    for k in 0..10 {
+        assert!(
+            (w6_w[k] - ref_w[k]).abs() <= 1e-6,
+            "slot {k}: {} vs {}",
+            w6_w[k],
+            ref_w[k]
+        );
+    }
+    assert_eq!((w6_id[8], w6_id[9]), (SENTINEL_EID, SENTINEL_EID));
+    assert_eq!((w6_w[8].to_bits(), w6_w[9].to_bits()), (0, 0));
+    assert_eq!((st_pf.extra_dispatches, st_pf.total_token_layers), (0, 1));
+    assert_eq!((st_w6.extra_dispatches, st_w6.total_token_layers), (0, 1));
+}

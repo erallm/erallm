@@ -156,9 +156,9 @@ __device__ __forceinline__ uint32_t probit_k10_pair_idx(float v0, float v1, floa
 
 // Warp-cooperative (32 lanes of warp 0) writer for `K + 2 = 10` routed slots under `FLAG_K10`
 // (`K = BASE_TOPK = 8`). All 32 lanes of warp 0 MUST call this uniformly; lanes 0..31 each evaluate
-// 1 antithetic QMC draw in parallel and reduce the 6 unordered pair counts via `__ballot_sync` +
-// `__popc` (bit-identical to the serial 32-draw loop while eliminating 31/32 of QMC latency and
-// unroll code bloat).
+// 1 antithetic QMC draw in parallel using explicit `__fmul_rn` + `__fadd_rn`/`__fsub_rn` (no FMA
+// contraction, matching the scalar `lg_b[i] +/- (sigma_l * u[i])` rounding bit-for-bit) and reduce
+// the 6 unordered pair counts via `__ballot_sync` + `__popc`.
 __device__ __forceinline__ void probit_write_k10_warp(const uint32_t* sk, const float* pk,
                                                       float smk, const float lg_b[4],
                                                       const float4* u_half, float sigma_l,
@@ -200,9 +200,15 @@ __device__ __forceinline__ void probit_write_k10_warp(const uint32_t* sk, const 
     extra = live9 ? 1ULL : 0ULL;
   } else {
     const float4 u = u_half[lane & 15u];
-    const float sgn = (lane < 16u) ? sigma_l : -sigma_l;
-    const uint32_t p = probit_k10_pair_idx(lg_b[0] + sgn * u.x, lg_b[1] + sgn * u.y,
-                                           lg_b[2] + sgn * u.z, lg_b[3] + sgn * u.w);
+    const float du0 = __fmul_rn(sigma_l, u.x);
+    const float du1 = __fmul_rn(sigma_l, u.y);
+    const float du2 = __fmul_rn(sigma_l, u.z);
+    const float du3 = __fmul_rn(sigma_l, u.w);
+    const bool pos = (lane < 16u);
+    const uint32_t p = probit_k10_pair_idx(pos ? __fadd_rn(lg_b[0], du0) : __fsub_rn(lg_b[0], du0),
+                                           pos ? __fadd_rn(lg_b[1], du1) : __fsub_rn(lg_b[1], du1),
+                                           pos ? __fadd_rn(lg_b[2], du2) : __fsub_rn(lg_b[2], du2),
+                                           pos ? __fadd_rn(lg_b[3], du3) : __fsub_rn(lg_b[3], du3));
     const uint32_t cnt0 = static_cast<uint32_t>(__popc(__ballot_sync(0xFFFFFFFFu, p == 0u)));
     const uint32_t cnt1 = static_cast<uint32_t>(__popc(__ballot_sync(0xFFFFFFFFu, p == 1u)));
     const uint32_t cnt2 = static_cast<uint32_t>(__popc(__ballot_sync(0xFFFFFFFFu, p == 2u)));
