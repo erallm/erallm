@@ -289,11 +289,7 @@ impl StepDevice for MockStepDevice {
     }
 
     fn prefill_step(&mut self, prompt_ids: &[u32], mode: StepMode) -> Result<StepOutput> {
-        if prompt_ids.is_empty() {
-            return Err(RuntimeError::InvalidInput(
-                "prefill_step requires at least one prompt token".into(),
-            ));
-        }
+        crate::types::validate_prompt_ids(prompt_ids, self.config.vocab)?;
         if let Some(limit) = self.max_context {
             if prompt_ids.len() > limit {
                 return Err(RuntimeError::ContextLengthExceeded {
@@ -309,7 +305,13 @@ impl StepDevice for MockStepDevice {
         self.emit_step(true, mode)
     }
 
-    fn decode_step(&mut self, _last_token: u32, mode: StepMode) -> Result<StepOutput> {
+    fn decode_step(&mut self, last_token: u32, mode: StepMode) -> Result<StepOutput> {
+        let vocab_size = self.config.vocab;
+        if (last_token as usize) >= vocab_size {
+            return Err(RuntimeError::InvalidInput(format!(
+                "decode_step last_token={last_token} >= vocab_size {vocab_size}"
+            )));
+        }
         if let Some(limit) = self.max_context {
             let cur_pos = self.counters.device_pos.load(Ordering::Relaxed) as usize;
             if cur_pos >= limit {
@@ -331,13 +333,19 @@ impl StepDevice for MockStepDevice {
 
     fn decode_spec_sampled_step(
         &mut self,
-        _last_token: u32,
+        last_token: u32,
         temperature: f32,
         top_p: f32,
         max_emit: usize,
         stop_ids: &[u32],
         rng: &mut SplitMix64,
     ) -> Result<Option<Vec<u32>>> {
+        let vocab_size = self.config.vocab;
+        if (last_token as usize) >= vocab_size {
+            return Err(RuntimeError::InvalidInput(format!(
+                "decode_spec_sampled_step last_token={last_token} >= vocab_size {vocab_size}"
+            )));
+        }
         if self.spec_draft_width == 0 || self.scripted_logits.is_empty() || max_emit <= 1 {
             return Ok(None);
         }

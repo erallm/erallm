@@ -567,6 +567,11 @@ fn resolve_step_tokens(output: StepOutput, ctx: &mut DecodeCtx<'_>) -> Result<Ve
                 .collect())
         }
         StepOutput::Logits(mut logits) => {
+            if ctx.mode == StepMode::Greedy {
+                return Err(RuntimeError::Runtime(
+                    "StepDevice returned logits when StepMode::Greedy was requested".into(),
+                ));
+            }
             if logits.len() != ctx.vocab_size {
                 return Err(RuntimeError::Runtime(format!(
                     "StepDevice logits len {} != vocab_size {}",

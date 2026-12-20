@@ -235,6 +235,18 @@ def test_adr0004_public_presets_bpw_cli_and_forbidden_terms(tmp_path: Path) -> N
         {"status": "measured", "bpw": 3.2, "variant": "4.1bpw"},
         {"status": "pending_measurement", "bpw": 4.1, "variant": None},
         {"status": "measured", "bpw": None, "variant": "4.1bpw"},
+        # F14: 2-decimal variant, non-64-hex measurement_sha256, missing sha256, and mismatched recipe.
+        {"status": "measured", "bpw": 4.1, "variant": "4.10bpw"},
+        {"status": "measured", "bpw": 4.1, "variant": "4.1bpw", "measurement_sha256": "x"},
+        {"status": "measured", "bpw": 4.1, "variant": "4.1bpw", "measurement_sha256": None},
+        {
+            "preset_id": "5.1bpw",
+            "status": "measured",
+            "bpw": 5.1,
+            "variant": "5.1bpw",
+            "measurement_sha256": "c" * 64,
+            "internal_config": "4.2bpw.json",
+        },
     ):
         bad_reg = json.loads(filled_p.read_text(encoding="utf-8"))
         bad_reg["presets"][0].update(bad_patch)

@@ -127,16 +127,55 @@ def check_permissions(rep: Report, where: str, perms: object, allow_release: boo
             rep.fail(f"{where}: permission `{scope}: {level}` exceeds policy")
 
 
-def check_runner(rep: Report, where: str, runs_on: object) -> None:
-    if isinstance(runs_on, str):
-        if runs_on.startswith("${{"):
+_MATRIX_EXPR_RE = re.compile(r"^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}$")
+
+
+def _resolve_matrix_runners(expr: str, strategy: object) -> list[object] | None:
+    m = _MATRIX_EXPR_RE.match(expr.strip())
+    if m is None:
+        return None
+    key = m.group(1)
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if not isinstance(matrix, dict):
+        return None
+    resolved: list[object] = []
+    if key in matrix:
+        val = matrix[key]
+        if isinstance(val, list):
+            resolved.extend(val)
+        else:
+            resolved.append(val)
+    include = matrix.get("include")
+    if isinstance(include, list):
+        for item in include:
+            if isinstance(item, dict) and key in item:
+                resolved.append(item[key])
+    return resolved if resolved else None
+
+
+def _check_runner_item(rep: Report, where: str, item: object, strategy: object) -> None:
+    if not isinstance(item, str):
+        rep.fail(f"{where}: runner `{item}` not in GitHub-hosted allowlist")
+        return
+    if item.startswith("${{"):
+        expanded = _resolve_matrix_runners(item, strategy)
+        if expanded is None:
+            rep.fail(f"{where}: runner expression `{item}` cannot be resolved to hosted allowlist")
             return
-        if runs_on not in HOSTED_RUNNERS:
-            rep.fail(f"{where}: runner `{runs_on}` not in GitHub-hosted allowlist")
+        for cand in expanded:
+            if not isinstance(cand, str) or cand not in HOSTED_RUNNERS:
+                rep.fail(f"{where}: matrix runner `{cand}` not in GitHub-hosted allowlist")
+        return
+    if item not in HOSTED_RUNNERS:
+        rep.fail(f"{where}: runner `{item}` not in GitHub-hosted allowlist")
+
+
+def check_runner(rep: Report, where: str, runs_on: object, strategy: object = None) -> None:
+    if isinstance(runs_on, str):
+        _check_runner_item(rep, where, runs_on, strategy)
     elif isinstance(runs_on, list):
         for r in runs_on:
-            if not isinstance(r, str) or (not r.startswith("${{") and r not in HOSTED_RUNNERS):
-                rep.fail(f"{where}: runner `{r}` not in GitHub-hosted allowlist")
+            _check_runner_item(rep, where, r, strategy)
 
 
 def check_workflow(rep: Report, rel: str, doc: object) -> None:
@@ -168,7 +207,7 @@ def check_workflow(rep: Report, rel: str, doc: object) -> None:
             rep.fail(f"{rel}: job `{jid}` must be a mapping")
             continue
         check_permissions(rep, f"{rel}:{jid}", job.get("permissions"), allow_release)
-        check_runner(rep, f"{rel}:{jid}", job.get("runs-on"))
+        check_runner(rep, f"{rel}:{jid}", job.get("runs-on"), job.get("strategy"))
         if "timeout-minutes" not in job:
             rep.fail(f"{rel}: job `{jid}` lacks `timeout-minutes`")
         for step in job.get("steps", []) or []:
@@ -459,6 +498,43 @@ def cmd_no_python(root: Path) -> int:
     return rep.finish(f"{scanned} files scanned under runtime/, 0 Python/PyTorch refs")
 
 
+def _extract_str_literal(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _extract_str_literal(node.left)
+        right = _extract_str_literal(node.right)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def _dynamic_import_targets(node: ast.Call, import_mod_aliases: set[str]) -> list[str]:
+    is_dyn = False
+    if isinstance(node.func, ast.Name) and node.func.id in ({"__import__", "import_module"} | import_mod_aliases):
+        is_dyn = True
+    elif isinstance(node.func, ast.Attribute) and node.func.attr == "import_module":
+        is_dyn = True
+    if not is_dyn:
+        return []
+    targets: list[str] = []
+    arg_nodes: list[ast.AST] = []
+    if node.args:
+        arg_nodes.append(node.args[0])
+        if len(node.args) >= 2:
+            arg_nodes.append(node.args[1])
+    for kw in node.keywords:
+        if kw.arg in ("name", "package"):
+            arg_nodes.append(kw.value)
+    for arg in arg_nodes:
+        val = _extract_str_literal(arg)
+        if val:
+            stripped = val.lstrip(".")
+            if stripped:
+                targets.append(stripped.split(".")[0])
+    return targets
+
+
 def check_py_imports(root: Path) -> Report:
     rep = Report("py-imports")
     rules = {
@@ -477,6 +553,12 @@ def check_py_imports(root: Path) -> Report:
         for py in sorted(base.rglob("*.py")):
             scanned += 1
             tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            import_mod_aliases: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module == "importlib":
+                    for a in node.names:
+                        if a.name == "import_module":
+                            import_mod_aliases.add(a.asname or a.name)
             for node in ast.walk(tree):
                 mods: list[str] = []
                 if isinstance(node, ast.Import):
@@ -485,6 +567,8 @@ def check_py_imports(root: Path) -> Report:
                     if node.module:
                         mods.append(node.module.split(".")[0])
                     mods.extend(a.name.split(".")[0] for a in node.names if a.name != "*")
+                elif isinstance(node, ast.Call):
+                    mods = _dynamic_import_targets(node, import_mod_aliases)
                 for mod in mods:
                     if mod in internal_pkgs and mod not in allowed:
                         rep.fail(f"{py.relative_to(root)}: forbidden cross-context import `{mod}`")
@@ -615,149 +699,9 @@ def cmd_privacy(root: Path) -> int:
 
 
 def cmd_self_test(root: Path) -> int:
-    base = root / "target/ref_audit/hygiene_selftest"
-    if base.exists():
-        shutil.rmtree(base)
-    failures: list[str] = []
+    from _hygiene_selftest import run_hygiene_self_test
 
-    def w(path: Path, text: str) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
-    def pad_py(ws_dir: Path, count: int = 22, *, prefix: str = "f") -> Path:
-        for i in range(count):
-            w(ws_dir / f"{prefix}{i}.py", "x = 1\n")
-        return ws_dir
-
-    # 1. Synthetic DAG violation (L0 -> L1 upward edge).
-    ws = base / "dag_upward"
-    w(ws / "Cargo.toml", '[workspace]\nmembers = ["format/rust", "runtime/crates/erallm-a"]\n')
-    w(
-        ws / "format/rust/Cargo.toml",
-        '[package]\nname = "erallm-format"\n[dependencies]\nerallm-a = { workspace = true }\n',
-    )
-    w(ws / "runtime/crates/erallm-a/Cargo.toml", '[package]\nname = "erallm-a"\n')
-    w(ws / "layers.tsv", "erallm-format 0\nerallm-a 1\n")
-    if not check_dag(ws, ws / "layers.tsv", None, use_cargo_metadata=False).errors:
-        failures.append("dag_upward: expected violation")
-
-    # 2-17. Line-count edge cases, synthetic filesize checks (>= 10 files), and < 10 scan floor.
-    line_cases = (
-        (b"", 0),
-        (b"x", 1),
-        (b"x\n", 1),
-        (b"x\ny", 2),
-        (b"x\ny\n", 2),
-        (b"a\nb\rc\n", 2),
-    )
-    for raw, want_n in line_cases:
-        if (got_n := _count_lines(raw)) != want_n:
-            failures.append(f"count_lines({raw!r}): expected {want_n}, got {got_n}")
-
-    fs_ws = base / "fs_limit"
-    for d in ("format", "quant", "runtime", "eval", "python", "scripts"):
-        w(fs_ws / d / "ok.py", "x = 1\n" * 10)
-    pad_py(fs_ws / "quant", 3, prefix="pad")
-    w(fs_ws / "budget.tsv", "# 0 exceptions\n")
-    expected_801 = [f"quant/big.py: {HARD_MAX_LINES + 1} lines > hard max {HARD_MAX_LINES}"]
-    fs_cases = (
-        ("fs_empty", b"", []),
-        ("fs_800_lf", b"x = 1\n" * HARD_MAX_LINES, []),
-        ("fs_800_unterm", b"x = 1\n" * (HARD_MAX_LINES - 1) + b"x = 1", []),
-        ("fs_801_lf", b"x = 1\n" * (HARD_MAX_LINES + 1), expected_801),
-        ("fs_801_unterm", b"x = 1\n" * HARD_MAX_LINES + b"x = 1", expected_801),
-        ("fs_800_crlf", b"x = 1\r\n" * HARD_MAX_LINES, []),
-        ("fs_801_crlf_unterm", b"x = 1\r\n" * HARD_MAX_LINES + b"x", expected_801),
-        ("fs_801_trail_ws", b"x = 1\n" * HARD_MAX_LINES + b" ", expected_801),
-        ("fs_801_trail_cr", b"x = 1\n" * HARD_MAX_LINES + b"\r", expected_801),
-    )
-    for cname, payload, expected in fs_cases:
-        (fs_ws / "quant/big.py").write_bytes(payload)
-        errs = check_filesize(fs_ws, fs_ws / "budget.tsv").errors
-        if errs != expected:
-            failures.append(f"{cname}: expected {expected}, got {errs}")
-
-    floor_ws = base / "fs_floor"
-    for d in ("format", "quant", "runtime", "eval", "python", "scripts"):
-        w(floor_ws / d / "ok.py", "x = 1\n")
-    pad_py(floor_ws / "quant", 3, prefix="pad")
-    w(floor_ws / "budget.tsv", "# 0 exceptions\n")
-    errs_floor = check_filesize(floor_ws, floor_ws / "budget.tsv").errors
-    if errs_floor != ["filesize scanned floor failed (9 < 10)"]:
-        failures.append(f"fs_floor: expected scan-floor violation, got {errs_floor}")
-
-    # 18. Synthetic Python cross-context import violation (format importing quant).
-    py_ws = base / "py_cross"
-    w(py_ws / "format/python/src/bad.py", "import erallm_quant\n")
-    w(py_ws / "quant/src/ok.py", "import erallm_format\n")
-    w(py_ws / "eval/src/ok.py", "import erallm_format\n")
-    if not check_py_imports(py_ws).errors:
-        failures.append("py_cross: expected violation")
-
-    # 19. Synthetic structural privacy leak violation.
-    pr_ws = pad_py(base / "priv_leak")
-    w(pr_ws / "leak.py", 'P = "/' + 'Users/someone/secret"\n')
-    if not check_privacy_and_policy(pr_ws).errors:
-        failures.append("priv_leak: expected violation")
-
-    # 20-21. Synthetic private quant import violations (direct + relative `from . import`).
-    priv_py = base / "py_priv_mod"
-    w(priv_py / "format/python/src/ok.py", "x = 1\n")
-    w(priv_py / "quant/src/bad.py", "import " + "import_" + "prod\n")
-    w(priv_py / "eval/src/ok.py", "import erallm_format\n")
-    if not check_py_imports(priv_py).errors:
-        failures.append("py_priv_mod: expected violation")
-
-    priv_rel = base / "py_priv_rel"
-    w(priv_rel / "format/python/src/ok.py", "x = 1\n")
-    w(priv_rel / "quant/src/bad.py", "from . import " + "import_" + "prod\n")
-    w(priv_rel / "eval/src/ok.py", "import erallm_format\n")
-    if not check_py_imports(priv_rel).errors:
-        failures.append("py_priv_rel: expected violation on relative import")
-
-    # 22-26. Synthetic RFC1918 IP violations across 10/8 (incl. sentence-ending dot), 172.16/12, 192.168/16.
-    rfc1918_cases = (
-        ("rfc1918_10", "10" + ".24.8.1"),
-        ("rfc1918_10_dot", "10" + ".0.0.1."),
-        ("rfc1918_172_lo", "172" + ".16.4.9"),
-        ("rfc1918_172_hi", "172" + ".31.255.1"),
-        ("rfc1918_192", "192" + ".168.1.5"),
-    )
-    for cname, ip_str in rfc1918_cases:
-        ip_ws = pad_py(base / cname)
-        w(ip_ws / "host.py", f'HOST = "{ip_str}"\n')
-        if not check_privacy_and_policy(ip_ws).errors:
-            failures.append(f"{cname}: expected rfc1918-ip violation")
-
-    # 27-28. Non-RFC1918 172.15/172.32 and Unicode-digit 10.0.0.\u0661 must not trigger false positives.
-    ok_ip_ws = pad_py(base / "rfc1918_public_ok")
-    w(ok_ip_ws / "pub.py", 'A = "172' + '.15.0.1"\nB = "172' + '.32.0.1"\n')
-    if check_privacy_and_policy(ok_ip_ws).errors:
-        failures.append("rfc1918_public_ok: unexpected violation on non-RFC1918 IP")
-
-    uni_ws = pad_py(base / "rfc1918_unicode_ok")
-    w(uni_ws / "uni.py", 'U = "10' + '.0.0.\u0661"\n')
-    if check_privacy_and_policy(uni_ws).errors:
-        failures.append("rfc1918_unicode_ok: unexpected violation on Unicode digit")
-
-    # 29-30. Synthetic internal-codename leaks (standalone & underscore-joined) on public surfaces.
-    for cname, sample in (
-        ("pub_leak", "Use --" + "wa" + "ve3-dir or Q3" + "8_FLAG.\n"),
-        ("pub_leak_under", "Set ERALLM_METAL_" + "WA" + "VE6_X=1.\n"),
-    ):
-        pub_ws = pad_py(base / cname)
-        w(pub_ws / "README.md", sample)
-        if not check_privacy_and_policy(pub_ws).errors:
-            failures.append(f"{cname}: expected public-surface codename violation")
-
-    total = 15 + len(line_cases) + len(fs_cases)
-    shutil.rmtree(base)
-    for f in failures:
-        print(f"  FAIL: {f}")
-    print(
-        f"[self-test] {'FAIL' if failures else 'ok'}: {total - len(failures)}/{total} synthetic violation tests passed"
-    )
-    return 1 if failures else 0
+    return run_hygiene_self_test(root)
 
 
 def main(argv: list[str]) -> int:

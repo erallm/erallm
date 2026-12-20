@@ -30,6 +30,12 @@ impl LogitsDevice {
         l[usize::from(b'a')] = 0.5;
         l
     }
+    fn step(&self, mode: StepMode) -> Result<StepOutput> {
+        match mode {
+            StepMode::Greedy => Ok(StepOutput::Tokens(vec![u32::from(b'a')])),
+            _ => Ok(StepOutput::Logits(self.logits())),
+        }
+    }
 }
 
 impl StepDevice for LogitsDevice {
@@ -51,11 +57,11 @@ impl StepDevice for LogitsDevice {
     fn reset(&mut self) -> Result<()> {
         Ok(())
     }
-    fn prefill_step(&mut self, _: &[u32], _: StepMode) -> Result<StepOutput> {
-        Ok(StepOutput::Logits(self.logits()))
+    fn prefill_step(&mut self, _: &[u32], mode: StepMode) -> Result<StepOutput> {
+        self.step(mode)
     }
-    fn decode_step(&mut self, _: u32, _: StepMode) -> Result<StepOutput> {
-        Ok(StepOutput::Logits(self.logits()))
+    fn decode_step(&mut self, _: u32, mode: StepMode) -> Result<StepOutput> {
+        self.step(mode)
     }
     fn memory_stats(&self) -> Result<MemoryStats> {
         Ok(MemoryStats::default())

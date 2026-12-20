@@ -157,6 +157,9 @@ jobs:
           \`\`\`bash
           cargo install --locked erallm --features cuda
           \`\`\`
+          ### Device gate receipts (ADR-0005 / ADR-0007)
+
+          Before promoting this tag out of pre-release, attach or link the archived RTX 4090 (CUDA) and Apple Silicon (Metal, 0-ULP shader manifest) device gate receipts verified via `.agents/skills/device-release-gates/SKILL.md`.
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/erallm-*.tar.gz dist/SHA256SUMS.txt --clobber
