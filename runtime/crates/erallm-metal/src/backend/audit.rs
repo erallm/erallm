@@ -148,6 +148,26 @@ fn collect_audit_msl_libs(
             crate::mps_pf::wave6i_mps_pf_library_src(&mcfg),
         ));
     }
+    if let Ok(Some(req)) = crate::probit::ProbitRequest::parse(
+        &std::collections::BTreeMap::from([
+            (crate::probit::KEY_SIGMA.to_string(), "1.0".to_string()),
+            (crate::probit::KEY_TAU.to_string(), "2.0".to_string()),
+            (crate::probit::KEY_MODE.to_string(), "cheap".to_string()),
+            (crate::probit::KEY_TAPER_LO.to_string(), "1.0".to_string()),
+        ]),
+        |_| None,
+    ) {
+        if let Ok(pcfg) = mcfg.clone().with_probit(&req) {
+            libs.push((
+                "probit_cheap_taper_stq.metal",
+                crate::stq_kern::stq_msl_for(&pcfg),
+            ));
+            libs.push((
+                "probit_cheap_taper_w6h.metal",
+                crate::stq_kern::wave6h_cfg::library(&pcfg),
+            ));
+        }
+    }
     if mcfg.is_125b_legacy() {
         libs.push((
             "hc2m.metal",
@@ -168,8 +188,9 @@ fn collect_audit_msl_libs(
 /// `wave6e_qsa.metal` (`ERALLM_METAL_WAVE6_QSA_MASKED`, with its `_kb` attention copy), Wave 6G-1
 /// `wave6g_gdn_wy.metal` (`ERALLM_METAL_WAVE6_GDN_WY`), Wave 6H `wave6h_decode.metal`
 /// (`ERALLM_METAL_WAVE6_DECODE`) with the Wave 6L-2 QSA library `wave3_w6h_qsa.metal` (Wave 3 + W6H kernels and
-/// `_kb` copies), Wave 6I-1 `wave6i_mps_pf.metal` (`ERALLM_METAL_WAVE6_MPS_PF`), and the always-compiled raw BF16
-/// dense library `bf16d.metal` (Recipe B `CODEC_RAW` projections).
+/// `_kb` copies), Wave 6I-1 `wave6i_mps_pf.metal` (`ERALLM_METAL_WAVE6_MPS_PF`), the opt-in probit
+/// cheap+C1-taper libraries `probit_cheap_taper_{stq,w6h}.metal` (when architecture supports probit),
+/// and the always-compiled raw BF16 dense library `bf16d.metal` (Recipe B `CODEC_RAW` projections).
 pub fn dump_msl_for_audit(arch: &str, out_dir: &Path) -> Result<Vec<DumpedMslFile>> {
     #[cfg(target_os = "macos")]
     {

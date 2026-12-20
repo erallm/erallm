@@ -467,6 +467,7 @@ fn q4ples1_python_golden_0ulp_exact_all_four_rates() {
 /// including shards 6-7), verified bit-exact against both the GPU FP32 mirror and legacy `k_ple_spec1_unif`,
 /// and 0-ULP exact against the CPU BF16 decoder.
 #[test]
+#[ignore = "requires Apple Silicon Metal GPU"]
 fn q4ples1_code_bits_768_gpu_kernel_matches_cpu_decoder() {
     use metal::{CompileOptions, Device, MTLResourceOptions, MTLSize};
     let Some(dev) = Device::system_default() else {

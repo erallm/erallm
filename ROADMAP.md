@@ -29,7 +29,7 @@ Measured today: one **Reference Model** (`Qwen/Qwen4-35B-A3B`), on a single NVID
 |---|---|---|
 | `erallm serve`: OpenAI-compatible HTTP API with streaming | Done | Landed in Phase 1 runtime cutover (`/v1/models`, `/v1/chat/completions`, `/v1/completions`, SSE `stream_options.include_usage`). |
 | Tool calling in the HTTP API | Done | OpenAI `tools`/`tool_choice` plus buffered and streaming `tool_calls` shipped in `v0.1.3` ([docs/clients.md](docs/clients.md)); grammar-enforced `strict: true` remains planned for `v0.2.0`. |
-| Opt-in calibrated probit soft-boundary MoE routing (Metal and CUDA) | Done | Default OFF (bit-exact legacy MSL on Metal; identical hard-router path on CUDA); opt in via `--backend-opt probit_sigma=<f>` or `--backend-opt probit_sigmas=<csv>` and optional `--backend-opt probit_tau=<f>` (default `1.5`). |
+| Opt-in calibrated probit soft-boundary MoE routing (Metal and CUDA) | Done | Default OFF (bit-exact legacy MSL on Metal; identical hard-router path on CUDA); opt in via `--backend-opt probit_sigma=<f>` or `--backend-opt probit_sigmas=<csv>` and optional `--backend-opt probit_tau=<f>` (default `1.5`), `--backend-opt probit_mode=<full|cheap>` (default `full`), and `--backend-opt probit_taper_lo=<f>`. |
 | Batched and continuous-batching **Generation** | Exploring | |
 | Long-context **Generation** (128K to 1M tokens): faster prefill, lower KV and attention-index memory | Exploring | No long-context speed or memory figures are measured yet. |
 | KV cache quantization options | Exploring | Would ship with its own **Fidelity** measurement against the BF16 **Reference Model**. |

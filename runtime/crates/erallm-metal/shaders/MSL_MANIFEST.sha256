@@ -1,10 +1,11 @@
-# EraLLM Metal MSL manifest (SHA-256, 46 files).
+# EraLLM Metal MSL manifest (SHA-256, 48 files).
 # Paths are relative to a dump root:
 #   qwen4_35b/*  erallm check --dump-msl <root>/qwen4_35b --arch qwen4-35b
 #   qwen3_8/*    erallm check --dump-msl <root>/qwen3_8 --arch qwen3.8   (separate process)
 #   shaders/*    runtime/crates/erallm-metal/shaders/*.metal
 # The 44 legacy entries are byte-identical to the frozen upstream reference generators; the
-# 2 bf16d.metal entries are the Recipe B raw BF16 dense library (same source for both arches).
+# 2 bf16d.metal entries are the Recipe B raw BF16 dense library (same source for both arches);
+# the 2 probit_cheap_taper_{stq,w6h}.metal entries gate the PR #83 opt-in cheap + C1 taper shaders.
 # Verify with runtime/crates/erallm-metal/shaders/verify_msl_manifest.sh (0 GPU).
 # Offline compile gate: xcrun metal -std=metal3.2 -Wall -Wextra -Werror -fno-fast-math.
 # Exception: gdnw.metal and main.metal add -Wno-unused-parameter. The only
@@ -40,6 +41,8 @@ fdeefdfc323656599da4b297ce526b5590224cada45a723203693781c9fae763  qwen3_8/wave6g
 02895c59b623c0e074a6b781b1e54c6dc1855fcdfe2930ce5247744d52b7c130  qwen4_35b/hc2_mma8.metal
 9d2d9385d1e4b75c1d4c29c595a5e3005be75c7a3f05c3fa36bf6eeaddd9e912  qwen4_35b/lmf1.metal
 d1334ea7d4beb68cd653bced99af35c65cc08ce43ebdaf2e9d702fbf326418c1  qwen4_35b/main.metal
+9a72ee62b4b603586ab35db76229e7d7c09059e8d07ef72d4abe8366160e59a9  qwen4_35b/probit_cheap_taper_stq.metal
+643d5c26e558a8a197742b0a5fb810c268e5dafd414601ccf7dcdc21360af89e  qwen4_35b/probit_cheap_taper_w6h.metal
 bb1dcbd892ae9c7987bca17b1af75025d8fedc8e27f26b4bb9a4e1a85916525b  qwen4_35b/stq.metal
 882e8cb0c00a03cd96bc5270b247750ec560817baa6d7944b2da4c8eced32ea0  qwen4_35b/wave3_qsa.metal
 27162aa4e5bea8cadc8a6fef400e630c6686ee953d0fd4313bb2d15a950b7710  qwen4_35b/wave3_w6h_qsa.metal

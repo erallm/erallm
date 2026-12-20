@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 0-GPU MSL audit: dump both architecture presets, hash all 46 shader files,
+# 0-GPU MSL audit: dump both architecture presets, hash all 48 shader files,
 # compare against MSL_MANIFEST.sha256, and compile each file offline.
 # Usage: verify_msl_manifest.sh [path/to/erallm] (default: target/release/erallm)
 set -euo pipefail

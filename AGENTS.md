@@ -28,3 +28,17 @@ Read [GLOSSARY-MAP.md](GLOSSARY-MAP.md) and the relevant context `GLOSSARY.md` b
    - Commands shown in `README.md`, Model Cards under `docs/hf_model_cards/`, and `website/` run against the current code (mock **Backend** is fine) or are labeled as planned.
    - Structs and enums re-exported from the crate root of `erallm-format` and `erallm-runtime` are `#[non_exhaustive]` or keep fields private.
 8. **Environment variables, internal names, enforcement**: Runtime code reads environment variables only through the runtime env registry. Only the 5 documented `ERALLM_*` variables in `README.md` (`ERALLM_API_KEY`, `ERALLM_CUDA_LIB_DIR`, `ERALLM_QUANT_SITE`, `ERALLM_PYTHON`, `ERALLM_TEST_ASSETS`) are supported; any other `ERALLM_*` variable (plus the shrinking legacy debug set checked by `runtime/crates/erallm/src/env_knobs.rs`) stays undocumented, is unstable, and emits `warning: unstable dev knob <NAME> is set` to stderr at CLI startup. Never add `Q38_*`, unprefixed, or legacy-alias variables; the legacy set may only shrink. Research codenames never appear in CLI flags, help text, HTTP fields, public JSON, or user docs; the authoritative codename regex lives in `scripts/commit_check.py` and is enforced across public-surface files by `scripts/surface_checks.py` and `scripts/hygiene_checks.py` (ADRs may cite codenames as history). When you add or rely on a rule in this file or an ADR, add or name its check in `scripts/hygiene_checks.py`, clippy config, or a test; a rule without a check is a backlog item, not a guarantee.
+
+## Rule Enforcement Table
+
+| Rule / ADR Invariant | Mechanical Enforcer |
+|---|---|
+| Bounded-context DAG & leaf `format/` (static + dynamic Python imports) | `scripts/hygiene_checks.py dag`, `scripts/hygiene_checks.py py-imports`, `scripts/hygiene_checks.py no-python` |
+| Native v1 checkpoint layout, legacy sidecars/names, EOS parity, PLE topology, `norm_convention`, Safetensors headers, `Q4PLES1` scales | `erallm-format` (Rust & Python `open_checkpoint` / `validate_manifest`), `erallm-assets::Q4Ples1Header`, `erallm-quant` Stage D verifier, `erallm_eval.inspect_checkpoint_manifest` |
+| Immutable `trellis-w15` (`window_bits = 15`, digest `37f72431`) & CUDA switch zero-drift | `scripts/gen_format.py --check`, `format/rust/tests/conformance_vectors.rs`, `format/python/tests/test_format_conformance.py` |
+| Hosted-runner allowlist (direct + `strategy.matrix` / `include`) & mandatory `ci-summary` | `scripts/hygiene_checks.py config`, `.github/workflows/ci.yml` (`ci-summary`) |
+| 0-GPU CI & `#[ignore]` on GPU Metal tests | `scripts/hygiene_checks.py privacy`, `cargo test --workspace --release --offline` |
+| Public surface, CLI snapshots, HF Model Cards, measured presets | `scripts/surface_checks.py` (`commands --check`, `terms`), `scripts/metrics_checks.py check`, `erallm_quant.config.presets`, `runtime/crates/erallm/tests/cli_help.rs` |
+| Coarse `StepDevice` seam (prompt OOV & reciprocal `StepMode` lane check) | `erallm_runtime::types::validate_prompt_ids`, `GenerationDriver`, `runtime/crates/erallm-runtime/tests/step_seam_regressions.rs` |
+| Metal MSL manifest (48 files incl. opt-in cheap/taper) & `-Werror` compile gate | `runtime/crates/erallm-metal/shaders/verify_msl_manifest.sh` (narrow `-Wno-unused-parameter` exception on byte-preserved `main.metal` & `gdnw.metal`) |
+| Hard 800-line source cap, privacy, zero-`/tmp`, conventional commits | `scripts/hygiene_checks.py filesize`, `scripts/hygiene_checks.py privacy`, `scripts/commit_check.py` |
