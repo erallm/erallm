@@ -123,117 +123,61 @@ fn sample_topology() -> BTreeMap<String, serde_json::Value> {
 }
 
 fn sample_codecs() -> BTreeMap<String, CodecDeclaration> {
+    let mut trellis = CodecDeclaration::default();
+    trellis.codebook_digest = Some(CODEBOOK_DIGEST_SHA256.to_string());
+    trellis.digest_prefix = Some(CODEBOOK_DIGEST_PREFIX.to_string());
     BTreeMap::from([
-        (CODEC_TRELLIS_W15.to_string(), {
-            let mut v = CodecDeclaration::default();
-            v.codebook_digest = Some(CODEBOOK_DIGEST_SHA256.to_string());
-            v.digest_prefix = Some(CODEBOOK_DIGEST_PREFIX.to_string());
-            v
-        }),
-        (CODEC_AFFINE.to_string(), {
-            let mut v = CodecDeclaration::default();
-            v.codebook_digest = None;
-            v.digest_prefix = None;
-            v
-        }),
-        (CODEC_RAW.to_string(), {
-            let mut v = CodecDeclaration::default();
-            v.codebook_digest = None;
-            v.digest_prefix = None;
-            v
-        }),
+        (CODEC_TRELLIS_W15.to_string(), trellis),
+        (CODEC_AFFINE.to_string(), CodecDeclaration::default()),
+        (CODEC_RAW.to_string(), CodecDeclaration::default()),
     ])
 }
 
 fn raw_tensor(shape: Vec<usize>, shard: &str, dtype: &str) -> EncodedTensorSpec {
-    {
-        let mut v = EncodedTensorSpec::default();
-        v.codec = CODEC_RAW.to_string();
-        v.rate_n = None;
-        v.shape = shape;
-        v.shard = Some(shard.to_string());
-        v.dtype = Some(dtype.to_string());
-        v.bits = None;
-        v.group_size = None;
-        v.groups = None;
-        v
-    }
+    let mut v = EncodedTensorSpec::default();
+    v.codec = CODEC_RAW.to_string();
+    v.shape = shape;
+    v.shard = Some(shard.to_string());
+    v.dtype = Some(dtype.to_string());
+    v
 }
 
 fn affine_tensor(shape: Vec<usize>, shard: &str, bits: u8, group_size: usize) -> EncodedTensorSpec {
-    {
-        let mut v = EncodedTensorSpec::default();
-        v.codec = CODEC_AFFINE.to_string();
-        v.rate_n = None;
-        v.shape = shape;
-        v.shard = Some(shard.to_string());
-        v.dtype = None;
-        v.bits = Some(bits);
-        v.group_size = Some(group_size);
-        v.groups = None;
-        v
-    }
+    let mut v = EncodedTensorSpec::default();
+    v.codec = CODEC_AFFINE.to_string();
+    v.shape = shape;
+    v.shard = Some(shard.to_string());
+    v.bits = Some(bits);
+    v.group_size = Some(group_size);
+    v
 }
 
 fn ragged_tensor(shape: Vec<usize>, groups: Vec<RaggedGroupSpec>) -> EncodedTensorSpec {
-    {
-        let mut v = EncodedTensorSpec::default();
-        v.codec = CODEC_TRELLIS_W15.to_string();
-        v.rate_n = None;
-        v.shape = shape;
-        v.shard = None;
-        v.dtype = None;
-        v.bits = None;
-        v.group_size = None;
-        v.groups = Some(groups);
-        v
-    }
+    let mut v = EncodedTensorSpec::default();
+    v.codec = CODEC_TRELLIS_W15.to_string();
+    v.shape = shape;
+    v.groups = Some(groups);
+    v
+}
+
+fn rgroup(group_id: usize, count: usize, rate_n: usize, shard: &str) -> RaggedGroupSpec {
+    let mut v = RaggedGroupSpec::default();
+    v.group_id = group_id;
+    v.count = count;
+    v.rate_n = rate_n;
+    v.shard = shard.to_string();
+    v
 }
 
 fn sample_tensors() -> BTreeMap<String, EncodedTensorSpec> {
     let gu_groups = vec![
-        {
-            let mut v = RaggedGroupSpec::default();
-            v.group_id = 0;
-            v.count = 2;
-            v.rate_n = 48;
-            v.shard = "shard_00001.bin".to_string();
-            v
-        },
-        {
-            let mut v = RaggedGroupSpec::default();
-            v.group_id = 1;
-            v.count = 2;
-            v.rate_n = 64;
-            v.shard = "shard_00002.bin".to_string();
-            v
-        },
+        rgroup(0, 2, 48, "shard_00001.bin"),
+        rgroup(1, 2, 64, "shard_00002.bin"),
     ];
     let dn_groups = vec![
-        {
-            let mut v = RaggedGroupSpec::default();
-            v.group_id = 0;
-            v.count = 1;
-            v.rate_n = 32;
-            v.shard = "shard_00001.bin".to_string();
-            v
-        },
-        {
-            let mut v = RaggedGroupSpec::default();
-            v.group_id = 1;
-            v.count = 2;
-            v.rate_n = 48;
-            v.shard = "shard_00002.bin".to_string();
-            v
-        },
-        {
-            let mut v = RaggedGroupSpec::default();
-            v.group_id = 2;
-            v.count = 1;
-            v.rate_n = 64;
-            v.shard = "shard_00002.bin".to_string();
-            v
-        },
+        rgroup(0, 1, 32, "shard_00001.bin"),
+        rgroup(1, 2, 48, "shard_00002.bin"),
+        rgroup(2, 1, 64, "shard_00002.bin"),
     ];
     BTreeMap::from([
         (
@@ -250,10 +194,6 @@ fn sample_tensors() -> BTreeMap<String, EncodedTensorSpec> {
             v.rate_n = Some(64);
             v.shape = vec![128, 256];
             v.shard = Some("shard_00001.bin".to_string());
-            v.dtype = None;
-            v.bits = None;
-            v.group_size = None;
-            v.groups = None;
             v
         }),
         (
@@ -662,6 +602,74 @@ fn rejects_q4ples1_reserved_words_and_direct_validate_spec_errors() {
     let mut bad_digest = ple_spec;
     bad_digest.codebook_digest = "0".repeat(64);
     assert!(validate_q4ples1_file(&ple_path, &bad_digest).is_err());
+}
+
+#[test]
+fn rejects_q4ples1_boundary_corruption() {
+    let td = TestDir::new("q4_boundary");
+    let base = write_full_moe_checkpoint(td.path());
+    let ple_path = td.path().join("ple_table.bin");
+    let ple_spec = base.aux_containers.get("ple").expect("ple").clone();
+    let orig = fs::read(&ple_path).expect("read ple");
+    let assert_err = |res: erallm_format::Result<_>, needle: &str| {
+        let msg = res.expect_err("expected Q4PLES1 rejection").to_string();
+        assert!(msg.contains(needle), "expected `{needle}` in `{msg}`");
+    };
+
+    // 1. Truncated header (< Q4PLES1_HEADER_BYTES).
+    for trunc_len in [0usize, Q4PLES1_HEADER_BYTES - 1] {
+        assert_err(
+            parse_q4ples1_header(&orig[..trunc_len]),
+            "truncated Q4PLES1 header",
+        );
+        fs::write(&ple_path, &orig[..trunc_len]).expect("write trunc hdr");
+        assert_err(
+            validate_q4ples1_file(&ple_path, &ple_spec),
+            "truncated Q4PLES1 file",
+        );
+    }
+
+    // 2. Unsupported header version field (both 0 and version+1) + manifest version.
+    for bad_ver in [0u16, Q4PLES1_VERSION + 1] {
+        let mut buf = orig.clone();
+        buf[8..10].copy_from_slice(&bad_ver.to_le_bytes());
+        assert_err(parse_q4ples1_header(&buf), "version");
+        fs::write(&ple_path, &buf).expect("write bad ver");
+        assert_err(validate_q4ples1_file(&ple_path, &ple_spec), "version");
+    }
+    fs::write(&ple_path, &orig).expect("restore");
+    let mut bad_ver_spec = ple_spec.clone();
+    bad_ver_spec.version = u32::from(Q4PLES1_VERSION) + 1;
+    assert_err(validate_q4ples1_file(&ple_path, &bad_ver_spec), "version");
+
+    // 3. Non-multiple-of-8 (and zero) code_bits in header and manifest descriptor.
+    for bad_cb in [0u16, 255u16] {
+        let mut buf = orig.clone();
+        buf[16..18].copy_from_slice(&bad_cb.to_le_bytes());
+        assert_err(parse_q4ples1_header(&buf), "code_bits");
+        fs::write(&ple_path, &buf).expect("write bad cb");
+        assert_err(validate_q4ples1_file(&ple_path, &ple_spec), "code_bits");
+        let mut bad_cb_spec = ple_spec.clone();
+        bad_cb_spec.code_bits = bad_cb;
+        assert_err(validate_q4ples1_file(&ple_path, &bad_cb_spec), "code_bits");
+    }
+
+    // 4. Truncated payload and total_rows mismatch (header vs manifest vs file length).
+    for trunc_len in [Q4PLES1_HEADER_BYTES + 16, orig.len() - 1] {
+        fs::write(&ple_path, &orig[..trunc_len]).expect("write trunc payload");
+        assert_err(validate_q4ples1_file(&ple_path, &ple_spec), "file size");
+    }
+    let mut bad_rows = orig.clone();
+    bad_rows[24..32].copy_from_slice(&(ple_spec.total_rows + 1).to_le_bytes());
+    fs::write(&ple_path, &bad_rows).expect("write bad rows");
+    assert_err(validate_q4ples1_file(&ple_path, &ple_spec), "total_rows");
+    fs::write(&ple_path, &orig).expect("restore");
+    let mut bad_rows_spec = ple_spec;
+    bad_rows_spec.total_rows += 1;
+    assert_err(
+        validate_q4ples1_file(&ple_path, &bad_rows_spec),
+        "total_rows",
+    );
 }
 
 #[test]

@@ -11,7 +11,13 @@ import numpy as np
 import pytest
 
 import erallm_eval
-from erallm_eval import Evidence, Protocol, Subject, paired_bootstrap_ratio
+from erallm_eval import (
+    Evidence,
+    Protocol,
+    Subject,
+    paired_bootstrap_diff,
+    paired_bootstrap_ratio,
+)
 from erallm_eval.cli import main as cli_main
 
 
@@ -268,3 +274,83 @@ def test_paired_bootstrap_ratio_preserves_pairing_alignment() -> None:
     assert unpaired_hi > paired_hi
     assert unpaired_width > 100.0
     assert unpaired_width > 50.0 * paired_width
+
+
+def test_paired_bootstrap_edge_cases_and_seed_reproducibility() -> None:
+    # Identical arrays -> zero variance and exact zero point/CI bounds.
+    same = np.array([0.050, 0.052, 0.049, 0.051], dtype=np.float64)
+    assert paired_bootstrap_ratio(same, same, n_boot=500, seed=7) == (0.0, 0.0, 0.0)
+    assert paired_bootstrap_diff(same, same, n_boot=500, seed=7) == (0.0, 0.0, 0.0)
+
+    # Tiny sample sizes: n = 1 (degenerate zero-width CI) and n = 2.
+    r1 = paired_bootstrap_ratio(np.array([0.95]), np.array([1.0]), n_boot=200, seed=11)
+    assert r1[0] == pytest.approx(-5.0)
+    assert r1[1] == pytest.approx(-5.0)
+    assert r1[2] == pytest.approx(-5.0)
+    d1 = paired_bootstrap_diff(np.array([0.95]), np.array([1.0]), n_boot=200, seed=11)
+    assert d1[0] == pytest.approx(-5.0)
+    assert d1[1] == pytest.approx(-5.0)
+    assert d1[2] == pytest.approx(-5.0)
+
+    r2 = paired_bootstrap_ratio(np.array([0.9, 1.0]), np.array([1.0, 1.0]), n_boot=400, seed=13)
+    assert r2[1] <= r2[0] <= r2[2]
+    assert r2[0] == pytest.approx(-5.0)
+    d2 = paired_bootstrap_diff(np.array([0.9, 1.0]), np.array([1.0, 1.0]), n_boot=400, seed=13)
+    assert d2[1] <= d2[0] <= d2[2]
+    assert d2[0] == pytest.approx(-5.0)
+
+    # Deterministic seed reproducibility (same seed -> exact tuple equality; distinct seeds differ).
+    ref = np.array([1.0, 2.0, 3.5, 5.0, 8.0, 11.0], dtype=np.float64)
+    cand = np.array([0.92, 2.05, 3.10, 4.85, 7.20, 10.40], dtype=np.float64)
+    assert paired_bootstrap_ratio(cand, ref, n_boot=300, seed=99) == paired_bootstrap_ratio(
+        cand, ref, n_boot=300, seed=99
+    )
+    assert paired_bootstrap_ratio(cand, ref, n_boot=300, seed=99) != paired_bootstrap_ratio(
+        cand, ref, n_boot=300, seed=100
+    )
+    assert paired_bootstrap_diff(cand, ref, n_boot=300, seed=99) == paired_bootstrap_diff(
+        cand, ref, n_boot=300, seed=99
+    )
+    assert paired_bootstrap_diff(cand, ref, n_boot=300, seed=99) != paired_bootstrap_diff(
+        cand, ref, n_boot=300, seed=100
+    )
+
+
+def test_paired_bootstrap_validation_rejects_invalid_inputs() -> None:
+    # Empty arrays (both Python sequences and NumPy arrays).
+    for empty in ([], np.array([], dtype=np.float64)):
+        with pytest.raises(ValueError, match="non-empty 1D"):
+            paired_bootstrap_ratio(empty, empty)
+        with pytest.raises(ValueError, match="non-empty 1D"):
+            paired_bootstrap_diff(empty, empty)
+
+    # Mismatched lengths.
+    with pytest.raises(ValueError, match="equal shape"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([1.0]))
+    with pytest.raises(ValueError, match="equal shape"):
+        paired_bootstrap_diff(np.array([1.0, 2.0]), np.array([1.0]))
+
+    # Non-finite values (NaN, +Inf, -Inf) in candidate or reference.
+    for bad_val in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="finite"):
+            paired_bootstrap_ratio(np.array([1.0, bad_val]), np.array([1.0, 2.0]))
+        with pytest.raises(ValueError, match="finite"):
+            paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([1.0, bad_val]))
+        with pytest.raises(ValueError, match="finite"):
+            paired_bootstrap_diff(np.array([1.0, bad_val]), np.array([1.0, 2.0]))
+        with pytest.raises(ValueError, match="finite"):
+            paired_bootstrap_diff(np.array([1.0, 2.0]), np.array([1.0, bad_val]))
+
+    # Degenerate zero-mean denominators: all-zero, signed cancelling mean, single zero, and resample zero.
+    for zero_ref in (np.array([0.0]), np.array([0.0, 0.0]), np.array([-1.0, 1.0])):
+        cand_same_len = np.ones_like(zero_ref)
+        with pytest.raises(ValueError, match="non-zero"):
+            paired_bootstrap_ratio(cand_same_len, zero_ref)
+    with pytest.raises(ValueError, match="zero or non-finite reference mean"):
+        paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([0.0, 1.0]), n_boot=200, seed=42)
+
+    # Overflowing finite inputs and invalid seed in paired_bootstrap_diff.
+    with pytest.raises(ValueError, match="non-finite"):
+        paired_bootstrap_diff(np.array([1e308, 1e308]), np.array([-1e308, -1e308]))
+    with pytest.raises(ValueError, match="seed"):
+        paired_bootstrap_diff(np.array([1.0, 2.0]), np.array([1.0, 2.0]), seed=True)

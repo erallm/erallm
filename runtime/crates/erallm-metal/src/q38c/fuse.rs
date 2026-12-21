@@ -6,11 +6,6 @@
 //!   k_moe_write   : shared-expert gate dot (per TG, redundant) + expert combine + HC write (was k_bfdot + k_moe_out + k_hc_write)
 //!   k_edn_sdn     : the 10 expert down slices and the shared-expert down (A8, 2 slice units) in one dispatch
 
-#[allow(dead_code)]
-pub fn fuse_msl(d: usize, nst: usize, topk: usize, eps: f32, b_edn: &str, b_sdn: &str) -> String {
-    fuse_msl_cfg(d, nst, topk, 640, 6, eps, b_edn, b_sdn)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn fuse_msl_cfg(
     d: usize,

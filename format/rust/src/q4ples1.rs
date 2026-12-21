@@ -109,7 +109,7 @@ fn read_u64_le(raw: &[u8], off: usize) -> u64 {
     ])
 }
 
-/// Parse the 64-byte header of a `Q4PLES1` container and verify its magic bytes.
+/// Parse the 64-byte header of a `Q4PLES1` container and verify its magic, version, reserved words, and `code_bits`.
 pub fn parse_q4ples1_header(raw: &[u8]) -> Result<Q4Ples1Header> {
     if raw.len() < Q4PLES1_HEADER_BYTES {
         return Err(FormatError::Contract(format!(
@@ -131,12 +131,24 @@ pub fn parse_q4ples1_header(raw: &[u8]) -> Result<Q4Ples1Header> {
             "Q4PLES1 reserved header words must be 0, got reserved1=0x{reserved1:08x} reserved2=0x{reserved2:08x}"
         )));
     }
+    let version = read_u16_le(raw, 8);
+    if version != Q4PLES1_VERSION {
+        return Err(FormatError::Contract(format!(
+            "Q4PLES1 header version {version} != {Q4PLES1_VERSION}"
+        )));
+    }
+    let code_bits = read_u16_le(raw, 16);
+    if code_bits == 0 || !code_bits.is_multiple_of(8) {
+        return Err(FormatError::Contract(format!(
+            "Q4PLES1 header code_bits {code_bits} must be a positive multiple of 8"
+        )));
+    }
     Ok(Q4Ples1Header {
-        version: read_u16_le(raw, 8),
+        version,
         n_heads: read_u16_le(raw, 10),
         head_dim: read_u16_le(raw, 12),
         window_l: read_u16_le(raw, 14),
-        code_bits: read_u16_le(raw, 16),
+        code_bits,
         code_bytes: read_u16_le(raw, 18),
         scale_bits: read_u16_le(raw, 20),
         flags: read_u16_le(raw, 22),

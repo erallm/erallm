@@ -29,7 +29,7 @@ pub const DEPRECATION_SERVED_NAME: &str =
     "warning: --served-name is deprecated (scheduled for removal after the 0.x deprecation window; see RELEASES.md); use --served-model-name instead";
 /// Deprecation warning emitted on stderr when `erallm run` defaults to `"Hello"`.
 pub const DEPRECATION_DEFAULT_HELLO_PROMPT: &str =
-    "warning: defaulting prompt to \"Hello\" is deprecated and will require an explicit prompt or stdin in v0.2.0";
+    "warning: defaulting prompt to \"Hello\" is deprecated (scheduled for removal after the 0.x deprecation window; see RELEASES.md); pass an explicit prompt or pipe stdin";
 /// Maximum `--prompt-len` accepted by `erallm bench` (1M tokens, matching Qwen4 max context).
 pub const MAX_BENCH_PROMPT_LEN: usize = 1_048_576;
 

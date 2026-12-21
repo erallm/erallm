@@ -133,7 +133,7 @@ def validate_safe_relative_file(directory: Path, rel: str, label: str) -> Path:
 
 
 def parse_q4ples1_header(raw: bytes) -> Q4Ples1Header:
-    """Parse the 64-byte header of a `Q4PLES1` container and verify its magic bytes."""
+    """Parse the 64-byte header of a `Q4PLES1` container and verify magic, version, reserved words, and `code_bits`."""
     if len(raw) < Q4PLES1_HEADER_BYTES:
         raise ValueError(f"truncated Q4PLES1 header: {len(raw)} < {Q4PLES1_HEADER_BYTES} bytes")
     (
@@ -160,6 +160,10 @@ def parse_q4ples1_header(raw: bytes) -> Q4Ples1Header:
         raise ValueError(
             f"Q4PLES1 reserved header words must be 0, got reserved1=0x{res1:08x} reserved2=0x{res2:08x}"
         )
+    if version != Q4PLES1_VERSION:
+        raise ValueError(f"Q4PLES1 header version {version} != {Q4PLES1_VERSION}")
+    if code_bits == 0 or code_bits % 8 != 0:
+        raise ValueError(f"Q4PLES1 header code_bits {code_bits} must be a positive multiple of 8")
     return Q4Ples1Header(
         version=int(version),
         n_heads=int(n_heads),

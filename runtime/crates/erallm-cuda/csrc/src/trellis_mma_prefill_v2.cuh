@@ -1,4 +1,4 @@
-// TRELLIS STQ-MMA Prefill v2 shared layout + PTX helpers (Wave 2B, opt-in, default OFF).
+// TRELLIS STQ-MMA Prefill v2 shared layout + PTX helpers (Wave 2B, default Auto on SM80+).
 // Host-testable: every layout/address function compiles under plain g++ (CPU parity tests),
 // while `cp.async` / `ldmatrix` / `mma.f16` PTX wrappers are device-only and guarded for
 // `__CUDA_ARCH__ >= 800` (SM75 builds get `__trap()` bodies; host dispatch never launches them).

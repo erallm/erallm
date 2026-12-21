@@ -20,7 +20,7 @@ RUN OPTIONS:
   --repetition-penalty <r>  Multiplicative repetition penalty > 0 (default: 1.0)
   --presence-penalty <p>    Additive presence penalty in [-2, 2] (default: 0.0)
   --frequency-penalty <f>   Additive frequency penalty in [-2, 2] (default: 0.0)
-  --seed <u64>              Deterministic RNG seed (0.1.x default: fixed seed; unseeded random planned for v0.2.0)
+  --seed <u64>              Deterministic RNG seed (0.x default: fixed seed; unseeded random scheduled per RELEASES.md)
   --stop <string>           Stop sequence (repeatable)
   --ignore-eos              Keep generating past end-of-sequence tokens
   --raw                     Feed prompt verbatim, without the chat template

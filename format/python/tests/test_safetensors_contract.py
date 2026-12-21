@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -246,3 +247,115 @@ def test_r2_aux_container_validation_runs_before_safetensors_shards(tmp_path: Pa
     write_checkpoint_manifest(manifest_corrupt, ckpt_corrupt)
     with pytest.raises(ValueError, match="invalid Q4PLES1 magic"):
         open_checkpoint(ckpt_corrupt)
+
+
+def test_r1_huge_shape_dims_rejected_instantly(tmp_path: Path) -> None:
+    from erallm_format._safetensors import _parse_safetensors_header
+
+    cases = [
+        '{"a":{"dtype":"BF16","shape":[1000000000,1000000000,1000000000],"data_offsets":[0,2]}}',
+        '{"a":{"dtype":"BF16","shape":[' + ",".join(["20000"] * 5000) + '],"data_offsets":[0,2]}}',
+        '{"a":{"dtype":"BF16","shape":['
+        + "1"
+        + "0" * 4000
+        + ","
+        + "1"
+        + "0" * 4000
+        + '],"data_offsets":[0,2]}}',
+        '{"a":{"dtype":"BF16","shape":['
+        + "1"
+        + "0" * 20000
+        + ","
+        + "1"
+        + "0" * 20000
+        + '],"data_offsets":[0,2]}}',
+    ]
+    for idx, hdr_json in enumerate(cases):
+        shard = tmp_path / f"huge_{idx}.safetensors"
+        write_raw_st(shard, hdr_json, 2)
+        t0 = time.perf_counter()
+        with pytest.raises(ValueError):
+            _parse_safetensors_header(shard, shard.name)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert elapsed_ms < 10.0, f"case {idx} took {elapsed_ms:.2f}ms"
+
+
+def test_r1_safetensors_offset_coverage_and_overlap_checks(tmp_path: Path) -> None:
+    from erallm_format._safetensors import _parse_safetensors_header
+
+    ckpt = tmp_path / "r1_offsets"
+    ckpt.mkdir()
+    shard = ckpt / "s.safetensors"
+    st_manifest = _base_manifest(
+        {
+            "a": EncodedTensorSpec(
+                codec=CODEC_RAW, shape=(1,), shard="s.safetensors", dtype="BF16"
+            ),
+            "b": EncodedTensorSpec(
+                codec=CODEC_RAW, shape=(1,), shard="s.safetensors", dtype="BF16"
+            ),
+        },
+        aux_containers={},
+    )
+    write_checkpoint_manifest(st_manifest, ckpt)
+
+    # Valid contiguous [0, 2] + [2, 4] with data_len = 4 passes.
+    write_raw_st(
+        shard,
+        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]}}',
+        4,
+    )
+    open_checkpoint(ckpt)
+
+    # (a) Overlapping [0, 2] + [0, 2] with data_len = 4 rejected.
+    write_raw_st(
+        shard,
+        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]}}',
+        4,
+    )
+    with pytest.raises(ValueError, match="overlapping"):
+        open_checkpoint(ckpt)
+
+    # (b) Gap [0, 2] + [4, 6] with data_len = 6 rejected.
+    write_raw_st(
+        shard,
+        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]}}',
+        6,
+    )
+    with pytest.raises(ValueError, match="gap"):
+        open_checkpoint(ckpt)
+
+    # (c) Trailing unreferenced bytes [0, 2] + [2, 4] with data_len = 6 rejected.
+    write_raw_st(
+        shard,
+        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]}}',
+        6,
+    )
+    with pytest.raises(ValueError, match="trailing"):
+        open_checkpoint(ckpt)
+
+    # (d) Leading gap [2, 4] + [4, 6] with data_len = 6 rejected.
+    write_raw_st(
+        shard,
+        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]}}',
+        6,
+    )
+    with pytest.raises(ValueError, match="gap"):
+        open_checkpoint(ckpt)
+
+    # (e) 0-byte tensors at boundaries pass header check; interior 0-byte fails as overlap.
+    ok_zero = tmp_path / "zero_ok.safetensors"
+    write_raw_st(
+        ok_zero,
+        '{"z0":{"dtype":"BF16","shape":[0],"data_offsets":[0,0]},"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"z1":{"dtype":"BF16","shape":[0],"data_offsets":[2,2]}}',
+        2,
+    )
+    assert set(_parse_safetensors_header(ok_zero, ok_zero.name)) == {"z0", "a", "z1"}
+    bad_zero = tmp_path / "zero_bad.safetensors"
+    write_raw_st(
+        bad_zero,
+        '{"a":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]},"z":{"dtype":"BF16","shape":[0],"data_offsets":[2,2]}}',
+        4,
+    )
+    with pytest.raises(ValueError, match="overlapping"):
+        _parse_safetensors_header(bad_zero, bad_zero.name)
