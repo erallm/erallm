@@ -20,13 +20,14 @@ use super::ple_preflight::{
     validate_effective_ple_membership, validate_loaded_ple_mask, validate_metal_single_ple,
     PleProjDims,
 };
+use super::prefill_auto::{preflight_metal_open, resolve_prefill_open, PrefillEnvSnapshot};
 pub(crate) use super::prefix_io::collect_memory_stats;
 use super::spec_exec::{
     eval_head_from_h0, prefill_prefix_pure, w6_open_gate, zero_toks_from, CbSink, MetalSpecBuffers,
 };
 use super::spec_runtime::{
-    check_wave6b_lm_head, metal_env_from_env, query_gdn_prefill_pipeline, resolve_metal_dyn_c_csv,
-    resolve_wave6b_lm_head_metadata, MetalSpecEnvConfig, Tri, Wave6bEnvCfg,
+    check_wave6b_lm_head, query_gdn_prefill_pipeline, resolve_metal_dyn_c_csv,
+    resolve_wave6b_lm_head_metadata, MetalSpecEnvConfig, SpecWidthPolicy, Tri, Wave6bEnvCfg,
 };
 pub(crate) use super::spec_verify::{run_mtp2_serial, run_standard_decode};
 #[cfg(test)]
@@ -398,7 +399,8 @@ fn collect_actual_loaded_profile(
 
 fn verify_loaded_model_and_ple(
     locked: &mut ProcessMetalLockState,
-    model: &crate::run::Model,
+    model: &mut crate::run::Model,
+    pf_tri: &mut super::prefill_auto::PrefillTri,
     checkpoint: &erallm_runtime::CheckpointConfig,
     incoming_profile: &ProcessGlobalMetalProfile,
     expected_ple: &VerifiedPleMetadata,
@@ -471,7 +473,7 @@ fn verify_loaded_model_and_ple(
         )?;
         // M1: Query actual compiled GDN prefill pipeline in `Kern` once at open (0 GPU work) and reuse.
         let has_gdn_pf = query_gdn_prefill_pipeline(model);
-        w6_open_gate(model, has_gdn_pf)?;
+        w6_open_gate(model, has_gdn_pf, pf_tri)?;
         Ok((verified, has_gdn_pf))
     })();
     if check.is_err() {
@@ -503,7 +505,7 @@ fn load_model_under_lock(
     incoming_mcfg: crate::model_cfg::ModelCfg,
     expected_ple: &VerifiedPleMetadata,
     w4: crate::wave4::Wave4Cfg,
-    w6d: crate::stq_kern::wave6d_cfg::Wave6dCfg,
+    pf_snap: &PrefillEnvSnapshot,
     w6b: Wave6bEnvCfg,
     lm_argmax_mode: Tri,
 ) -> Result<LockedMetalLoad> {
@@ -517,36 +519,28 @@ fn load_model_under_lock(
     locked.ensure_no_active_device()?;
     locked.profile.verify_compat(&incoming_profile)?;
     let effective_max_context = resolve_metal_max_context(spec)?;
-    let (w2, w6, chunk_m) = crate::wave2::open_cfg_w6_model(
-        crate::stq_kern::wave6d_cfg::pinned_env(w6d),
-        spec.prefill_m,
-        crate::eng::tmax(),
-        crate::eng::nslot(),
-        &incoming_mcfg,
-    )
-    .map_err(RuntimeError::Config)?;
-    let hc_pf = w6b.hc_pf;
-    let hc_bmax = crate::hc2m16::w6c_open_check(
-        hc_pf,
-        &incoming_mcfg,
-        (chunk_m, w2.tail_merge_max),
-        w6.bmax_raw,
-    )?;
-    let topk = crate::qsa::cached_or_parse_topk(std::env::var(crate::qsa::ENV_QSA_TOPK))
+    let topk = crate::qsa::cached_or_parse_topk(pf_snap.raw_get(crate::qsa::ENV_QSA_TOPK))
         .map_err(RuntimeError::Config)?;
+    let mps_dev_ok = metal::Device::system_default()
+        .is_some_and(|d| crate::mps_pf::ffi::mps_supports_device(&d));
+    let pf = resolve_prefill_open(
+        pf_snap,
+        (spec.prefill_m, spec.prefill_m_explicit),
+        (crate::eng::tmax(), crate::eng::nslot(), topk),
+        mps_dev_ok,
+        &incoming_mcfg,
+    )?;
+    let (w2, w6, chunk_m, mut pf_tri) = (pf.w2, pf.w6, pf.chunk_m, pf.tri);
+    w6b.sync_prefill(pf_tri);
     if w6b.decode == Tri::Auto
         && crate::stq_kern::wave6h_cfg::validate_shape_cfg(&incoming_mcfg).is_err()
     {
         w6b.decode = Tri::Off;
     }
     let (w3, resolved_decode) =
-        crate::qsa::wave3::open_w6h_tri(|k| std::env::var(k), topk, &incoming_mcfg, w6b.decode)
+        crate::qsa::wave3::open_w6h_tri(pf_snap.raw_lookup(), topk, &incoming_mcfg, w6b.decode)
             .map_err(RuntimeError::Config)?;
     w6b.decode = resolved_decode;
-    let (rows, pre) = ((chunk_m, w2.tail_merge_max), w6.bmax_raw.or(hc_bmax));
-    let w6 = crate::qsa::wave6e::w6e_open(w6b.qsa_masked, &incoming_mcfg, rows, topk, w6, pre)?;
-    let w6 = crate::gdn_wy::w6g_open(w6b.gdn_wy, &incoming_mcfg, rows, w6)?;
-    let w6 = crate::mps_pf::w6i_open(w6b.mps_pf, hc_pf, &incoming_mcfg, rows, &w2, w6)?;
     let actual_mix = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::moe_frt::moe_mix().map(|m| ParsedMoeMix {
             layers: m.layers.clone(),
@@ -568,12 +562,13 @@ fn load_model_under_lock(
         ));
     }
     crate::model_cfg::init_global_cfg(incoming_mcfg);
+    crate::qsa::init_topk(topk);
     restore_mutable_q38c_globals(&incoming_profile);
     let pf_pin = crate::prefill::PrefillMGuard::pin(chunk_m);
     let bmax_pin = crate::eng::BmaxPinGuard::pin(w6.bmax_raw);
     let alloc_m = crate::prefill::prefill_m();
     let (mut model, mtp) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let model = crate::run::load_model_with_lm_argmax(
+        let mut model = crate::run::load_model_with_prefill_tri(
             store,
             w2,
             w3,
@@ -581,10 +576,9 @@ fn load_model_under_lock(
             w6,
             lm_argmax_mode,
             w6b.decode,
-        )
-        .with_wave6c(hc_pf)
-        .with_wave6e(w6b.qsa_masked)
-        .with_wave6g_gdn(w6b.gdn_wy);
+            &mut pf_tri,
+        )?;
+        model.try_bind_prefill_waves_tri(&mut pf_tri)?;
         let mtp = should_load_mtp(
             spec_cfg.load_mtp,
             width_policy,
@@ -599,10 +593,16 @@ fn load_model_under_lock(
                 model.s.w6cfg.bmax_raw,
             )
         });
-        (model, mtp)
-    })) {
+        Ok::<_, RuntimeError>((model, mtp))
+    }))
+    .unwrap_or_else(|p| {
+        Err(RuntimeError::Runtime(format!(
+            "Metal checkpoint load failed: {}",
+            panic_payload_to_string(p)
+        )))
+    }) {
         Ok(pair) => pair,
-        Err(payload) => {
+        Err(err) => {
             if let Some(prev) = locked.profile.ready_profile().cloned() {
                 restore_mutable_q38c_globals(&prev);
             } else {
@@ -610,20 +610,19 @@ fn load_model_under_lock(
                     .profile
                     .reconcile_on_load_panic(collect_actual_loaded_profile(&incoming_profile));
             }
-            return Err(RuntimeError::Runtime(format!(
-                "Metal checkpoint load failed: {}",
-                panic_payload_to_string(payload)
-            )));
+            return Err(err);
         }
     };
     let (verified_profile, has_gdn_pf) = verify_loaded_model_and_ple(
         &mut locked,
-        &model,
+        &mut model,
+        &mut pf_tri,
         checkpoint,
         &incoming_profile,
         expected_ple,
         config.vocab,
     )?;
+    w6b.sync_prefill(pf_tri);
     let open_spec = crate::stq_kern::wave6h_cfg::bind(w6b.w6h(), &mut model, mtp.as_ref())
         .and_then(|()| crate::mps_pf::bind(w6b.mps_pf, &mut model, mtp.as_ref(), has_gdn_pf))
         .and_then(|()| check_wave6b_lm_head(w6b.lm_argmax == Tri::On, model.lmh.as_ref()))
@@ -687,14 +686,12 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
             crate::prefill::PREFILL_M_MAX
         )));
     }
-    // m-M4: Validate explicit Metal spec width, Wave 6B toggles, and `Q38_EMB_Q8` before touching files or locks.
-    let (env_cfg, w6b) = metal_env_from_env()?;
-    let mut w6b = w6b;
+    // m-M4: Validate explicit Metal spec width, Wave 6B/prefill toggles, and `Q38_EMB_Q8` before files/locks.
+    let (env_cfg, mut w6b, mut pf_snap) = preflight_metal_open(spec.prefill_m)?;
     let emb_q8_override = parse_emb_q8_env(std::env::var("Q38_EMB_Q8"))?;
     // R1-M1: a malformed `Q38_QSA_TOPK` / Wave 3 / Wave 4 toggle is a config error here, before `METAL_OPEN_LOCK`.
-    preflight_qsa_env(|k| std::env::var(k))?;
+    preflight_qsa_env(pf_snap.raw_lookup())?;
     let w4 = preflight_wave4_env(|k| std::env::var(k))?;
-    let w6d = crate::stq_kern::wave6d_cfg::w6d_preflight_metal(spec.prefill_m)?;
 
     // One validated open per load; the configuration is passed explicitly from here on.
     let checkpoint = std::sync::Arc::new(erallm_runtime::CheckpointConfig::open(
@@ -733,7 +730,15 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
         store_tensor_desc,
     )?;
     w6b.decode = crate::stq_kern::wave6h_cfg::store_gate(w6b.decode, &store)?;
-    super::spec_exec::w6_preflight_store(&store, w6d, w6b.hc_pf)?;
+    let check_mtp = spec_cfg.load_mtp && spec_cfg.env_cfg.width_policy != SpecWidthPolicy::Fixed(1);
+    super::spec_exec::w6_preflight_store(
+        &store,
+        &mcfg,
+        checkpoint.layer_is_linear(),
+        check_mtp,
+        &mut pf_snap,
+    )?;
+    w6b.sync_prefill(pf_snap.tri);
     let probit = probit_req.as_ref();
     let (incoming_profile, incoming_mcfg, verified_ple) =
         inspect_process_profile(spec, &checkpoint, &store, mcfg, &preflight, probit)?;
@@ -741,10 +746,9 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     drop(preflight);
     let (zc, rb) = (incoming_mcfg.norm_zero_centred, has_raw_dense);
     w6b.decode = crate::stq_kern::wave6h_cfg::resolve_recipe_b(w6b.decode, zc, rb);
-    let opt_ins = super::recipe_b_guards::KernelOptIns::from_open(
-        crate::stq_kern::wave6d_cfg::pinned_env(w6d),
-        &w6b,
-    )?;
+    pf_snap.tri.apply_recipe_b(zc, rb);
+    w6b.sync_prefill(pf_snap.tri);
+    let opt_ins = super::recipe_b_guards::KernelOptIns::from_open(pf_snap.pinned_lookup(), &w6b)?;
     super::recipe_b_guards::validate_recipe_b_kernels(zc, rb, &opt_ins)?;
 
     // B2/M-mM3/R10-M1/R10-M2/R11-M1: Serialize profile checks, active lease, prefill_m, and load.
@@ -758,7 +762,7 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
         incoming_mcfg,
         &verified_ple,
         w4,
-        w6d,
+        &pf_snap,
         w6b,
         lm_argmax_mode,
     )?;

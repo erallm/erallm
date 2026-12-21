@@ -180,18 +180,15 @@ fn r1_m3_non_stq_store_is_rejected_before_the_profile_is_inspected() {
     let e = w6c_preflight_stq(true, false).unwrap_err();
     assert!(e.contains(ENV_WAVE6_HC_PF) && e.contains(".trellis"), "{e}");
     assert!(w6c_preflight_stq(true, true).is_ok() && w6c_preflight_stq(false, false).is_ok());
-    let ex = include_str!("../../backend/spec_exec.rs");
-    assert!(
-        ex.contains("crate::hc2m16::w6c_preflight_stq(hc_pf, stq).map_err(RuntimeError::Config)")
-    );
+    let pao = include_str!("../../backend/prefill_auto_open.rs");
+    assert!(pao.contains("crate::hc2m16::w6c_preflight_stq(snap.tri.hc_pf == Tri::On, false)"));
     let step = include_str!("../../backend/step_support.rs");
     let lb = &step[step
         .find("pub(crate) fn load_metal_bundle_locked(")
         .unwrap()..];
     let (val, pre, insp, lock) = (
         lb.find("validate_store_tensors(&store,").unwrap(),
-        lb.find("super::spec_exec::w6_preflight_store(&store, w6d, w6b.hc_pf)?;")
-            .unwrap(),
+        lb.find("super::spec_exec::w6_preflight_store(").unwrap(),
         lb.find("inspect_process_profile(spec,").unwrap(),
         lb.find("load_model_under_lock(").unwrap(),
     );
@@ -299,7 +296,7 @@ fn r1_bmax_raii_pin_and_full_part_bounds() {
     let step = include_str!("../../backend/step_support.rs");
     let lu = &step[step.find("fn load_model_under_lock(").unwrap()..];
     let p = |s: &str| lu.find(s).unwrap();
-    assert!(p("BmaxPinGuard::pin(w6.bmax_raw)") < p("load_model_with_lm_argmax("));
+    assert!(p("BmaxPinGuard::pin(w6.bmax_raw)") < p("load_model_with_prefill_tri("));
     assert!(p("locked.acquire_device_lease();") < p("bmax_pin.disarm();"));
     assert!(step.contains("crate::eng::set_bmax_override(None);"));
     let scr = include_str!("../eng/scratch.rs");

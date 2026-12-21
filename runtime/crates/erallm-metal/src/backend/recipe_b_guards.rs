@@ -18,10 +18,20 @@ pub(crate) struct KernelOptIns {
     pub mega: bool,
     /// `ERALLM_METAL_WAVE6_DECODE`: Wave 6H decode (STQ / chunk-major HC2 weights, folded gammas).
     pub w6_decode: bool,
+    /// `ERALLM_METAL_PREFILL_MOE_HALF`: Wave 2 FP16 MoE prefill (STQ trunk / MoE).
+    pub w2_moe_half: bool,
+    /// `ERALLM_METAL_WAVE6_PF_MOE2048`: Wave 6A whole-chunk MoE prefill (STQ MoE).
+    pub w6_pf_moe2048: bool,
+    /// `ERALLM_METAL_WAVE6_MOE_SMAT`: Wave 6D MoE SMAT prefill (STQ MoE).
+    pub w6_moe_smat: bool,
     /// `ERALLM_METAL_WAVE6_HC_PF`: Wave 6C HC4 prefill (chunk-major HC2 weights, folded gammas).
     pub w6_hc_pf: bool,
     /// `ERALLM_METAL_WAVE6_MPS_PF`: Wave 6I HC2 / K6 prefill (affine-8 HC, STQ trunk).
     pub w6_mps_pf: bool,
+    /// `ERALLM_METAL_WAVE6_GDN_WY`: Wave 6G chunked WY GDN prefill (STQ / folded gammas).
+    pub w6_gdn_wy: bool,
+    /// `ERALLM_METAL_WAVE6_QSA_MASKED`: Wave 6E block-masked QSA prefill (STQ / folded gammas).
+    pub w6_qsa_masked: bool,
     /// `ERALLM_METAL_WAVE6_K6_SMAT`: Wave 6D dense K6 SMAT prefill (STQ trunk only).
     pub w6_k6_smat: bool,
     /// `ERALLM_METAL_WAVE6_DENSE_SMEM`: Wave 6A TG-staged unpack-once K6 GEMM (STQ trunk only).
@@ -38,10 +48,15 @@ impl KernelOptIns {
         let w6a = crate::wave2::Wave6aCfg::from_var_lookup(&get).map_err(RuntimeError::Config)?;
         Ok(Self {
             mega: crate::run::mega_flag(get(crate::wave2::ENV_MEGA)),
-            // Only explicit `ERALLM_METAL_WAVE6_DECODE=1` fails closed on Recipe B; `Auto` falls back cleanly.
+            // Only explicit `=1` (`Tri::On`) fails closed on Recipe B; `Auto` falls back cleanly.
             w6_decode: w6b.decode == Tri::On,
-            w6_hc_pf: w6b.hc_pf,
-            w6_mps_pf: w6b.mps_pf,
+            w2_moe_half: w6b.moe_half == Tri::On,
+            w6_pf_moe2048: w6b.pf_moe2048 == Tri::On,
+            w6_moe_smat: w6b.moe_smat == Tri::On,
+            w6_hc_pf: w6b.hc_pf == Tri::On,
+            w6_mps_pf: w6b.mps_pf == Tri::On,
+            w6_gdn_wy: w6b.gdn_wy == Tri::On,
+            w6_qsa_masked: w6b.qsa_masked == Tri::On,
             w6_k6_smat: w6a.w6d.k6_smat,
             w6_dense_smem: w6a.dense_smem,
         })
@@ -51,8 +66,16 @@ impl KernelOptIns {
         [
             (self.mega, crate::wave2::ENV_MEGA),
             (self.w6_decode, "ERALLM_METAL_WAVE6_DECODE"),
+            (self.w2_moe_half, crate::wave2::ENV_MOE_HALF),
+            (self.w6_pf_moe2048, crate::wave2::ENV_W6_PF_MOE2048),
+            (
+                self.w6_moe_smat,
+                crate::stq_kern::wave6d_cfg::ENV_W6D_MOE_SMAT,
+            ),
             (self.w6_hc_pf, "ERALLM_METAL_WAVE6_HC_PF"),
             (self.w6_mps_pf, crate::mps_pf::ENV_WAVE6_MPS_PF),
+            (self.w6_gdn_wy, crate::gdn_wy::ENV_W6G_GDN_WY),
+            (self.w6_qsa_masked, crate::qsa::wave6e::ENV_W6E_QSA_MASKED),
             (
                 self.w6_k6_smat,
                 crate::stq_kern::wave6d_cfg::ENV_W6D_K6_SMAT,
@@ -191,15 +214,15 @@ mod tests {
 
     #[test]
     fn wave6b_opt_ins_come_from_the_validated_open_cfg() {
-        // Default `Tri::Auto` for `ERALLM_METAL_WAVE6_DECODE` must not fail closed on Recipe B.
+        // Default `Tri::Auto` for decode / HC / MPS prefill must not fail closed on Recipe B.
         let auto_r = KernelOptIns::from_open(lookup(&[]), &Wave6bEnvCfg::default()).unwrap();
-        assert!(!auto_r.w6_decode);
+        assert!(!auto_r.w6_decode && !auto_r.w6_hc_pf && !auto_r.w6_mps_pf);
         assert!(validate_recipe_b_kernels(true, true, &auto_r).is_ok());
 
         let w6b = Wave6bEnvCfg {
             decode: Tri::On,
-            hc_pf: true,
-            mps_pf: true,
+            hc_pf: Tri::On,
+            mps_pf: Tri::On,
             ..Wave6bEnvCfg::default()
         };
         let r = KernelOptIns::from_open(lookup(&[]), &w6b).unwrap();
@@ -249,5 +272,41 @@ mod tests {
             "BF16",
             1
         ));
+    }
+
+    #[test]
+    fn recipe_b_rejects_all_seven_promoted_prefill_toggles_when_explicit_on_and_allows_auto() {
+        let mut all_auto = Wave6bEnvCfg::default();
+        all_auto.sync_prefill(crate::backend::prefill_auto::PrefillTri::default());
+        let auto_req = KernelOptIns::from_open(lookup(&[]), &all_auto).unwrap();
+        assert!(validate_recipe_b_kernels(true, false, &auto_req).is_ok());
+        assert!(validate_recipe_b_kernels(false, true, &auto_req).is_ok());
+
+        type Setter = fn(&mut Wave6bEnvCfg, Tri);
+        let cases: &[(&str, Setter)] = &[
+            (crate::wave2::ENV_MOE_HALF, |c, t| c.moe_half = t),
+            (crate::wave2::ENV_W6_PF_MOE2048, |c, t| c.pf_moe2048 = t),
+            (crate::stq_kern::wave6d_cfg::ENV_W6D_MOE_SMAT, |c, t| {
+                c.moe_smat = t
+            }),
+            ("ERALLM_METAL_WAVE6_HC_PF", |c, t| c.hc_pf = t),
+            (crate::mps_pf::ENV_WAVE6_MPS_PF, |c, t| c.mps_pf = t),
+            (crate::gdn_wy::ENV_W6G_GDN_WY, |c, t| c.gdn_wy = t),
+            (crate::qsa::wave6e::ENV_W6E_QSA_MASKED, |c, t| {
+                c.qsa_masked = t
+            }),
+        ];
+        for &(name, set) in cases {
+            let mut cfg = Wave6bEnvCfg::default();
+            set(&mut cfg, Tri::On);
+            let req = KernelOptIns::from_open(lookup(&[]), &cfg).unwrap();
+            for (zc, rd) in [(true, false), (false, true)] {
+                let err = validate_recipe_b_kernels(zc, rd, &req)
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains(name), "{name} (zc={zc}, rd={rd}): {err}");
+            }
+            assert!(validate_recipe_b_kernels(false, false, &req).is_ok());
+        }
     }
 }

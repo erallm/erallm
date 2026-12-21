@@ -17,50 +17,78 @@ pub struct W6dScr {
     ps: HashMap<String, ComputePipelineState>,
 }
 
+std::thread_local! {
+    static PREBOUND_W6D: std::cell::RefCell<Option<W6dScr>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Thread-local RAII guard passing a pre-compiled `W6dScr` into `Scr::with_waves` without recompiling.
+pub(crate) struct PreboundW6dGuard;
+
+impl PreboundW6dGuard {
+    pub(crate) fn install(scr: W6dScr) -> Self {
+        PREBOUND_W6D.with(|slot| *slot.borrow_mut() = Some(scr));
+        Self
+    }
+}
+
+impl Drop for PreboundW6dGuard {
+    fn drop(&mut self) {
+        PREBOUND_W6D.with(|slot| {
+            slot.borrow_mut().take();
+        });
+    }
+}
+
 impl W6dScr {
-    /// Compile `wave6d_smat.metal` and build the pipelines the toggles select. Panics with an explicit message on a
-    /// non-STQ session or `Q38_PREFILL_PF=0` (the open path already rejected both with `Config`).
-    pub fn new(dev: &Device, w6d: &Wave6dCfg) -> W6dScr {
+    /// Fallible `wave6d_smat.metal` compilation and pipeline/TG-limit validation.
+    pub fn try_new(dev: &Device, w6d: &Wave6dCfg) -> std::result::Result<W6dScr, String> {
         if !w6d.any() {
-            return W6dScr::default();
+            return Ok(W6dScr::default());
         }
         let cfg = crate::model_cfg::global_cfg();
-        assert!(
-            stq_on(),
-            "ADR-0003 Wave 6D toggles require an STQ (trellis-w15) session"
-        );
-        assert!(
-            crate::prefill::prefill_pf_on(),
-            "{}=1 requires the M2 `*_pf` prefill (Q38_PREFILL_PF=0)",
-            w6d.flag()
-        );
+        if !stq_on() {
+            return Err("ADR-0003 Wave 6D toggles require an STQ (trellis-w15) session".into());
+        }
+        if !crate::prefill::prefill_pf_on() {
+            return Err(format!(
+                "{}=1 requires the M2 `*_pf` prefill (Q38_PREFILL_PF=0)",
+                w6d.flag()
+            ));
+        }
         let opts = CompileOptions::new();
         opts.set_fast_math_enabled(false);
         let lib = dev
             .new_library_with_source(&crate::stq_kern::wave6d_smat_library_src(cfg), &opts)
-            .unwrap_or_else(|e| panic!("Wave 6D MSL: {e}"));
+            .map_err(|e| format!("Wave 6D MSL: {e}"))?;
         let mut ps = HashMap::new();
         for n in w6d_kernels(w6d) {
-            let f = lib
-                .get_function(n, None)
-                .unwrap_or_else(|e| panic!("{n}: {e}"));
+            let f = lib.get_function(n, None).map_err(|e| format!("{n}: {e}"))?;
             let p = dev
                 .new_compute_pipeline_state_with_function(&f)
-                .unwrap_or_else(|e| panic!("{n}: {e}"));
-            // Wave 6G-2: 256 threads (8 SGs x 16 cols) for dense K6 and MoE SMAT kernels.
+                .map_err(|e| format!("{n}: {e}"))?;
             let need = w6d_threads(n);
-            assert!(
-                p.max_total_threads_per_threadgroup() >= need,
-                "{n}: max {} threads/TG < {need}",
-                p.max_total_threads_per_threadgroup()
-            );
+            if p.max_total_threads_per_threadgroup() < need {
+                return Err(format!(
+                    "{n}: max {} threads/TG < {need}",
+                    p.max_total_threads_per_threadgroup()
+                ));
+            }
             ps.insert(n.to_string(), p);
         }
-        W6dScr {
+        Ok(W6dScr {
             k6_smat: w6d.k6_smat,
             moe_smat: w6d.moe_smat,
             ps,
+        })
+    }
+
+    /// Compile `wave6d_smat.metal` and build the pipelines the toggles select (reusing any
+    /// thread-local prebound `W6dScr` installed by the tri-state open path).
+    pub fn new(dev: &Device, w6d: &Wave6dCfg) -> W6dScr {
+        if let Some(pre) = PREBOUND_W6D.with(|slot| slot.borrow_mut().take()) {
+            return pre;
         }
+        Self::try_new(dev, w6d).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// A compiled Wave 6D pipeline (panics if the toggle that selects it is off for this session).

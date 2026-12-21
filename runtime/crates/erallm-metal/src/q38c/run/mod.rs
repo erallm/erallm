@@ -193,6 +193,62 @@ impl Model {
         }
         self
     }
+
+    /// Tri-state Wave 6C bind: `Auto` compile/TG failure clears `hc_pf` + cascades `Auto` `mps_pf`; `On` fails closed.
+    pub(crate) fn try_bind_wave6c_tri(
+        &mut self,
+        tri: &mut crate::backend::prefill_auto::PrefillTri,
+    ) -> erallm_runtime::Result<()> {
+        let want = tri.hc_pf != crate::backend::spec_runtime::Tri::Off;
+        let res = self.k.try_bind_wave6c(&self.dev, want);
+        let on = crate::backend::prefill_auto::resolve_single_bind(
+            &mut tri.hc_pf,
+            Some(&mut tri.mps_pf),
+            res,
+        )?;
+        self.s.w6c_hc_pf = on;
+        Ok(())
+    }
+
+    /// Tri-state Wave 6E bind: `Auto` compile/TG failure clears `qsa_masked`; `On` fails closed.
+    pub(crate) fn try_bind_wave6e_tri(
+        &mut self,
+        tri: &mut crate::backend::prefill_auto::PrefillTri,
+    ) -> erallm_runtime::Result<()> {
+        let want = tri.qsa_masked != crate::backend::spec_runtime::Tri::Off;
+        let res = self.k.try_bind_wave6e(&self.dev, want);
+        let on = crate::backend::prefill_auto::resolve_single_bind(&mut tri.qsa_masked, None, res)?;
+        let mask_rows = self.s.prefill_rows.max(crate::prefill::prefill_m());
+        self.s.w6e = eng::W6eScr::new(&self.dev, on, mask_rows);
+        Ok(())
+    }
+
+    /// Tri-state Wave 6G bind: `Auto` compile/TG failure clears `gdn_wy`; `On` fails closed.
+    pub(crate) fn try_bind_wave6g_gdn_tri(
+        &mut self,
+        tri: &mut crate::backend::prefill_auto::PrefillTri,
+    ) -> erallm_runtime::Result<()> {
+        let want = tri.gdn_wy != crate::backend::spec_runtime::Tri::Off;
+        let res = self.k.try_bind_wave6g_gdn(&self.dev, want);
+        let on = crate::backend::prefill_auto::resolve_single_bind(&mut tri.gdn_wy, None, res)?;
+        self.s.w6g_gdn = eng::W6gGdnScr::new(&self.dev, on, self.s.prefill_rows);
+        if on {
+            if let Some(res) = self.residency.as_mut() {
+                res.add_bufs(&self.s.w6g_gdn.bufs());
+            }
+        }
+        Ok(())
+    }
+
+    /// Tri-state Wave 6C/6E/6G GPU bind: `Auto` compile/TG failures demote cleanly; `On` fails closed.
+    pub(crate) fn try_bind_prefill_waves_tri(
+        &mut self,
+        tri: &mut crate::backend::prefill_auto::PrefillTri,
+    ) -> erallm_runtime::Result<()> {
+        self.try_bind_wave6c_tri(tri)?;
+        self.try_bind_wave6e_tri(tri)?;
+        self.try_bind_wave6g_gdn_tri(tri)
+    }
 }
 
 /// Load with every Wave 2 / Wave 3 / Wave 4 / Wave 6A toggle off (diagnostic / check paths). Wave 6A is passed as
@@ -264,12 +320,37 @@ pub fn load_model_with(
 pub fn load_model_with_lm_argmax(
     store: &Store,
     w2: crate::wave2::Wave2Cfg,
-    mut w3: crate::qsa::wave3::Wave3QsaCfg,
+    w3: crate::qsa::wave3::Wave3QsaCfg,
     w4: crate::wave4::Wave4Cfg,
     w6: crate::wave2::Wave6aCfg,
     lm_argmax_mode: crate::backend::spec_runtime::Tri,
     w6h_decode: crate::backend::spec_runtime::Tri,
 ) -> Model {
+    use crate::backend::spec_runtime::Tri;
+    let mut tri = crate::backend::prefill_auto::PrefillTri {
+        moe_half: if w2.moe_half { Tri::On } else { Tri::Off },
+        pf_moe2048: if w6.pf_moe2048 { Tri::On } else { Tri::Off },
+        moe_smat: if w6.w6d.moe_smat { Tri::On } else { Tri::Off },
+        hc_pf: Tri::Off,
+        mps_pf: Tri::Off,
+        gdn_wy: Tri::Off,
+        qsa_masked: Tri::Off,
+    };
+    load_model_with_prefill_tri(store, w2, w3, w4, w6, lm_argmax_mode, w6h_decode, &mut tri)
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_model_with_prefill_tri(
+    store: &Store,
+    w2: crate::wave2::Wave2Cfg,
+    mut w3: crate::qsa::wave3::Wave3QsaCfg,
+    w4: crate::wave4::Wave4Cfg,
+    mut w6: crate::wave2::Wave6aCfg,
+    lm_argmax_mode: crate::backend::spec_runtime::Tri,
+    w6h_decode: crate::backend::spec_runtime::Tri,
+    tri: &mut crate::backend::prefill_auto::PrefillTri,
+) -> erallm_runtime::Result<Model> {
     let dev = Device::system_default().unwrap();
     let q = dev.new_command_queue();
     let cfg = eng::read_cfg(store);
@@ -351,6 +432,36 @@ pub fn load_model_with_lm_argmax(
             t.elapsed().as_secs_f64()
         );
     }
+    let alloc_m = crate::prefill::prefill_alloc_rows(w2.tail_merge_max);
+    let bmax_rows = eng::scr_bmax_rows(&w6, eng::mscr);
+    let mo = crate::wave2::w6_moe_alloc_rows(crate::wave2::moe_rows_w6(alloc_m, &w6), bmax_rows);
+    let (mut pf_moe, mut moe_smat) = (w6.pf_moe2048, w6.w6d.moe_smat);
+    let (w6_pre, w6d_pre) = crate::backend::prefill_auto::resolve_w6a_6d_bind(
+        tri,
+        w6.dense_smem,
+        w6.w6d.k6_smat,
+        &mut pf_moe,
+        &mut moe_smat,
+        |pf, ds| {
+            let c = crate::wave2::Wave6aCfg {
+                pf_moe2048: pf,
+                dense_smem: ds,
+                ..w6
+            };
+            eng::W6Scr::try_new(&dev, &c, mo)
+        },
+        |k6, ms| {
+            let d = crate::stq_kern::wave6d_cfg::Wave6dCfg {
+                k6_smat: k6,
+                moe_smat: ms,
+            };
+            eng::W6dScr::try_new(&dev, &d)
+        },
+    )?;
+    w6.pf_moe2048 = pf_moe;
+    w6.w6d.moe_smat = moe_smat;
+    let _g_w6a = w6_pre.map(eng::PreboundW6aGuard::install);
+    let _g_w6d = w6d_pre.map(eng::PreboundW6dGuard::install);
     let mut s = Scr::with_waves(&dev, w2, w3, w6);
     s.w4cfg = w4;
     if std::env::var("Q38_MEMREP").is_ok() {
@@ -375,7 +486,7 @@ pub fn load_model_with_lm_argmax(
             "hazard-tracked"
         }
     );
-    Model {
+    Ok(Model {
         residency,
         dev,
         q,
@@ -385,7 +496,7 @@ pub fn load_model_with_lm_argmax(
         layers,
         ng,
         lmh,
-    }
+    })
 }
 
 mod decode;

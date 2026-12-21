@@ -458,34 +458,34 @@ fn shape_and_u128_bounds() {
 /// mutated; the bind before `promote_ready`; the `Q38_BMAX` joins the RAII pin; both dispatch hooks precede baseline.
 #[test]
 fn open_and_dispatch_ordering() {
-    let rt = include_str!("../../backend/spec_runtime.rs");
+    let pa = include_str!("../../backend/prefill_auto.rs");
+    let pao = include_str!("../../backend/prefill_auto_open.rs");
     assert!(
-        rt.contains("crate::qsa::wave6e::preflight_env(get, crate::prefill::prefill_pf_latched())")
+        pa.contains("crate::qsa::wave6e::preflight_env(")
+            && pao.contains("crate::qsa::wave6e::open_check_at(")
+            && pao.contains("w6.bmax_raw.or(hc_bmax)")
     );
     let step = include_str!("../../backend/step_support.rs");
     let lb = &step[step
         .find("pub(crate) fn load_metal_bundle_locked(")
         .unwrap()..];
     let (pre, reap) = (
-        lb.find("metal_env_from_env()?").unwrap(),
+        lb.find("preflight_metal_open(spec.prefill_m)?").unwrap(),
         lb.find("reap_quarantined_devices();").unwrap(),
     );
     assert!(pre < reap);
     let lu = &step[step.find("fn load_model_under_lock(").unwrap()
         ..step.find("pub(crate) fn preflight_qsa_env(").unwrap()];
     let at = |s: &str| lu.find(s).unwrap_or_else(|| panic!("{s}"));
-    let (lock, chk, pin_cfg, mark, pin, bind, ready) = (
+    let (lock, chk, mark, pin, bind, ready) = (
         at("METAL_OPEN_LOCK"),
-        at("crate::qsa::wave6e::w6e_open(w6b.qsa_masked, &incoming_mcfg, rows, topk, w6, pre)?;"),
-        at("w6.bmax_raw.or(hc_bmax)"),
+        at("resolve_prefill_open("),
         at("locked.profile.mark_entering_load("),
         at("BmaxPinGuard::pin(w6.bmax_raw)"),
-        at(".with_wave6e(w6b.qsa_masked)"),
+        at("try_bind_prefill_waves_tri(&mut pf_tri)?;"),
         at("locked.profile.promote_ready(verified_profile);"),
     );
-    assert!(
-        lock < pin_cfg && pin_cfg < chk && chk < mark && mark < pin && pin < bind && bind < ready
-    );
+    assert!(lock < chk && chk < mark && mark < pin && pin < bind && bind < ready);
     let pf = include_str!("../eng/enc_prefill.rs");
     let at = |s: &str| pf.find(s).unwrap_or_else(|| panic!("{s}"));
     let (dense, base_dense) = (
@@ -676,6 +676,7 @@ fn w6j_finite_clamp_gdn_latched_pf_and_loaded_gate() {
         .unwrap_err()
         .contains("scratch"));
     let ex = include_str!("../../backend/spec_exec.rs");
+    let pao = include_str!("../../backend/prefill_auto_open.rs");
     assert!(ex.contains("crate::qsa::wave6e::w6e_batch_gate(model.s.w6e.on, unmet)"));
-    assert!(ex.contains("crate::qsa::wave6e::w6e_open_gate(model, unmet)"));
+    assert!(pao.contains("crate::qsa::wave6e::w6e_open_gate(model, unmet)"));
 }

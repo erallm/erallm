@@ -8,33 +8,48 @@ use crate::hc2m16::wave6_hc::{self as w6c, DOWN, KERNELS, UP, WR_NORM};
 use crate::hc2m16::wave6_hc_cfg::{check_capacity, HcPfLayout, HcPfScrBytes};
 
 impl Kern {
-    /// Compile `wave6_hc.metal` when `hc_pf` (no-op otherwise). The open already rejected unsupported shapes with
-    /// `Config` (`w6c_open_check`); the panic here is the last-line guard.
-    pub fn bind_wave6c(&mut self, dev: &Device, hc_pf: bool) {
+    /// Fallible `wave6_hc.metal` compilation + TG-limit check (atomic: inserts all 3 pipelines or none).
+    pub fn try_bind_wave6c(
+        &mut self,
+        dev: &Device,
+        hc_pf: bool,
+    ) -> std::result::Result<(), String> {
         if !hc_pf {
-            return;
+            return Ok(());
         }
         let cfg = crate::model_cfg::global_cfg();
-        w6c::validate_shape(cfg.d, cfg.hc_lr, cfg.hc).unwrap_or_else(|e| panic!("{e}"));
+        w6c::validate_shape(cfg.d, cfg.hc_lr, cfg.hc)?;
         let opts = CompileOptions::new();
         opts.set_fast_math_enabled(false);
         let lib = dev
             .new_library_with_source(&w6c::msl_for(cfg.d, cfg.hc_lr, cfg.eps), &opts)
-            .unwrap_or_else(|e| panic!("Wave 6C MSL: {e}"));
+            .map_err(|e| format!("Wave 6C MSL: {e}"))?;
         let threads = [w6c::WR_NORM_THREADS, w6c::DOWN_THREADS, w6c::UP_THREADS];
+        let mut built = Vec::with_capacity(KERNELS.len());
         for (n, want) in KERNELS.into_iter().zip(threads) {
-            let f = lib
-                .get_function(n, None)
-                .unwrap_or_else(|e| panic!("{n}: {e}"));
+            let f = lib.get_function(n, None).map_err(|e| format!("{n}: {e}"))?;
             let p = dev
                 .new_compute_pipeline_state_with_function(&f)
-                .unwrap_or_else(|e| panic!("{n}: {e}"));
+                .map_err(|e| format!("{n}: {e}"))?;
             let max = p.max_total_threads_per_threadgroup() as usize;
             if max < want {
-                panic!("{n}: pipeline allows {max} threads per threadgroup < {want} dispatched");
+                return Err(format!(
+                    "{n}: pipeline allows {max} threads per threadgroup < {want} dispatched"
+                ));
             }
-            self.ps.insert(n.to_string(), p);
+            built.push((n.to_string(), p));
         }
+        for (n, p) in built {
+            self.ps.insert(n, p);
+        }
+        Ok(())
+    }
+
+    /// Compile `wave6_hc.metal` when `hc_pf` (no-op otherwise). The open already rejected unsupported shapes with
+    /// `Config` (`w6c_open_check`); the panic here is the last-line guard.
+    pub fn bind_wave6c(&mut self, dev: &Device, hc_pf: bool) {
+        self.try_bind_wave6c(dev, hc_pf)
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// Whether pipeline `name` was compiled into this `Kern`.

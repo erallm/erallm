@@ -22,7 +22,8 @@ use std::collections::HashMap;
 use erallm_runtime::{Result, RuntimeError};
 use metal::{Buffer, BufferRef, CommandBufferRef, CompileOptions, ComputePipelineState, Device};
 
-use crate::backend::spec_runtime::ENV_WAVE6_HC_PF;
+use crate::backend::prefill_auto::resolve_mps_bind;
+use crate::backend::spec_runtime::{Tri, ENV_WAVE6_HC_PF};
 use crate::hc2m16::wave6_hc::{validate_shape as validate_hc_shape, WR_NORM as HC_WR_NORM};
 use crate::hc2m16::wave6_hc_cfg::{check_capacity as hc_check_capacity, w6c_max_chunk_rows};
 use crate::model_cfg::ModelCfg;
@@ -354,34 +355,6 @@ pub fn open_check_at(
     Ok(Some(raw_bmax))
 }
 
-/// Live open check called from `step_support::load_model_under_lock` before `mark_entering_load`.
-pub(crate) fn w6i_open(
-    on: bool,
-    hc_pf: bool,
-    cfg: &ModelCfg,
-    rows: (usize, usize),
-    w2: &Wave2Cfg,
-    w6: Wave6aCfg,
-) -> Result<Wave6aCfg> {
-    let pre = w6.bmax_raw;
-    let raw = open_check_at(
-        on,
-        hc_pf,
-        cfg,
-        rows,
-        w2,
-        &w6,
-        |k| std::env::var(k),
-        crate::prefill::prefill_pf_latched(),
-        pre,
-    )
-    .map_err(RuntimeError::Config)?;
-    Ok(Wave6aCfg {
-        bmax_raw: pre.or(raw),
-        ..w6
-    })
-}
-
 /// Pure batch-prefill guard (refuses token-by-token `en.step` degradation when MPS prefill is active).
 pub fn w6i_batch_gate(
     on: bool,
@@ -655,35 +628,26 @@ pub fn require_scr<'a>(on: bool, scr: Option<&'a MpsPfScr>, site: &str) -> Optio
     }))
 }
 
-/// Open-time binding & loaded-model gate (runs before `promote_ready` / lease acquisition).
-/// Compiles `wave6i_mps_pf.metal`, allocates `MpsPfScr`, registers buffers with `residency`,
-/// and attaches `model.s.mps_pf_on = true` + `model.s.mps_pf = Some(scr)` ONLY when `on == true`.
-pub(crate) fn bind(
-    on: bool,
-    model: &mut crate::run::Model,
+fn try_bind_scr(
+    model: &crate::run::Model,
     mtp: Option<&crate::mtp::Mtp>,
     has_gdn_pf: bool,
-) -> Result<()> {
-    model.s.mps_pf_on = on;
-    if !on {
-        return Ok(());
-    }
+) -> std::result::Result<MpsPfScr, String> {
     let cfg = crate::model_cfg::global_cfg();
-    let cfg_err = |msg: String| RuntimeError::Config(msg);
     if !crate::eng::stq_on() {
-        return Err(cfg_err(format!(
+        return Err(format!(
             "{ENV_WAVE6_MPS_PF}=1 requires a trellis-w15 STQ checkpoint"
-        )));
+        ));
     }
     if !model.s.w6c_hc_pf || !model.k.has_pipeline(HC_WR_NORM) {
-        return Err(cfg_err(format!(
+        return Err(format!(
             "{ENV_WAVE6_MPS_PF}=1 requires active {ENV_WAVE6_HC_PF}=1 (`{HC_WR_NORM}`)"
-        )));
+        ));
     }
     if model.s.w6d.k6_smat || model.s.w2cfg.unpack_k6 || model.s.w6cfg.dense_smem {
-        return Err(cfg_err(format!(
+        return Err(format!(
             "{ENV_WAVE6_MPS_PF}=1 conflicts with {ENV_W6D_K6_SMAT}=1 / {ENV_UNPACK_K6}=1 / {ENV_W6_DENSE_SMEM}=1"
-        )));
+        ));
     }
     let gdn_fp32 = model.k.gdn.as_ref().is_some_and(|g| g.0 == "fp32");
     if !crate::prefill::prefill_pf_on()
@@ -695,68 +659,68 @@ pub(crate) fn bind(
         || !gdn_fp32
         || !has_gdn_pf
     {
-        return Err(cfg_err(format!(
+        return Err(format!(
             "{ENV_WAVE6_MPS_PF}=1 requires M2 `*_pf` batched prefill, FP32 GDN, fused HC2 MMA8, and GDN prefill pipeline"
-        )));
+        ));
     }
     let alloc_m = model.s.prefill_rows.max(crate::prefill::prefill_m());
     if alloc_m < MPS_PF_MIN_M {
-        return Err(cfg_err(format!(
+        return Err(format!(
             "{ENV_WAVE6_MPS_PF}=1 requires allocated prefill rows >= {MPS_PF_MIN_M} (got {alloc_m})"
-        )));
+        ));
     }
-    let plan = MpsPfPlan::new(cfg, alloc_m).map_err(cfg_err)?;
+    let plan = MpsPfPlan::new(cfg, alloc_m)?;
     if (model.s.stq_xp.length() as usize) < plan.xp_f16_bytes {
-        return Err(cfg_err(format!(
+        return Err(format!(
             "{ENV_WAVE6_MPS_PF}=1: s.stq_xp capacity {} B < {} B needed for {alloc_m} rows",
             model.s.stq_xp.length(),
             plan.xp_f16_bytes
-        )));
+        ));
     }
-    hc_check_capacity(cfg.d, cfg.hc_lr, alloc_m, &model.s.w6c_scr_bytes()).map_err(cfg_err)?;
+    hc_check_capacity(cfg.d, cfg.hc_lr, alloc_m, &model.s.w6c_scr_bytes())?;
     if model.layers.is_empty() {
-        return Err(cfg_err(format!(
+        return Err(format!(
             "{ENV_WAVE6_MPS_PF}=1 requires at least one decoder layer"
-        )));
+        ));
     }
     for (idx, ly) in model.layers.iter().enumerate() {
         if !(ly.ha.cm && ly.hm.cm)
             || ly.stq_pe.is_none()
             || !ly.rtr.as_ref().is_some_and(|r| r.bits == 16)
         {
-            return Err(cfg_err(format!(
+            return Err(format!(
                 "{ENV_WAVE6_MPS_PF}=1: layer {idx} missing MMA8 HC2, STQ MoE pool, or 16-bit router"
-            )));
+            ));
         }
         match (&ly.mix, ly.stq_gdn, ly.stq_attn) {
             (crate::eng::Mix::Gdn { .. }, Some(sg), None) => {
-                check_stq_mat_k6("gdn.qkv", sg.qkv).map_err(cfg_err)?;
-                check_stq_mat_k6("gdn.z", sg.z).map_err(cfg_err)?;
-                check_stq_mat_k6("gdn.out", sg.out).map_err(cfg_err)?;
+                check_stq_mat_k6("gdn.qkv", sg.qkv)?;
+                check_stq_mat_k6("gdn.z", sg.z)?;
+                check_stq_mat_k6("gdn.out", sg.out)?;
             }
             (crate::eng::Mix::Attn { ix, .. }, None, Some(sa)) => {
-                check_stq_mat_k6("attn.q", sa.q).map_err(cfg_err)?;
-                check_stq_mat_k6("attn.k", sa.k).map_err(cfg_err)?;
-                check_stq_mat_k6("attn.v", sa.v).map_err(cfg_err)?;
-                check_stq_mat_k6("attn.out", sa.out).map_err(cfg_err)?;
+                check_stq_mat_k6("attn.q", sa.q)?;
+                check_stq_mat_k6("attn.k", sa.k)?;
+                check_stq_mat_k6("attn.v", sa.v)?;
+                check_stq_mat_k6("attn.out", sa.out)?;
                 if let Some(sm) = ix.as_ref().and_then(|w| w.stq) {
-                    check_stq_mat_k6("attn.ix", sm).map_err(cfg_err)?;
+                    check_stq_mat_k6("attn.ix", sm)?;
                 }
             }
             _ => {
-                return Err(cfg_err(format!(
+                return Err(format!(
                     "{ENV_WAVE6_MPS_PF}=1: layer {idx} missing STQ K6 mixer projections"
-                )));
+                ));
             }
         }
         if let Some(sh) = ly.stq_shx {
-            check_stq_mat_k6("shx.gate", sh.gate).map_err(cfg_err)?;
-            check_stq_mat_k6("shx.up", sh.up).map_err(cfg_err)?;
-            check_stq_mat_k6("shx.down", sh.down).map_err(cfg_err)?;
+            check_stq_mat_k6("shx.gate", sh.gate)?;
+            check_stq_mat_k6("shx.up", sh.up)?;
+            check_stq_mat_k6("shx.down", sh.down)?;
         }
         if let Some((sk, sv)) = ly.ple.as_ref().and_then(|p| p.stq_kv) {
-            check_stq_mat_k6("ple.k", sk).map_err(cfg_err)?;
-            check_stq_mat_k6("ple.v", sv).map_err(cfg_err)?;
+            check_stq_mat_k6("ple.k", sk)?;
+            check_stq_mat_k6("ple.v", sv)?;
         }
     }
     if let Some(m) = mtp {
@@ -766,27 +730,49 @@ pub(crate) fn bind(
             && ly.rtr.as_ref().is_some_and(|r| r.bits == 16)
         {
             if !(ly.ha.cm && ly.hm.cm) {
-                return Err(cfg_err(format!(
+                return Err(format!(
                     "{ENV_WAVE6_MPS_PF}=1: MTP layer missing MMA8 HC2 weights"
-                )));
+                ));
             }
             if let Some(sa) = ly.stq_attn {
-                check_stq_mat_k6("mtp.attn.q", sa.q).map_err(cfg_err)?;
-                check_stq_mat_k6("mtp.attn.k", sa.k).map_err(cfg_err)?;
-                check_stq_mat_k6("mtp.attn.v", sa.v).map_err(cfg_err)?;
-                check_stq_mat_k6("mtp.attn.out", sa.out).map_err(cfg_err)?;
+                check_stq_mat_k6("mtp.attn.q", sa.q)?;
+                check_stq_mat_k6("mtp.attn.k", sa.k)?;
+                check_stq_mat_k6("mtp.attn.v", sa.v)?;
+                check_stq_mat_k6("mtp.attn.out", sa.out)?;
             }
             if let Some(sh) = ly.stq_shx {
-                check_stq_mat_k6("mtp.shx.gate", sh.gate).map_err(cfg_err)?;
-                check_stq_mat_k6("mtp.shx.up", sh.up).map_err(cfg_err)?;
-                check_stq_mat_k6("mtp.shx.down", sh.down).map_err(cfg_err)?;
+                check_stq_mat_k6("mtp.shx.gate", sh.gate)?;
+                check_stq_mat_k6("mtp.shx.up", sh.up)?;
+                check_stq_mat_k6("mtp.shx.down", sh.down)?;
             }
         }
     }
-    let scr = MpsPfScr::try_new(&model.dev, cfg, alloc_m).map_err(RuntimeError::Config)?;
+    MpsPfScr::try_new(&model.dev, cfg, alloc_m)
+}
+
+/// Open-time binding & loaded-model gate (runs before `promote_ready` / lease acquisition).
+/// Under `Tri::Auto`, device/compile/layer failures fall back cleanly with `mps_pf_on = false`;
+/// under `Tri::On`, every unmet prerequisite fails closed with `RuntimeError::Config`.
+pub(crate) fn bind(
+    mode: Tri,
+    model: &mut crate::run::Model,
+    mtp: Option<&crate::mtp::Mtp>,
+    has_gdn_pf: bool,
+) -> Result<()> {
+    if mode == Tri::Off {
+        model.s.mps_pf_on = false;
+        model.s.mps_pf = None;
+        return Ok(());
+    }
+    let Some(scr) = resolve_mps_bind(mode, try_bind_scr(model, mtp, has_gdn_pf))? else {
+        model.s.mps_pf_on = false;
+        model.s.mps_pf = None;
+        return Ok(());
+    };
     if let Some(res) = model.residency.as_mut() {
         res.add_bufs(&scr.bufs());
     }
+    model.s.mps_pf_on = true;
     model.s.mps_pf = Some(scr);
     Ok(())
 }

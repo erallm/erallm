@@ -117,7 +117,7 @@ fn wave6a_r2_loaded_model_gate_rejects_unmet_prerequisites() {
     // Wiring: open calls the loaded-model gate (Config) once with the reused GDN pipeline query, and prefill re-checks it.
     let step = include_str!("../../backend/step_support.rs");
     assert!(step.contains("let has_gdn_pf = query_gdn_prefill_pipeline(model);"));
-    assert!(step.contains("w6_open_gate(model, has_gdn_pf)?;"));
+    assert!(step.contains("w6_open_gate(model, has_gdn_pf, pf_tri)?;"));
     assert_eq!(
         step.matches("query_gdn_prefill_pipeline(").count(),
         1, // single call site in verify_loaded_model_and_ple reused through load_model_under_lock
@@ -281,8 +281,7 @@ fn wave6a_r3_non_stq_and_loaded_gate_never_promote_ready() {
         .find("pub(crate) fn load_metal_bundle_locked(")
         .unwrap()..];
     let (pre, insp, lock) = (
-        lb.find("super::spec_exec::w6_preflight_store(&store, w6d, w6b.hc_pf)?;")
-            .unwrap(),
+        lb.find("super::spec_exec::w6_preflight_store(").unwrap(),
         lb.find("inspect_process_profile(spec,").unwrap(),
         lb.find("load_model_under_lock(").unwrap(),
     );
@@ -291,7 +290,9 @@ fn wave6a_r3_non_stq_and_loaded_gate_never_promote_ready() {
     // device lease are reached only when it passes; the post-lease call is gone.
     let vf = &step[step.find("fn verify_loaded_model_and_ple(").unwrap()..];
     let vf = &vf[..vf.find("\n}\n").unwrap()];
-    let gate = vf.find("w6_open_gate(model, has_gdn_pf)?;").unwrap();
+    let gate = vf
+        .find("w6_open_gate(model, has_gdn_pf, pf_tri)?;")
+        .unwrap();
     assert!(gate < vf.find("Ok((verified, has_gdn_pf))").unwrap());
     assert!(vf.find("if check.is_err()").unwrap() > gate);
     let lu = &step[step.find("fn load_model_under_lock(").unwrap()..];
@@ -304,10 +305,12 @@ fn wave6a_r3_non_stq_and_loaded_gate_never_promote_ready() {
     assert!(verify < ready && ready < lease);
     assert!(!step.contains("w6_batch_gate(&model, allocated_prefill_m"));
     let ex = include_str!("../../backend/spec_exec.rs");
-    assert!(
-        ex.contains("w6_batch_gate(model, crate::prefill::prefill_m(), has_gdn_prefill_pipeline)")
-    );
-    assert!(ex.contains("crate::eng::is_stq_store(store)"));
+    assert!(ex.contains(
+        "batch_prefill_unmet(model, crate::prefill::prefill_m(), has_gdn_prefill_pipeline)"
+    ));
+    let pao = include_str!("../../backend/prefill_auto_open.rs");
+    assert!(pao.contains("crate::wave2::w6_require_batch(&model.s.w6cfg, run_m, unmet)"));
+    assert!(pao.contains("crate::eng::is_stq_store(store)"));
 }
 
 #[test]

@@ -298,6 +298,16 @@ fn max_model_len_alias_and_max_seq_deprecation() {
     assert_eq!(legacy.load.max_seq, 4096);
     assert!(legacy.load.max_seq_explicit);
     assert_eq!(legacy.load.deprecations, vec![DEPRECATION_MAX_SEQ]);
+
+    // `--prefill-m` explicit provenance distinguishes explicit `--prefill-m 256` from default.
+    assert!(!default_run.load.prefill_m_explicit);
+    assert!(!default_run.load.to_load_spec().unwrap().prefill_m_explicit);
+    let explicit_256 = run(&["run", "m", "--prefill-m", "256"]).unwrap();
+    assert_eq!(explicit_256.load.prefill_m, 256);
+    assert!(explicit_256.load.prefill_m_explicit);
+    let spec_256 = explicit_256.load.to_load_spec().unwrap();
+    assert_eq!(spec_256.prefill_m, 256);
+    assert!(spec_256.prefill_m_explicit);
 }
 
 #[test]

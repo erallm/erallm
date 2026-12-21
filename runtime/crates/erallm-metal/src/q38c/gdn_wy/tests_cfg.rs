@@ -216,24 +216,25 @@ fn wave6g_msl_and_wiring_invariants() {
         assert!(src.contains("p3.thread_elements()[1] *= s_sc * gi[65u + 25u + fn];"));
     }
 
-    let rt = include_str!("../../backend/spec_runtime.rs");
-    assert!(rt.contains("crate::gdn_wy::preflight_env(get, crate::prefill::prefill_pf_latched())"));
+    let pa = include_str!("../../backend/prefill_auto.rs");
+    let pao = include_str!("../../backend/prefill_auto_open.rs");
+    assert!(pa.contains("crate::gdn_wy::preflight_env("));
+    assert!(pao.contains("crate::gdn_wy::open_check_at("));
     let step = include_str!("../../backend/step_support.rs");
     let lu = &step[step.find("fn load_model_under_lock(").unwrap()
         ..step.find("pub(crate) fn preflight_qsa_env(").unwrap()];
     let at = |s: &str| lu.find(s).unwrap_or_else(|| panic!("{s}"));
     assert!(
-        at("METAL_OPEN_LOCK")
-            < at("crate::gdn_wy::w6g_open(w6b.gdn_wy, &incoming_mcfg, rows, w6)?;")
-            && at("crate::gdn_wy::w6g_open(w6b.gdn_wy, &incoming_mcfg, rows, w6)?;")
-                < at("locked.profile.mark_entering_load(")
-            && at("BmaxPinGuard::pin(w6.bmax_raw)") < at(".with_wave6g_gdn(w6b.gdn_wy);")
-            && at(".with_wave6g_gdn(w6b.gdn_wy);")
+        at("METAL_OPEN_LOCK") < at("resolve_prefill_open(")
+            && at("resolve_prefill_open(") < at("locked.profile.mark_entering_load(")
+            && at("BmaxPinGuard::pin(w6.bmax_raw)")
+                < at("try_bind_prefill_waves_tri(&mut pf_tri)?;")
+            && at("try_bind_prefill_waves_tri(&mut pf_tri)?;")
                 < at("locked.profile.promote_ready(verified_profile);")
     );
     let ex = include_str!("../../backend/spec_exec.rs");
     assert!(ex.contains("crate::gdn_wy::w6g_batch_gate(model.s.w6g_gdn.on, unmet)"));
-    assert!(ex.contains("crate::gdn_wy::w6g_open_gate(model, unmet)"));
+    assert!(pao.contains("crate::gdn_wy::w6g_open_gate(model, unmet)"));
     let pf = include_str!("../eng/enc_prefill.rs");
     assert!(
         pf.contains("if s.w6g_gdn.on {")

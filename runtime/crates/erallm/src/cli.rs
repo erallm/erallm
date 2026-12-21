@@ -102,6 +102,7 @@ pub struct LoadArgs {
     pub speculative: SpeculativeMode,
     pub num_speculative_tokens: Option<usize>,
     pub prefill_m: usize,
+    pub prefill_m_explicit: bool,
     pub max_seq: i32,
     pub max_seq_explicit: bool,
     pub device_id: i32,
@@ -119,6 +120,7 @@ impl Default for LoadArgs {
             speculative: SpeculativeMode::Auto,
             num_speculative_tokens: None,
             prefill_m: DEFAULT_PREFILL_M,
+            prefill_m_explicit: false,
             max_seq: 8192,
             max_seq_explicit: false,
             device_id: 0,
@@ -215,7 +217,10 @@ impl LoadArgs {
                 self.num_speculative_tokens =
                     parse_num_speculative_tokens(next_val(args, i, "--num-speculative-tokens")?)?;
             }
-            "--prefill-m" => self.prefill_m = parse_next(args, i, "--prefill-m")?,
+            "--prefill-m" => {
+                self.prefill_m = parse_next(args, i, "--prefill-m")?;
+                self.prefill_m_explicit = true;
+            }
             "--max-model-len" => {
                 self.max_seq = parse_next(args, i, "--max-model-len")?;
                 self.max_seq_explicit = true;
@@ -287,6 +292,7 @@ impl LoadArgs {
         spec.speculative = self.speculative;
         spec.num_speculative_tokens = self.num_speculative_tokens;
         spec.prefill_m = self.prefill_m;
+        spec.prefill_m_explicit = self.prefill_m_explicit;
         spec.extra = self.backend_opts.clone();
         Ok(spec)
     }

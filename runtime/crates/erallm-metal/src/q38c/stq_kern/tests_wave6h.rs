@@ -531,13 +531,13 @@ fn wave6l2_w6h_qsa_shape_gate_runs_only_with_w3_w6h_before_library_assembly() {
         .unwrap();
         assert!(w3_ok.w6h && dec_ok == Tri::Auto);
     }
-    // `load_model_under_lock` gates `w3` before `load_model_with_lm_argmax` (library assembly / `Kern::bind_wave3`).
+    // `load_model_under_lock` gates `w3` via the pinned snapshot before `load_model_with_prefill_tri`.
     let src = include_str!("../../backend/step_support.rs");
     let gate =
-        src.find("wave3::open_w6h_tri(|k| std::env::var(k), topk, &incoming_mcfg, w6b.decode)");
+        src.find("wave3::open_w6h_tri(pf_snap.raw_lookup(), topk, &incoming_mcfg, w6b.decode)");
     let gate = gate.unwrap();
     let err = gate + src[gate..].find("map_err(RuntimeError::Config)?").unwrap();
-    let lib = src.find("load_model_with_lm_argmax(").unwrap();
+    let lib = src.find("load_model_with_prefill_tri(").unwrap();
     let open = src.find("fn load_model_under_lock(").unwrap();
     assert!(open < gate && gate < err && err < lib && !src.contains(".with_w6h("));
     assert!(

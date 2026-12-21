@@ -266,8 +266,7 @@ fn wave6d_preflight_runs_before_lock_and_reap() {
         .find("pub(crate) fn load_metal_bundle_locked(")
         .unwrap()..];
     let (w6d, reap, lock) = (
-        lb.find("crate::stq_kern::wave6d_cfg::w6d_preflight_metal(spec.prefill_m)?;")
-            .unwrap(),
+        lb.find("preflight_metal_open(spec.prefill_m)?;").unwrap(),
         lb.find("reap_quarantined_devices();").unwrap(),
         lb.find("load_model_under_lock(").unwrap(),
     );
@@ -663,32 +662,30 @@ fn wave6d_r1_one_env_read_per_open_no_toctou() {
         let r = reads.borrow();
         assert_eq!((r[ENV_W6D_K6_SMAT], r[ENV_W6D_MOE_SMAT]), (1, 1));
     }
-    // Wiring: one preflight before reap / lock; the STQ check and the locked open take the pinned value.
+    // Wiring: one preflight before reap / lock; the STQ check and the locked open take the pinned snapshot.
     let step = include_str!("../../backend/step_support.rs");
     let lb = &step[step
         .find("pub(crate) fn load_metal_bundle_locked(")
         .unwrap()..];
     let (pre, reap, stq, lock) = (
-        lb.find("let w6d = crate::stq_kern::wave6d_cfg::w6d_preflight_metal(spec.prefill_m)?;")
+        lb.find("let (env_cfg, mut w6b, mut pf_snap) = preflight_metal_open(spec.prefill_m)?;")
             .unwrap(),
         lb.find("reap_quarantined_devices();").unwrap(),
-        lb.find("super::spec_exec::w6_preflight_store(&store, w6d, w6b.hc_pf)?;")
-            .unwrap(),
+        lb.find("super::spec_exec::w6_preflight_store(").unwrap(),
         lb.find("load_model_under_lock(").unwrap(),
     );
     assert!(pre < reap && reap < stq && stq < lock);
-    let lu = &step[step.find("fn load_model_under_lock(").unwrap()..];
-    let call = &lu[lu.find("crate::wave2::open_cfg_w6_model(").unwrap()..];
-    let call = &call[..call.find(".map_err(RuntimeError::Config)?;").unwrap()];
-    assert!(
-        call.contains("crate::stq_kern::wave6d_cfg::pinned_env(w6d),")
-            && !call.contains("std::env")
-    );
     assert!(!step.contains("WAVE6_K6_SMAT") && !step.contains("ENV_W6D_"));
+    let pao = include_str!("../../backend/prefill_auto_open.rs");
+    let ro = &pao[pao.find("pub(crate) fn resolve_prefill_open(").unwrap()..];
+    assert!(!ro.contains("std::env"));
+    let ag = &pao[pao.find("pub(crate) fn apply_store_gate(").unwrap()
+        ..pao.find("pub(crate) struct ResolvedPrefillOpen").unwrap()];
+    assert!(ag.contains("snap.lookup_for(") && !ag.contains("std::env"));
     let ex = include_str!("../../backend/spec_exec.rs");
     let ps = &ex[ex.find("pub(crate) fn w6_preflight_store(").unwrap()..];
     let ps = &ps[..ps.find("\n}\n").unwrap()];
-    assert!(ps.contains("pinned_env(w6d)") && !ps.contains("std::env"));
+    assert!(ps.contains("apply_store_gate(") && !ps.contains("std::env"));
     let w = include_str!("wave6d_cfg.rs");
     let pf = &w[w.find("pub fn w6d_preflight(").unwrap()..];
     let pf = &pf[..pf.find("\n}\n").unwrap()];
@@ -731,7 +728,7 @@ fn wave6d_r2_u128_proj_dims_bmax_propagation_and_reachable_chunk() {
     let step = include_str!("../../backend/step_support.rs");
     let lu = &step[step.find("fn load_model_under_lock(").unwrap()..];
     let p = |s: &str| lu.find(s).unwrap();
-    assert!(p("BmaxPinGuard::pin(w6.bmax_raw)") < p("load_model_with_lm_argmax("));
+    assert!(p("BmaxPinGuard::pin(w6.bmax_raw)") < p("load_model_with_prefill_tri("));
     assert!(p("locked.acquire_device_lease();") < p("bmax_pin.disarm();"));
     assert!(step.contains("crate::eng::set_bmax_override(None);"));
 

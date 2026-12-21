@@ -31,6 +31,8 @@ pub struct BackendLoadSpec {
     pub num_speculative_tokens: Option<usize>,
     /// Maximum prefill batch chunk width (`1..=256`, default `256`).
     pub prefill_m: usize,
+    /// Whether `prefill_m` was explicitly requested by the caller (default `false`).
+    pub prefill_m_explicit: bool,
     /// Whether prompt prefix KV caching is enabled across requests (default `true`; `erallm bench`
     /// disables it by default for uncached prefill benchmarking unless `--prefix-cache` is passed).
     pub prefix_cache: bool,
@@ -50,6 +52,7 @@ impl BackendLoadSpec {
             speculative: SpeculativeMode::Auto,
             num_speculative_tokens: None,
             prefill_m: DEFAULT_PREFILL_M,
+            prefill_m_explicit: false,
             prefix_cache: true,
             extra: BTreeMap::new(),
         }

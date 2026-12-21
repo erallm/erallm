@@ -52,6 +52,15 @@ pub(crate) fn cached_or_parse_topk_in(
 pub fn cached_or_parse_topk(v: Result<String, std::env::VarError>) -> Result<usize, String> {
     cached_or_parse_topk_in(&TOPK, v)
 }
+/// Testable core of [`init_topk`]: latches `k` into `cell` on first call and returns the latched value.
+pub(crate) fn init_topk_in(cell: &std::sync::OnceLock<usize>, k: usize) -> usize {
+    *cell.get_or_init(|| k)
+}
+/// Latch a snapshot-validated `Q38_QSA_TOPK` budget into `TOPK` after locked guards pass and before
+/// shader compilation so `topk()` never rereads live `std::env::var("Q38_QSA_TOPK")`.
+pub(crate) fn init_topk(k: usize) -> usize {
+    init_topk_in(&TOPK, k)
+}
 /// [`topk`] without panicking: the cached budget, else the parsed env value (cached only on success, so a malformed
 /// value leaves the cache empty and a later corrected open still succeeds).
 pub fn try_topk() -> Result<usize, String> {
