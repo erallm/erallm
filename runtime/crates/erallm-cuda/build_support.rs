@@ -147,6 +147,18 @@ fn find_cublas_dll_in_root(root: &Path) -> Option<String> {
     matches.pop()
 }
 
+/// Extract the major version from a `cublas64_<major>.dll` filename.
+pub fn cublas_dll_major(dll_name: &str) -> Option<u32> {
+    let lower = dll_name.to_ascii_lowercase();
+    let digits = lower
+        .strip_prefix("cublas64_")
+        .and_then(|s| s.strip_suffix(".dll"))?;
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
 /// Discover the runtime `cublas64_<major>.dll` matching the first Toolkit root that supplies
 /// `cublas.lib` in linker search order (falls back to the first root containing `cublas64_*.dll`).
 pub fn find_cublas_dll(roots: &[PathBuf], arch: &str, msvc: bool) -> Option<String> {

@@ -41,6 +41,7 @@ $RequiredFiles = @(
     (Join-Path $InstallDir "lib\x64\cublas.lib"),
     (Join-Path $InstallDir "include\cuda_runtime.h"),
     (Join-Path $InstallDir "include\cublas_v2.h"),
+    (Join-Path $InstallDir "include\thrust\version.h"),
     (Join-Path $InstallDir "NVIDIA_CUDA_EULA.txt")
 )
 

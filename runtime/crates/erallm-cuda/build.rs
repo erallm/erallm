@@ -59,20 +59,28 @@ fn main() {
             roots.push(root_buf);
         }
     }
-    let dir = if let Some(prebuilt) = setting("ERALLM_CUDA_LIB_DIR") {
-        PathBuf::from(prebuilt)
-    } else {
-        let nvcc = nvcc_opt.expect("nvcc not found, set CUDA_HOME, CUDA_PATH or NVCC");
-        let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("erallm_cuda_build");
-        compile(&dir, &nvcc, msvc).expect("build CUDA archive");
-        dir
-    };
-    println!("cargo:rustc-link-search=native={}", dir.display());
     let search_roots: Vec<PathBuf> = roots
         .iter()
         .chain(default_roots(msvc).iter())
         .cloned()
         .collect();
+    let cublas_dll = if msvc {
+        build_support::find_cublas_dll(&search_roots, &arch, true)
+    } else {
+        None
+    };
+    let cublas_major = cublas_dll
+        .as_deref()
+        .and_then(build_support::cublas_dll_major);
+    let dir = if let Some(prebuilt) = setting("ERALLM_CUDA_LIB_DIR") {
+        PathBuf::from(prebuilt)
+    } else {
+        let nvcc = nvcc_opt.expect("nvcc not found, set CUDA_HOME, CUDA_PATH or NVCC");
+        let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("erallm_cuda_build");
+        compile(&dir, &nvcc, msvc, cublas_major).expect("build CUDA archive");
+        dir
+    };
+    println!("cargo:rustc-link-search=native={}", dir.display());
     let mut existing_lib_dirs = Vec::new();
     for root in &search_roots {
         for lib in build_support::lib_dirs(root, &arch, msvc) {
@@ -86,12 +94,10 @@ fn main() {
     let (cudart_kind, cudart_name) = build_support::cudart_link_lib(&existing_lib_dirs, msvc);
     println!("cargo:rustc-link-lib={cudart_kind}={cudart_name}");
     println!("cargo:rustc-link-lib=dylib=cublas");
-    if msvc {
-        if let Some(cublas_dll) = build_support::find_cublas_dll(&search_roots, &arch, true) {
-            println!("cargo:cublas_dll={cublas_dll}");
-            println!("cargo:rustc-link-lib=dylib=delayimp");
-            println!("cargo:rustc-link-arg-tests=/DELAYLOAD:{cublas_dll}");
-        }
+    if let Some(cublas_dll) = cublas_dll {
+        println!("cargo:cublas_dll={cublas_dll}");
+        println!("cargo:rustc-link-lib=dylib=delayimp");
+        println!("cargo:rustc-link-arg-tests=/DELAYLOAD:{cublas_dll}");
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         for lib in ["stdc++", "pthread", "dl", "m"] {
@@ -122,7 +128,7 @@ fn find_compiler(roots: &[PathBuf], msvc: bool) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn compile(dir: &Path, nvcc: &Path, msvc: bool) -> io::Result<()> {
+fn compile(dir: &Path, nvcc: &Path, msvc: bool, cublas_major: Option<u32>) -> io::Result<()> {
     let host = setting("CUDAHOSTCXX")
         .or_else(|| setting("CXX"))
         .unwrap_or_else(|| if msvc { "cl" } else { "g++" }.into());
@@ -141,6 +147,9 @@ fn compile(dir: &Path, nvcc: &Path, msvc: bool) -> io::Result<()> {
     ));
     if msvc {
         flags.push("-D_CRT_SECURE_NO_WARNINGS".into());
+        if let Some(major) = cublas_major {
+            flags.push(format!("-DERALLM_CUBLAS_LINK_MAJOR={major}"));
+        }
     }
     let crt_static = env::var("CARGO_CFG_TARGET_FEATURE")
         .unwrap_or_default()

@@ -147,6 +147,9 @@ fn msvc_crt_and_windows_runtime_discovery() {
         build_support::find_cublas_dll(&mixed_13_first, "x86_64", true).as_deref(),
         Some("cublas64_13.dll")
     );
+    assert_eq!(build_support::cublas_dll_major("cublas64_12.dll"), Some(12));
+    assert_eq!(build_support::cublas_dll_major("CUBLAS64_13.DLL"), Some(13));
+    assert_eq!(build_support::cublas_dll_major("cublasLt64_12.dll"), None);
 
     erallm_runtime::fixtures::cleanup(&root13);
     erallm_runtime::fixtures::cleanup(&root);
