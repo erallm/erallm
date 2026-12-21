@@ -18,8 +18,55 @@ REQUIRED_WEBPS: tuple[str, ...] = (
     "website/public/fig/speed-and-hardware-1600.webp",
 )
 DEVICE_STATUSES = frozenset({"measured", "pending", "unsupported", "historical"})
+RTX_NUMERIC_KEYS: tuple[str, ...] = (
+    "prefill_tps",
+    "prefill_4k_tps",
+    "text512_tps",
+    "code512_tps",
+    "text4k_tps",
+    "peak_vram_512_gib",
+    "peak_vram_4k_gib",
+)
 SHA64_RE = re.compile(r"^[0-9a-f]{64}$")
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _is_num(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _validate_v2_protocol(metrics: dict[str, Any], errors: list[str]) -> None:
+    proto = metrics.get("protocol")
+    if not isinstance(proto, dict):
+        errors.append(f"{METRICS_REL}: schema_version>=2 missing `protocol` object")
+    else:
+        if proto.get("kl_reduction") != "fp64_full_vocab":
+            errors.append(
+                f"{METRICS_REL}: protocol.kl_reduction=`{proto.get('kl_reduction')}` != `fp64_full_vocab`"
+            )
+        if proto.get("routing") != "hard_top8":
+            errors.append(
+                f"{METRICS_REL}: protocol.routing=`{proto.get('routing')}` != `hard_top8`"
+            )
+        ref = proto.get("reference")
+        if (
+            not isinstance(ref, str)
+            or "base_fp32" not in ref
+            or "TF32=off" not in ref
+            or "TF32=on" in ref
+        ):
+            errors.append(
+                f"{METRICS_REL}: protocol.reference must declare `base_fp32` and `TF32=off`"
+            )
+        for pk, pv in proto.items():
+            if isinstance(pv, str) and re.search(r"top[_-]?256", pv, re.IGNORECASE):
+                errors.append(f"{METRICS_REL}: protocol.{pk} must not use legacy top-256 scope")
+    toks = metrics.get("tokens")
+    if not isinstance(toks, dict) or toks.get("kl_scope") != "full_vocab_fp64":
+        errors.append(
+            f"{METRICS_REL}: tokens.kl_scope=`{toks.get('kl_scope') if isinstance(toks, dict) else None}`"
+            " != `full_vocab_fp64`"
+        )
 
 
 def _approx(actual: float | None, expected: float | None, tol: float = 1e-6) -> bool:
@@ -66,6 +113,8 @@ def _validate_metrics_structure(metrics: dict[str, Any], errors: list[str]) -> N
         return
     sweeps = metrics.get("sweep_points", [])
     baselines = metrics.get("baselines", [])
+    if sv >= 2:
+        _validate_v2_protocol(metrics, errors)
     if sv >= 2 and sweeps:
         errors.append(
             f"{METRICS_REL}: schema_version={sv} must not mix v1 sweep_points (expected `[]`)"
@@ -128,24 +177,30 @@ def _validate_metrics_structure(metrics: dict[str, Any], errors: list[str]) -> N
                     errors.append(
                         f"{METRICS_REL}: checkpoint `{var}`.{dev_key} has invalid device status `{st}`"
                     )
-        if sv >= 2 and _rtx_measured(c):
-            rtx = c["rtx4090"]
-            for rk in (
-                "prefill_tps",
-                "prefill_4k_tps",
-                "text512_tps",
-                "code512_tps",
-                "text4k_tps",
-                "peak_vram_512_gib",
-                "peak_vram_4k_gib",
-            ):
-                if not isinstance(rtx.get(rk), (int, float)):
-                    errors.append(f"{METRICS_REL}: checkpoint `{var}`.rtx4090 missing numeric {rk}")
-        if sv >= 2 and _rtx_measured(c):
-            rtx = c["rtx4090"]
-            for rk in ("prefill_tps", "text512_tps", "peak_vram_512_gib"):
-                if not isinstance(rtx.get(rk), (int, float)):
-                    errors.append(f"{METRICS_REL}: measured RTX `{var}` missing numeric `{rk}`")
+        if sv >= 2:
+            rtx = c.get("rtx4090")
+            if _rtx_measured(c):
+                for rk in RTX_NUMERIC_KEYS:
+                    if not isinstance(rtx, dict) or not _is_num(rtx.get(rk)):
+                        errors.append(
+                            f"{METRICS_REL}: checkpoint `{var}`.rtx4090 missing numeric {rk}"
+                        )
+            elif isinstance(rtx, dict):
+                for rk in RTX_NUMERIC_KEYS:
+                    if rtx.get(rk) is not None:
+                        errors.append(
+                            f"{METRICS_REL}: non-measured checkpoint `{var}`.rtx4090 "
+                            f"(status={_device_status(c, 'rtx4090')}) must not define `{rk}`"
+                        )
+            mac = c.get("mac_m4_max")
+            mac_st = _device_status(c, "mac_m4_max")
+            if isinstance(mac, dict) and mac_st in ("pending", "unsupported"):
+                for mk, mv in mac.items():
+                    if (mk == "peak_rss_gib" or mk.endswith("_tps")) and mv is not None:
+                        errors.append(
+                            f"{METRICS_REL}: non-measured checkpoint `{var}`.mac_m4_max "
+                            f"(status={mac_st}) must not define `{mk}`"
+                        )
 
 
 def _check_checkpoints_lock(root: Path, metrics: dict[str, Any], errors: list[str]) -> int:

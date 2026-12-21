@@ -20,6 +20,7 @@ def _copy_fixture(repo: Path, root: Path, mc: Any) -> list[str]:
         mc.WEBSITE_TS_REL,
         mc.LLMS_TXT_REL,
         mc.README_REL,
+        *mc.VISUAL_SOURCE_RELS,
     )
     cards = [str(p.relative_to(repo)) for p in sorted((repo / mc.HF_CARDS_DIR).glob("*.md"))]
     for rel in (*base, *cards):
@@ -108,6 +109,40 @@ def _test_missing_extra_and_status(repo: Path, mc: Any) -> None:
         m_path.write_text(m_orig, encoding="utf-8")
         assert any("must not mix v1 sweep_points" in e for e in errs), errs
 
+        # 5b. Protocol downgrade (top_256 / TF32=on) and numeric fields on non-measured devices MUST fail.
+        for mutate_fn, expect_substr, label in (
+            (
+                lambda d: d["protocol"].__setitem__("kl_reduction", "top_256"),
+                "kl_reduction",
+                "protocol kl_reduction top_256",
+            ),
+            (
+                lambda d: d["protocol"].__setitem__(
+                    "reference", d["protocol"]["reference"].replace("TF32=off", "TF32=on")
+                ),
+                "TF32=off",
+                "protocol reference TF32=on",
+            ),
+            (
+                lambda d: d["checkpoints"][2]["rtx4090"].update(
+                    {"text512_tps": 200.0, "peak_vram_512_gib": 21.0}
+                ),
+                "must not define",
+                "unsupported e61 numeric RTX fields",
+            ),
+            (
+                lambda d: d["checkpoints"][2]["mac_m4_max"].__setitem__("peak_rss_gib", 41.2),
+                "must not define",
+                "pending e61 numeric Mac RSS",
+            ),
+        ):
+            m_mut = json.loads(m_orig)
+            mutate_fn(m_mut)
+            m_path.write_text(json.dumps(m_mut), encoding="utf-8")
+            _, errs = mc.check_metrics(root)
+            m_path.write_text(m_orig, encoding="utf-8")
+            assert any(expect_substr in e for e in errs), f"{label}: {errs}"
+
         # 6. Checkpoints lock tamper MUST fail closed.
         lock_p = root / mc.CHECKPOINTS_REL
         lock_orig = lock_p.read_text(encoding="utf-8")
@@ -175,6 +210,37 @@ def _test_missing_extra_and_status(repo: Path, mc: Any) -> None:
                 card61_rel,
                 card61_orig + "\nEraLLM 6.1bpw achieves 180.0 tok/s on RTX 4090.\n",
                 "6.1bpw card prose RTX claim",
+            ),
+            (
+                card61_rel,
+                card61_orig + "\nRTX 4090 decode: 200 tok/s, 20 GiB peak VRAM.\n",
+                "6.1bpw card variant-omitted prose RTX claim",
+            ),
+            (
+                mc.README_REL,
+                rm_orig + "\nLegacy note: 216.2 tok/s on RTX 4090.\n",
+                "README stale v1 216.2 tok/s claim",
+            ),
+            (
+                mc.FIGURES_HTML_REL,
+                (root / mc.FIGURES_HTML_REL)
+                .read_text(encoding="utf-8")
+                .replace("text512: 216.0", "text512: 216.2", 1),
+                "figures.html stale 216.2 mutation",
+            ),
+            (
+                mc.FIGURES_HTML_REL,
+                (root / mc.FIGURES_HTML_REL)
+                .read_text(encoding="utf-8")
+                .replace("text512: 216.0", "text512: 215.9", 1),
+                "figures.html drift 215.9 mutation",
+            ),
+            (
+                mc.README_HERO_SVGS[0],
+                (root / mc.README_HERO_SVGS[0])
+                .read_text(encoding="utf-8")
+                .replace("213.7 tok/s", "214.0 tok/s", 1),
+                "hero-banner-light.svg stale 214.0 mutation",
             ),
             (
                 mc.LLMS_TXT_REL,

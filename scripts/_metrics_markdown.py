@@ -37,6 +37,24 @@ RTX_F_V2 = (
 FORBIDDEN_STALE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("stale 3,639 EvalScope item count", re.compile(r"\b3,639\s+items?\b", re.IGNORECASE)),
 )
+FORBIDDEN_STALE_V2_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("stale v1 parameter count (56,412,533,968)", re.compile(r"\b56,412,533,968\b")),
+    (
+        "stale v1 RTX 4090 throughput (216.2/213.8/214.0/2,802/2,519)",
+        re.compile(
+            r"\b(?:216\.2|213\.8|214\.0|2,802|2,519)\s*(?:tok(?:en)?s?/s|t/s)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "stale v1 RTX 4090 VRAM (15.16/15.72/16.06/18.62/19.01/19.34 GiB)",
+        re.compile(r"\b(?:15\.16|15\.72|16\.06|18\.62|19\.01|19\.34)\s*GiB\b", re.IGNORECASE),
+    ),
+    (
+        "stale v1 fidelity claim (0.079905 / -12.01% / -5.38%)",
+        re.compile(r"\b0\.079905\b|[-\u2212]12\.01%|[-\u2212]5\.38%"),
+    ),
+)
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
 HAS_TPS_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:tok(?:en)?s?/s|t/s)\b", re.IGNORECASE)
@@ -99,8 +117,9 @@ def _parse_md_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
     return tables
 
 
-def _check_forbidden(rel: str, text: str, errors: list[str]) -> None:
-    for label, pat in FORBIDDEN_STALE_PATTERNS:
+def _check_forbidden(rel: str, text: str, errors: list[str], sv: int = 2) -> None:
+    pats = FORBIDDEN_STALE_PATTERNS + (FORBIDDEN_STALE_V2_PATTERNS if sv >= 2 else ())
+    for label, pat in pats:
         if pat.search(text):
             errors.append(f"{rel}: contains {label}")
 
@@ -129,6 +148,9 @@ def _check_unsupported_md_prose(
     unsup = [c for c in ckpts if not _rtx_measured(c)]
     if not unsup:
         return
+    measured_toks = tuple(
+        tok for c in ckpts if _rtx_measured(c) for tok in (c["name"].lower(), c["variant"].lower())
+    )
     for ln in text.splitlines():
         if ln.lstrip().startswith("|"):
             continue
@@ -136,7 +158,11 @@ def _check_unsupported_md_prose(
             cl_low = cl.lower()
             for c in unsup:
                 about = c["name"].lower() in cl_low or c["variant"].lower() in cl_low
-                if card_ckpt is c and ("this repo" in cl_low or "card-hero-" in cl_low):
+                if card_ckpt is c and (
+                    "this repo" in cl_low
+                    or "card-hero-" in cl_low
+                    or not any(tok in cl_low for tok in measured_toks)
+                ):
                     about = True
                 if about and (
                     HAS_TPS_RE.search(cl) or PEAK_VRAM_RE.search(cl) or _has_rtx_vram_claim(cl)
@@ -164,7 +190,7 @@ def _read_md_surface(
         errors.append(f"missing required surface `{rel}`")
         return None
     text = path.read_text(encoding="utf-8")
-    _check_forbidden(rel, text, errors)
+    _check_forbidden(rel, text, errors, sv=_schema_version(metrics))
     params_str = f"{int(metrics['total_params']):,}"
     if params_str not in text:
         errors.append(f"{rel}: missing parameter count `{params_str}`")

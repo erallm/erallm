@@ -71,6 +71,22 @@ from _ts_metrics_lexer import (
 )
 
 WEBSITE_TS_REL = "website/src/data/metrics.ts"
+FIGURES_HTML_REL = "website/og-src/figures.html"
+OG_HTML_REL = "website/og-src/og.html"
+README_HERO_SVGS: tuple[str, ...] = (
+    "docs/assets/readme/hero-banner-light.svg",
+    "docs/assets/readme/hero-banner-dark.svg",
+)
+README_ARCH_SVGS: tuple[str, ...] = (
+    "docs/assets/readme/architecture-flow-light.svg",
+    "docs/assets/readme/architecture-flow-dark.svg",
+)
+VISUAL_SOURCE_RELS: tuple[str, ...] = (
+    FIGURES_HTML_REL,
+    OG_HTML_REL,
+    *README_HERO_SVGS,
+    *README_ARCH_SVGS,
+)
 
 
 def _check_ts_table(
@@ -115,7 +131,7 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
         return 0
     sv = _schema_version(metrics)
     raw_text = path.read_text(encoding="utf-8")
-    _check_forbidden(WEBSITE_TS_REL, raw_text, errors)
+    _check_forbidden(WEBSITE_TS_REL, raw_text, errors, sv=sv)
     exp_map = collect_ts_exports(tokenize_ts(raw_text))
     if ts_int(exp_map.get("PARAMS")) != int(metrics["total_params"]):
         errors.append(f"{WEBSITE_TS_REL}: PARAMS does not match {metrics['total_params']}")
@@ -247,6 +263,173 @@ def _check_website_ts(root: Path, metrics: dict[str, Any], errors: list[str]) ->
     return 1
 
 
+def _extract_js_const_obj(script_text: str, name: str, rel: str, errors: list[str]) -> TsObj | None:
+    toks = tokenize_ts(script_text)
+    for i in range(len(toks) - 3):
+        if (
+            toks[i][:2] == ("ident", "const")
+            and toks[i + 1][:2] == ("ident", name)
+            and toks[i + 2][:2] == ("punct", "=")
+            and toks[i + 3][:2] == ("punct", "{")
+        ):
+            depth, j = 1, i + 4
+            while j < len(toks) and depth > 0:
+                if toks[j][:2] == ("punct", "{"):
+                    depth += 1
+                elif toks[j][:2] == ("punct", "}"):
+                    depth -= 1
+                j += 1
+            if depth != 0:
+                errors.append(f"{rel}: unterminated `const {name}` object")
+                return None
+            return parse_ts_obj(toks[i + 3 : j], errors, f"const {name}", rel)
+    errors.append(f"{rel}: missing `const {name} = {{...}}`")
+    return None
+
+
+def _check_figures_html(root: Path, metrics: dict[str, Any], errors: list[str]) -> int:
+    path = root / FIGURES_HTML_REL
+    if not path.is_file():
+        errors.append(f"missing required figure source `{FIGURES_HTML_REL}`")
+        return 0
+    text = path.read_text(encoding="utf-8")
+    _check_forbidden(FIGURES_HTML_REL, text, errors, sv=_schema_version(metrics))
+    if metrics["metrics_date"] not in text:
+        errors.append(f"{FIGURES_HTML_REL}: missing metrics_date `{metrics['metrics_date']}`")
+    if "<script>" not in text or "</script>" not in text:
+        errors.append(f"{FIGURES_HTML_REL}: missing `<script>` data block")
+        return 1
+    script_txt = text.split("<script>", 1)[1].rsplit("</script>", 1)[0]
+    p_map = _extract_js_const_obj(script_txt, "P", FIGURES_HTML_REL, errors)
+    if p_map is not None:
+        all_items = [*metrics["checkpoints"], *metrics["baselines"]]
+        exp_ids = {it["id"] for it in all_items}
+        for extra in sorted(set(p_map) - exp_ids):
+            errors.append(f"{FIGURES_HTML_REL}: unexpected extra `P.{extra}`")
+        for it in all_items:
+            raw_toks = p_map.get(it["id"])
+            if raw_toks is None:
+                errors.append(f"{FIGURES_HTML_REL}: missing `P.{it['id']}`")
+                continue
+            obj = parse_ts_obj(raw_toks, errors, f"P.{it['id']}", FIGURES_HTML_REL)
+            if obj is None:
+                continue
+            specs: list[tuple[str, float | None]] = [
+                ("disk", float(it["disk_gib"])),
+                ("kl", float(it["kl"])),
+                ("chat", float(it["chat_macro_kl"])),
+                ("nonple", None if it.get("non_ple_gib") is None else float(it["non_ple_gib"])),
+            ]
+            if it.get("ple_gib") is not None:
+                specs.append(("ple", float(it["ple_gib"])))
+            for js_k, exp in specs:
+                ok, got = ts_float(obj.get(js_k))
+                if not ok or not _approx(got, exp):
+                    errors.append(
+                        f"{FIGURES_HTML_REL}: P.{it['id']}.{js_k}={got if ok else '<invalid>'} != {exp}"
+                    )
+    rtx_map = _extract_js_const_obj(script_txt, "RTX", FIGURES_HTML_REL, errors)
+    if rtx_map is not None:
+        measured = [c for c in metrics["checkpoints"] if _rtx_measured(c)]
+        exp_ids = {c["id"] for c in measured}
+        for extra in sorted(set(rtx_map) - exp_ids):
+            errors.append(f"{FIGURES_HTML_REL}: unexpected non-measured `RTX.{extra}`")
+        rtx_pairs = (
+            ("pre512", "prefill_tps"),
+            ("pre4k", "prefill_4k_tps"),
+            ("text512", "text512_tps"),
+            ("code512", "code512_tps"),
+            ("text4k", "text4k_tps"),
+            ("vram512", "peak_vram_512_gib"),
+            ("vram4k", "peak_vram_4k_gib"),
+        )
+        for c in measured:
+            raw_toks = rtx_map.get(c["id"])
+            if raw_toks is None:
+                errors.append(f"{FIGURES_HTML_REL}: missing `RTX.{c['id']}`")
+                continue
+            obj = parse_ts_obj(raw_toks, errors, f"RTX.{c['id']}", FIGURES_HTML_REL)
+            if obj is None:
+                continue
+            for js_k, m_k in rtx_pairs:
+                ok, got = ts_float(obj.get(js_k))
+                exp = float(c["rtx4090"][m_k])
+                if not ok or not _approx(got, exp):
+                    errors.append(
+                        f"{FIGURES_HTML_REL}: RTX.{c['id']}.{js_k}={got if ok else '<invalid>'} != {exp}"
+                    )
+            tps_tok = f"{float(c['rtx4090']['text512_tps']):.1f}"
+            if tps_tok not in text:
+                errors.append(f"{FIGURES_HTML_REL}: missing `{tps_tok}` headline/stat string")
+    return 1
+
+
+def _check_visual_sources(root: Path, metrics: dict[str, Any], errors: list[str]) -> int:
+    sv = _schema_version(metrics)
+    if sv < 2:
+        return 0
+    checked = _check_figures_html(root, metrics, errors)
+    c42 = next((c for c in metrics["checkpoints"] if c["variant"] == "4.2bpw"), None)
+    og_p = root / OG_HTML_REL
+    if not og_p.is_file():
+        errors.append(f"missing required visual source `{OG_HTML_REL}`")
+    else:
+        og_txt = og_p.read_text(encoding="utf-8")
+        _check_forbidden(OG_HTML_REL, og_txt, errors, sv=sv)
+        if c42 is not None:
+            for tok in (
+                f"{c42['disk_gib']:.2f}",
+                f"{abs(float(c42['comparison']['kl_delta_pct'])):.1f}",
+                f"{abs(float(c42['comparison']['chat_delta_pct'])):.1f}",
+            ):
+                if tok not in og_txt:
+                    errors.append(f"{OG_HTML_REL}: missing `{tok}`")
+            if _rtx_measured(c42) and f"{c42['rtx4090']['text512_tps']:.1f}" not in og_txt:
+                errors.append(f"{OG_HTML_REL}: missing `{c42['rtx4090']['text512_tps']:.1f}`")
+        checked += 1
+    for rel in README_HERO_SVGS:
+        p = root / rel
+        if not p.is_file():
+            errors.append(f"missing required visual asset `{rel}`")
+            continue
+        svg = p.read_text(encoding="utf-8")
+        _check_forbidden(rel, svg, errors, sv=sv)
+        if c42 is not None:
+            req = [f"{c42['disk_gib']:.2f} GiB", f"{c42['kl']:.6f}"]
+            if _rtx_measured(c42):
+                req.extend(
+                    (
+                        f"{c42['rtx4090']['text512_tps']:.1f} tok/s",
+                        f"{c42['rtx4090']['peak_vram_512_gib']:.2f} GiB",
+                    )
+                )
+            for tok in req:
+                if tok not in svg:
+                    errors.append(f"{rel}: missing `{tok}`")
+    for rel in README_ARCH_SVGS:
+        p = root / rel
+        if not p.is_file():
+            errors.append(f"missing required visual asset `{rel}`")
+            continue
+        svg = p.read_text(encoding="utf-8")
+        _check_forbidden(rel, svg, errors, sv=sv)
+        for c in metrics["checkpoints"]:
+            tok = f"{c['disk_gib']:.2f} GiB"
+            if tok not in svg:
+                errors.append(f"{rel}: missing `{c['variant']}` disk `{tok}`")
+        if c42 is not None and _rtx_measured(c42):
+            tps = f"{c42['rtx4090']['text512_tps']:.1f} tok/s"
+            if tps not in svg:
+                errors.append(f"{rel}: missing `{tps}`")
+    hf_assets = root / HF_CARDS_DIR / "assets"
+    if hf_assets.is_dir():
+        for svg_p in sorted(hf_assets.glob("*.svg")):
+            _check_forbidden(
+                str(svg_p.relative_to(root)), svg_p.read_text(encoding="utf-8"), errors, sv=sv
+            )
+    return checked
+
+
 def check_metrics(root: Path) -> tuple[int, list[str]]:
     metrics_path = root / METRICS_REL
     if not metrics_path.is_file():
@@ -262,6 +445,7 @@ def check_metrics(root: Path) -> tuple[int, list[str]]:
         _check_hf_cards,
         _check_llms_txt,
         _check_webp_assets,
+        _check_visual_sources,
     )
     checked = sum(fn(root, metrics, errors) for fn in fns)
     if checked == 0:

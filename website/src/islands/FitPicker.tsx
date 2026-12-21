@@ -33,7 +33,7 @@ interface Scored { rate: string; base: string; kl: number; peak: number | null; 
 function score(r: (typeof rows)[number], platform: Platform, cap: number): Scored {
   const peak = platform === "gpu" ? r.gpuPeak4k : r.macRss;
   const base = { rate: r.rate, base: r.base, kl: r.kl };
-  if (peak != null) return { ...base, peak, ...assess(peak, cap, MARGIN[platform]), detail: `${peak.toFixed(1)} of ${cap} GiB` };
+  if (peak != null) return { ...base, peak, ...assess(peak, cap, MARGIN[platform]), detail: platform === "gpu" ? `${peak.toFixed(1)} of ${cap} GiB` : `~${peak.toFixed(1)} of ${cap} GiB (prior ref)` };
   if (platform === "gpu") {
     const floor = r.gpuFloor ?? Infinity;
     return cap < floor
@@ -77,19 +77,34 @@ export default function FitPicker() {
   }, [platform, cap, verdict, pickRate]);
 
   const better = pending[0] && fits[0] && pending[0].kl < fits[0].kl ? pending[0] : undefined;
+  // Mac peaks are historical M4 Max RSS of prior same-size-class checkpoints, so the copy stays an estimate.
+  const gpu = platform === "gpu";
+  const PENDING = "v2 Metal re-benchmark pending.";
   let rec;
   if (fits[0]) {
+    const name = <strong>{ckptName(fits[0].rate, fits[0].base)}</strong>;
+    const free = fits[0].free.toFixed(1);
     rec = (
       <>
-        Pick <strong>{ckptName(fits[0].rate, fits[0].base)}</strong>, the lowest Public KL with a measured fit, with {fits[0].free.toFixed(1)} GiB to spare.
+        {gpu
+          ? <>Pick {name}, the lowest Public KL with a measured fit, with {free} GiB to spare.</>
+          : <>Pick {name}, the lowest Public KL among estimated fits, with an estimated ~{free} GiB headroom from prior same-size-class M4 Max RSS; {PENDING}</>}
         {better ? <> {better.rate} has lower KL but is not benchmarked on this platform yet.</> : null}
-        {roomy && !better ? <> Every measured checkpoint uses under half of this memory. Larger base models are on the <a href={`${REPO}/blob/main/ROADMAP.md`}>roadmap</a>.</> : null}
+        {roomy && !better
+          ? <> {gpu ? "Every measured checkpoint uses" : "Every prior same-size-class reference used"} under half of this memory. Larger base models are on the <a href={`${REPO}/blob/main/ROADMAP.md`}>roadmap</a>.</>
+          : null}
       </>
     );
   } else if (tight[0]) {
-    rec = <>Tight. <strong>{ckptName(tight[0].rate, tight[0].base)}</strong> leaves only {tight[0].free.toFixed(1)} GiB at its measured peak.</>;
+    const name = <strong>{ckptName(tight[0].rate, tight[0].base)}</strong>;
+    const free = tight[0].free.toFixed(1);
+    rec = gpu
+      ? <>Tight. {name} leaves only {free} GiB at its measured peak.</>
+      : <>Tight. {name} has an estimated ~{free} GiB headroom from prior same-size-class M4 Max RSS; {PENDING}</>;
   } else {
-    rec = <>No checkpoint fits. The smallest, {smallest?.rate}, peaks at {smallest?.peak.toFixed(2)} GiB.</>;
+    rec = gpu
+      ? <>No checkpoint fits. The smallest, {smallest?.rate}, peaks at {smallest?.peak.toFixed(2)} GiB.</>
+      : <>No checkpoint fits by prior same-size-class M4 Max RSS. The smallest reference, {smallest?.rate}, peaked at ~{smallest?.peak.toFixed(1)} GiB; {PENDING}</>;
   }
 
   return (
