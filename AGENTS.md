@@ -2,6 +2,8 @@
 
 Read [GLOSSARY-MAP.md](GLOSSARY-MAP.md) and the relevant context `GLOSSARY.md` before changing domain types, public interfaces, or documentation.
 
+For software releases, checkpoint publication, benchmark refreshes, or website and Model Card syncs, follow [the release workflow](docs/release_workflows/README.md) through verification and handoff.
+
 ## Repository Rules
 
 1. **Ubiquitous language**: Use canonical terms from [GLOSSARY-MAP.md](GLOSSARY-MAP.md) and context glossaries. Avoid bare `spec` (write `speculative` for speculative decoding, `format contract` for normative specs, and explicit **Codec** IDs such as `trellis-w15`). Use bare `model` ONLY for mainstream ecosystem-aligned public names (`--served-model-name`, positional `<MODEL>`, OpenAI `model` field, `model-*-of-*.safetensors`); prefer glossary terms (**Checkpoint**, **Reference Model**, **Architecture**) elsewhere. On the interop surface, rule 6 overrides glossary `_Avoid_` lists.
@@ -38,7 +40,7 @@ Read [GLOSSARY-MAP.md](GLOSSARY-MAP.md) and the relevant context `GLOSSARY.md` b
 | Immutable `trellis-w15` (`window_bits = 15`, digest `37f72431`) & CUDA switch zero-drift | `scripts/gen_format.py --check`, `format/rust/tests/conformance_vectors.rs`, `format/python/tests/test_format_conformance.py` |
 | Hosted-runner allowlist (direct + `strategy.matrix` / `include`) & mandatory `ci-summary` | `scripts/hygiene_checks.py config`, `.github/workflows/ci.yml` (`ci-summary`) |
 | 0-GPU CI & `#[ignore]` on GPU Metal tests | `scripts/hygiene_checks.py privacy`, `cargo test --workspace --release --offline` |
-| Public surface, CLI snapshots, HF Model Cards, measured presets | `scripts/surface_checks.py` (`commands --check`, `terms`), `scripts/metrics_checks.py check`, `erallm_quant.config.presets`, `runtime/crates/erallm/tests/cli_help.rs` |
+| Public surface, release lockstep, CLI snapshots, HF Model Cards, measured presets | `scripts/release.py check`, `scripts/surface_checks.py` (`commands --check`, `terms`, `site-commands`, `site-content`), `scripts/metrics_checks.py check`, `erallm_quant.config.presets`, `runtime/crates/erallm/tests/cli_help.rs` |
 | Coarse `StepDevice` seam (prompt OOV & reciprocal `StepMode` lane check) | `erallm_runtime::types::validate_prompt_ids`, `GenerationDriver`, `runtime/crates/erallm-runtime/tests/step_seam_regressions.rs` |
-| Metal MSL manifest (48 files incl. opt-in cheap/taper) & `-Werror` compile gate | `runtime/crates/erallm-metal/shaders/verify_msl_manifest.sh` (narrow `-Wno-unused-parameter` exception on byte-preserved `main.metal` & `gdnw.metal`) |
+| Metal MSL manifest exact set & `-Werror` compile gate | `runtime/crates/erallm-metal/shaders/verify_msl_manifest.sh` (narrow `-Wno-unused-parameter` exception on byte-preserved `main.metal` & `gdnw.metal`) |
 | Hard 800-line source cap, privacy, zero-`/tmp`, conventional commits | `scripts/hygiene_checks.py filesize`, `scripts/hygiene_checks.py privacy`, `scripts/commit_check.py` |

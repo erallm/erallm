@@ -6,8 +6,8 @@ This document is the release and compatibility contract for EraLLM (`erallm/eral
 
 EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR.MINOR.PATCH` at and after `1.0.0`) across all workspace Rust crates (`erallm`, `erallm-format`, `erallm-runtime`, `erallm-assets`, `erallm-tokenizer`, `erallm-metal`, `erallm-cuda`, `erallm-server`), Python packages (`erallm`, `erallm-format`, `erallm-quant`, `erallm-eval`), and Git tags (`v0.X.Y`).
 
-- Until `1.0.0`, **`0.MINOR` is the breaking digit** and **`0.x.PATCH` is a backwards-compatible fix**. Cargo's default caret requirement (`^0.1.0`) enforces this automatically (`>=0.1.0, <0.2.0`).
-- PyPI / PEP 440 resolvers do not treat `0.MINOR` as breaking automatically. Internal Python dependencies pin `erallm-format>=0.1.x,<0.2.0` (the current lockstep `0.1.x` release); downstream Python users on `0.x` should pin `~=0.1.0` or `<0.2.0`.
+- Until `1.0.0`, **`0.MINOR` is the breaking digit** and **`0.x.PATCH` is a backwards-compatible fix**. Cargo's default caret requirement (`^0.2.0`) enforces this automatically (`>=0.2.0, <0.3.0`).
+- PyPI / PEP 440 resolvers do not treat `0.MINOR` as breaking automatically. Internal Python dependencies pin `erallm-format>=0.2.0,<0.3.0` (the current lockstep `0.2.x` release); downstream Python users on `0.x` should pin `~=0.2.0` or `<0.3.0`.
 - **On-disk Checkpoint format (`erallm-checkpoint` v1) is versioned independently** from `0.x` software releases. Immutable **Codec** IDs (`trellis-w15`, `affine`, `raw`), the `trellis-w15` codebook digest (`37f72431`), and the `Q4PLES1` container magic are never mutated in place ([ADR-0003](docs/adr/0003-immutable-codec-identifiers.md)). Any published native v1 **Checkpoint** (`format_version: 1`) remains readable across `0.x` and `1.x` releases that support `format_version: 1`.
 
 ## What we consider breaking
@@ -56,8 +56,8 @@ Feature-based with a maximum gap of 6 weeks for merged user-visible fixes. Secur
 
 | Line | Status | Fixes | Supported until |
 |---|---|---|---|
-| `0.1.x` | current | all (bugs and security) | superseded by `0.2.0` |
-| `< 0.1.0` | unsupported | none | ended at `0.1.0` |
+| `0.2.x` | current | all (bugs and security) | superseded by `0.3.0` |
+| `< 0.2.0` | unsupported | none | ended at `0.2.0` |
 
 Issues reported against unsupported lines are closed with a link to this table unless they reproduce on the current supported line.
 
@@ -73,16 +73,16 @@ None during `0.x`: bug and security fixes ship as the next patch on the current 
 - Every deprecation is announced in `CHANGELOG.md`.
 - **Minimum window:** During `0.x`, deprecated items stay for at least one full `0.MINOR` release and at least 90 days before removal. Post-`1.0.0`, deprecated items stay for at least one `MINOR` release and 6 months before removal in the next `MAJOR` release.
 
-### Planned `v0.2.0` Deprecations
+### Active `0.2.x` Deprecations
 
-The following `0.1.x` surfaces are deprecated or scheduled for replacement in `v0.2.0`. Items marked `(warns in v0.1.3)` already emit stderr deprecation warnings; publishing this notice starts the 90-day `0.x` notice clock (removal occurs no earlier than 90 days and one full `0.MINOR` cycle after deprecation warnings land):
+The following `0.1.x` surfaces remain deprecated on the `0.2.x` line (removal occurs no earlier than 90 days and one full `0.MINOR` cycle after deprecation warnings landed, i.e., `>=0.3.0`):
 
-| Surface | Deprecated item | Planned `v0.2.0` replacement / behavior |
+| Surface | Deprecated item | Replacement / target behavior |
 |---|---|---|
-| `erallm` CLI (`run`, `serve`, `bench`) | `--max-seq <n>` (warns in `v0.1.3`) | Superseded by `--max-model-len <n>` (kept as compatibility alias during deprecation window). |
-| `erallm` CLI (`run`, `serve`, `bench`) | `--checkpoint <dir>` (warns in `v0.1.3`) | Positional `<MODEL>` argument (`erallm check --checkpoint <dir>` stays supported). |
-| `erallm serve` | `--served-name <id>` (warns in `v0.1.3`) | `--served-model-name <id>`. |
-| `erallm run` | Legacy defaults (`--prompt "Hello"` warns in `v0.1.3`; greedy `--temperature 0`, `--max-tokens 128`, fixed seed) | Require explicit prompt or stdin; inherit sampling defaults from checkpoint `generation_config.json` with unseeded random sampling and full-context generation budget. |
+| `erallm` CLI (`run`, `serve`, `bench`) | `--max-seq <n>` (warns since `v0.1.3`) | Superseded by `--max-model-len <n>` (kept as compatibility alias during deprecation window). |
+| `erallm` CLI (`run`, `serve`, `bench`) | `--checkpoint <dir>` (warns since `v0.1.3`) | Positional `<MODEL>` argument (`erallm check --checkpoint <dir>` stays supported). |
+| `erallm serve` | `--served-name <id>` (warns since `v0.1.3`) | `--served-model-name <id>`. |
+| `erallm run` | Legacy defaults (`--prompt "Hello"` warns since `v0.1.3`; greedy `--temperature 0`, `--max-tokens 128`, fixed seed) | Require explicit prompt or stdin; inherit sampling defaults from checkpoint `generation_config.json` with unseeded random sampling and full-context generation budget. |
 | `erallm` CLI | Uniform exit code `1` for all failures | Distinct structured exit codes separating CLI usage errors (`2`), runtime/checkpoint failures (`1`), and signal termination (`130`/`143`). |
 | `erallm-server` HTTP API | Integer HTTP status in `error.code` (e.g. `400`, `404`) | OpenAI-aligned string error codes (e.g. `"context_length_exceeded"`, `"invalid_request_error"`) or `null`. |
 | Python `erallm_format.__all__` | Internal codec and container wire constants (`TRELLIS_W15_TABLE`, `WINDOW_*`, `RATE_N_*`, `Q4PLES1_*`, `ALLOWED_*`, `MAX_RAGGED_GROUPS`, etc.) | Narrow top-level `erallm_format.__all__` to high-level checkpoint types, validators, and codec IDs; internal wire constants remain importable from explicit submodules. |
@@ -93,7 +93,7 @@ None (`v0.1.0` is the initial public release).
 
 ## Who can cut a release
 
-Today, GitHub releases are cut by organization maintainer `@Fanzzzd` via Git tags. Version bumps and `CHANGELOG.md` entries are managed through `.changesets/*.md` fragments and `scripts/release.py` (`check`, `status`, `prepare`), which atomically synchronize `Cargo.toml` (workspace and internal crate pins), all five `pyproject.toml` files, `CITATION.cff`, `CHANGELOG.md`, `Cargo.lock`, and `uv.lock`. Tagging `vX.Y.Z` triggers `.github/workflows/release-binaries.yml`, `.github/workflows/release-rust.yml`, and `.github/workflows/release-python.yml` to build and verify release tarballs on 0-GPU CI (macOS Metal `aarch64-apple-darwin` plus 0-GPU Linux `x86_64-unknown-linux-gnu-nocuda` and `aarch64-unknown-linux-gnu-nocuda`) with `SHA256SUMS.txt` and publish crates and Python wheels to crates.io and PyPI via CI OIDC Trusted Publishing (`docs/release_workflows/README.md`). Before `1.0.0`, EraLLM targets at least two release maintainers with phishing-resistant 2FA on GitHub, crates.io, and PyPI.
+Today, GitHub releases are cut by organization maintainer `@Fanzzzd` via Git tags. For the operational release, checkpoint publication, benchmark refresh, and website sync procedure, follow [docs/release_workflows/README.md](docs/release_workflows/README.md). Before `1.0.0`, EraLLM targets at least two release maintainers with phishing-resistant 2FA on GitHub, crates.io, and PyPI.
 
 ## Changes to this policy
 

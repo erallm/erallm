@@ -209,6 +209,13 @@ def parse_citation_version(text: str, label: str = "CITATION.cff") -> str:
     return _decode_yaml_scalar(fields["version"][2], "version", label)
 
 
+def parse_citation_date(text: str, label: str = "CITATION.cff") -> str:
+    fields = _parse_citation_top_level(text, label)
+    if "date-released" not in fields:
+        raise ValueError(f"{label}: missing `date-released:` field")
+    return _decode_yaml_scalar(fields["date-released"][2], "date-released", label)
+
+
 def plan_citation_edit(
     text: str, ver_s: str, release_date: str, label: str = "CITATION.cff"
 ) -> str:

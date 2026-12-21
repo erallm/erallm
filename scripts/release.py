@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """EraLLM lockstep version & changeset manager (Python 3.11+ stdlib only).
 
-Subcommands: check, status, check-pr, new, prepare (preflight + bump lockstep versions,
-CHANGELOG.md, and lockfiles), self-test.
+Subcommands: check, status, check-pr, new, prepare (atomic preflight + bump lockstep versions,
+managed public surfaces, CHANGELOG.md, and lockfiles), verify-live, self-test.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,8 +30,17 @@ from _release_parsers import (
 from _release_parsers import (
     replace_toml_section_once as _replace_toml_section_once,
 )
+from _release_pr_prep import stage_and_apply_prepare, verify_release_prep_pr
 from _release_selftest import run_self_test
+from _release_surfaces import (
+    MANAGED_SURFACE_FILES,
+    check_release_surfaces,
+    plan_surface_edits,
+    verify_live_release,
+)
 from commit_check import ALLOWED_SCOPES, BOT_AUTHORS, scan_privacy
+
+_LOCK_RUNNER: Callable[[list[str], Path], tuple[int, str]] | None = None
 
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -299,6 +309,7 @@ def _inspect_repo(
         errors.append("missing CHANGELOG.md")
     changesets, cs_errors = load_changesets(root)
     errors.extend(cs_errors)
+    errors.extend(check_release_surfaces(root, ws_ver))
     if expect_tag:
         if expect_tag.removeprefix("v") != str(ws_ver):
             errors.append(f"tag `{expect_tag}` does not match lockstep version `{ws_ver}`")
@@ -401,11 +412,9 @@ def render_changelog_section(
     return "\n".join(blocks).rstrip() + "\n"
 
 
-def _plan_changelog_edit(
-    root: Path, new_ver: SemVer, release_date: str, changesets: list[Changeset]
-) -> tuple[Path, str, str]:
-    cl_path = root / "CHANGELOG.md"
-    txt = cl_path.read_text(encoding="utf-8")
+def plan_changelog_text(
+    txt: str, new_ver: SemVer, release_date: str, changesets: list[Changeset]
+) -> tuple[str, str]:
     matches = list(re.finditer(r"^## \[Unreleased\]\s*$", txt, re.MULTILINE))
     if len(matches) != 1:
         raise ValueError(
@@ -420,6 +429,16 @@ def _plan_changelog_edit(
         new_ver, release_date, changesets, after[: nxt.start()] if nxt else after
     )
     new_txt = txt[: m.end()] + "\n\n" + section + ("\n" + after[nxt.start() :] if nxt else "")
+    return new_txt, section
+
+
+def _plan_changelog_edit(
+    root: Path, new_ver: SemVer, release_date: str, changesets: list[Changeset]
+) -> tuple[Path, str, str]:
+    cl_path = root / "CHANGELOG.md"
+    new_txt, section = plan_changelog_text(
+        cl_path.read_text(encoding="utf-8"), new_ver, release_date, changesets
+    )
     return cl_path, new_txt, section
 
 
@@ -529,6 +548,15 @@ def cmd_check_pr(args: argparse.Namespace) -> int:
         if f.startswith(".changesets/") and f.endswith(".md") and f != ".changesets/README.md"
     ]
     if not cs_hits:
+        if args.base and args.head and not args.changed_files:
+            prep_ok, prep_msg = verify_release_prep_pr(
+                sys.modules[__name__], root, args.base, args.head, changed
+            )
+            if prep_ok:
+                print(f"[changeset-pr] ok: {prep_msg}")
+                return 0
+            if prep_msg:
+                return _err(f"  FAIL: {prep_msg}")
         sample = ", ".join(code_hits[:5]) + ("..." if len(code_hits) > 5 else "")
         return _err(
             f"  FAIL: PR modifies release-tracked code ({sample}) without a `.changesets/<slug>.md` "
@@ -599,29 +627,61 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     planned = _plan_manifest_edits(root, target, release_date)
     cl_path, cl_txt, _ = _plan_changelog_edit(root, target, release_date, changesets)
     planned[cl_path] = cl_txt
+    planned.update(plan_surface_edits(root, target))
     if args.dry_run:
+        to_update = sorted(str(p.relative_to(root)) for p in planned)
+        if not args.no_lock:
+            for lock_name in ("Cargo.lock", "uv.lock"):
+                if lock_name not in to_update:
+                    to_update.append(lock_name)
         print(
             f"[release-prepare dry-run] {ver} -> {target} ({release_date})\n"
-            f"  Would update: Cargo.toml, {', '.join(PYPROJECT_FILES)}, CITATION.cff, CHANGELOG.md\n"
+            f"  Would update ({len(to_update)} files): {', '.join(to_update)}\n"
             f"  Would consume {len(changesets)} changeset(s): {[c.path.name for c in changesets]}"
         )
         return 0
-    for path, content in planned.items():
-        path.write_text(content, encoding="utf-8")
-    for cs in changesets:
-        cs.path.unlink()
-    if not args.no_lock:
-        for cmd in (["cargo", "metadata", "--format-version", "1"], ["uv", "lock"]):
-            proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True, check=False)
-            if proc.returncode != 0:
-                return _err(f"ERROR: `{' '.join(cmd)}` failed:\n{proc.stderr}")
+    ok, stage_errs = stage_and_apply_prepare(
+        sys.modules[__name__],
+        root,
+        planned,
+        changesets,
+        target,
+        run_locks=not args.no_lock,
+        lock_runner=_LOCK_RUNNER,
+    )
+    if not ok:
+        return _fail_errors(stage_errs)
     new_ver, post_errs = check_repo(root, expect_tag=f"v{target}")
     if post_errs:
         return _fail_errors(post_errs)
     print(
-        f"[release-prepare] ok: bumped {ver} -> {new_ver} ({release_date}), consumed {len(changesets)} changeset(s)"
+        f"[release-prepare] ok: bumped {ver} -> {new_ver} ({release_date}), "
+        f"updated {len(planned)} file(s) ({len(MANAGED_SURFACE_FILES)} public surfaces), "
+        f"consumed {len(changesets)} changeset(s)"
     )
     return 0
+
+
+def cmd_verify_live(args: argparse.Namespace) -> int:
+    root = Path(args.repo).resolve()
+    if args.version:
+        try:
+            ver_s = str(SemVer.parse(args.version))
+        except ValueError as exc:
+            return _err(f"ERROR: {exc}", 2)
+    else:
+        ws_ver, errs = _validate_cargo_toml((root / "Cargo.toml").read_text(encoding="utf-8"))
+        if ws_ver is None or errs:
+            return _fail_errors(errs)
+        ver_s = str(ws_ver)
+    receipt = verify_live_release(ver_s, timeout=args.timeout)
+    payload = json.dumps(receipt, indent=2)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload + "\n", encoding="utf-8")
+    print(payload)
+    return 0 if receipt["ok"] else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -653,12 +713,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_new.add_argument("--scope", action="append", default=[])
     for flag in ("--breaking", "--force"):
         p_new.add_argument(flag, action="store_true")
-    prep_h = "Preflight and bump lockstep versions and CHANGELOG.md"
+    prep_h = "Atomically stage, verify, and bump lockstep versions, surfaces, and CHANGELOG.md"
     p_prep = _sp("prepare", prep_h, cmd_prepare, repo="opt")
     for opt in ("--version", "--date"):
         p_prep.add_argument(opt, default="")
     for flag in ("--dry-run", "--no-lock"):
         p_prep.add_argument(flag, action="store_true")
+
+    p_live = _sp(
+        "verify-live",
+        "Verify live GitHub Release, crates.io, PyPI, erallm.dev, and org profile",
+        cmd_verify_live,
+        repo="opt",
+    )
+    p_live.add_argument("--version", default="")
+    p_live.add_argument("--timeout", type=float, default=15.0)
+    p_live.add_argument("--out", default="")
 
     def _run_st(_: argparse.Namespace) -> int:
         return run_self_test(sys.modules[__name__])

@@ -37,7 +37,7 @@ jobs:
         with:
           python-version: "3.12"
       - id: ver
-        name: Validate lockstep version and optional tag match
+        name: Validate lockstep version, surfaces, and optional tag match
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             python3 scripts/release.py check . --expect-tag "${GITHUB_REF_NAME}"
@@ -46,6 +46,9 @@ jobs:
             python3 scripts/release.py check .
             ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           fi
+          python3 scripts/surface_checks.py commands --check .
+          python3 scripts/surface_checks.py terms .
+          python3 scripts/metrics_checks.py check .
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
 
   build:

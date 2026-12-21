@@ -47,6 +47,13 @@ done
 "$PY" scripts/surface_checks.py commands --check "$ROOT"
 "$PY" scripts/surface_checks.py terms "$ROOT"
 "$PY" scripts/metrics_checks.py check "$ROOT"
+"$PY" scripts/release.py self-test
+"$PY" scripts/surface_checks.py self-test
+"$PY" scripts/metrics_checks.py self-test
+if [[ -d "$ROOT/website/dist/client" ]]; then
+  "$PY" scripts/surface_checks.py site-commands "$ROOT/website/dist/client" --lock "$ROOT/docs/contract/commands.lock"
+  "$PY" scripts/surface_checks.py site-content "$ROOT/website/dist/client" --repo "$ROOT"
+fi
 
 # 3. Rust formatting
 cargo fmt --all -- --check
@@ -103,9 +110,6 @@ fi
 "$PY" scripts/hygiene_checks.py dag "$ROOT"
 "$PY" scripts/hygiene_checks.py self-test "$ROOT"
 "$PY" scripts/commit_check.py --self-test
-"$PY" scripts/release.py self-test
-"$PY" scripts/surface_checks.py self-test
-"$PY" scripts/metrics_checks.py self-test
 
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p erallm-cuda --features cuda --all-targets -- -D warnings
