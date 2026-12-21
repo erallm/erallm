@@ -1,8 +1,8 @@
 //! ADR-0003 Metal Wave 2/6A prefill toggles, chunk planning, and scratch sizing (0-GPU testable).
 //!
-//! `backend::prefill_auto` resolves `MOE_HALF`, `PF_MOE2048`, and adaptive `PREFILL_M = 1024` to
-//! `Auto` default-on on eligible STQ checkpoints (low-level `Wave2Cfg`/`Wave6aCfg` stay off unless enabled):
-//! - `ERALLM_METAL_PREFILL_M` (unset -> `1024` under `prefill_auto`, else `--prefill-m`): `1..=PREFILL_M_MAX` (`4096`).
+//! `backend::prefill_auto` resolves `MOE_HALF`, `PF_MOE2048`, and adaptive `PREFILL_M` (up to `1024`
+//! when unset, no explicit `--prefill-m` is given, and device/allocation checks pass; low-level `Wave2Cfg`/`Wave6aCfg` stay off unless enabled):
+//! - `ERALLM_METAL_PREFILL_M` (unset -> `prefill_auto` subject to `--prefill-m` and device/allocation checks): `1..=PREFILL_M_MAX` (`4096`).
 //! - `ERALLM_METAL_PREFILL_MOE_HALF` (`auto` default-on on STQ; `0`/`1`): FP16 MoE inputs + `half` MoE MMA.
 //! - `ERALLM_METAL_PREFILL_UNPACK_K6` (opt-in, `0`): unpack-once K6 FP16 dense GEMM for `M >= 256`.
 //! - `ERALLM_METAL_TAIL_MERGE_MAX` (opt-in, `0`): merge a final tail `<= N` (`N <= 512`) into previous chunk.

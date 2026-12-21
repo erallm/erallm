@@ -503,6 +503,23 @@ def test_rejects_q4ples1_boundary_corruption(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="total_rows"):
         validate_q4ples1_file(ple_path, replace(ple_spec, total_rows=ple_spec.total_rows + 1))
 
+    # 5. Matched u64::MAX header/descriptor size overflow and negative/out-of-range descriptors.
+    u64_max = (1 << 64) - 1
+    ovf_buf = bytearray(orig)
+    struct.pack_into("<Q", ovf_buf, 24, u64_max)
+    ple_path.write_bytes(bytes(ovf_buf))
+    with pytest.raises(ValueError, match=r"offsets|file size|overflow"):
+        validate_q4ples1_file(ple_path, replace(ple_spec, total_rows=u64_max))
+    ple_path.write_bytes(orig)
+    for bad_kw in (
+        {"version": -1},
+        {"code_bits": -8},
+        {"total_rows": -1},
+        {"total_rows": u64_max + 1},
+    ):
+        with pytest.raises(ValueError):
+            validate_q4ples1_file(ple_path, replace(ple_spec, **bad_kw))
+
 
 def test_rejects_trailing_and_double_slash_paths(tmp_path: Path) -> None:
     ckpt, manifest = _build_valid_moe_ckpt(tmp_path / "slash_paths")

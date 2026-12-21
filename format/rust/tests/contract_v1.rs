@@ -664,12 +664,19 @@ fn rejects_q4ples1_boundary_corruption() {
     fs::write(&ple_path, &bad_rows).expect("write bad rows");
     assert_err(validate_q4ples1_file(&ple_path, &ple_spec), "total_rows");
     fs::write(&ple_path, &orig).expect("restore");
-    let mut bad_rows_spec = ple_spec;
+    let mut bad_rows_spec = ple_spec.clone();
     bad_rows_spec.total_rows += 1;
     assert_err(
         validate_q4ples1_file(&ple_path, &bad_rows_spec),
         "total_rows",
     );
+    // 5. Matched u64::MAX header/descriptor overflow must fail closed.
+    let mut ovf = orig;
+    ovf[24..32].copy_from_slice(&u64::MAX.to_le_bytes());
+    fs::write(&ple_path, &ovf).expect("write ovf");
+    let mut ovf_spec = ple_spec;
+    ovf_spec.total_rows = u64::MAX;
+    assert_err(validate_q4ples1_file(&ple_path, &ovf_spec), "overflow");
 }
 
 #[test]

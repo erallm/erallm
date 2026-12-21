@@ -349,7 +349,13 @@ def test_paired_bootstrap_validation_rejects_invalid_inputs() -> None:
     with pytest.raises(ValueError, match="zero or non-finite reference mean"):
         paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([0.0, 1.0]), n_boot=200, seed=42)
 
-    # Overflowing finite inputs and invalid seed in paired_bootstrap_diff.
+    # Overflowing finite inputs, complex inputs, and invalid seed in paired_bootstrap_diff.
+    with pytest.raises(ValueError, match="real numeric"):
+        paired_bootstrap_diff(np.array([complex(1.0, float("nan"))]), [1.0])
+    with pytest.raises(ValueError, match="real numeric"):
+        paired_bootstrap_diff(
+            np.array([np.complex128(complex(1.0, float("nan")))], dtype=object), [1.0]
+        )
     with pytest.raises(ValueError, match="non-finite"):
         paired_bootstrap_diff(np.array([1e308, 1e308]), np.array([-1e308, -1e308]))
     with pytest.raises(ValueError, match="seed"):

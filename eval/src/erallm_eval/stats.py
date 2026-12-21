@@ -83,7 +83,12 @@ def _to_1d_float(
     values: Sequence[float | int | bool] | np.ndarray,
     label: str,
 ) -> np.ndarray:
-    arr = np.asarray(values, dtype=np.float64)
+    raw = np.asarray(values)
+    if np.iscomplexobj(raw) or (
+        raw.dtype == object and any(isinstance(x, (complex, np.complexfloating)) for x in raw.flat)
+    ):
+        raise ValueError(f"{label} must contain real numeric values, not complex")
+    arr = np.asarray(raw, dtype=np.float64)
     if arr.ndim != 1 or arr.size == 0:
         raise ValueError(f"{label} must be a non-empty 1D array")
     if not np.all(np.isfinite(arr)):
