@@ -205,22 +205,16 @@ void ErallmCudaEngine::stq_prefill_gemm_prepped(const StqMatrixGpu& smat, float*
   uint16_t* x_prep_f16 = arena_ptr<uint16_t>(ab, L.stq_x_prep_off);
   float* row_scales = arena_ptr<float>(ab, L.stq_row_scales_off);
 
-  // Hybrid dispatch: fused STQ-MMA direct (zero FP16 weight unpack) for T < 256 or wide matrices;
-  // arena-backed cuBLAS FP16 TN GEMM for large T >= 256 when matrix fits in `prefill_v_f16`.
-  // Opt-in (default OFF): ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T=1 keeps every T on the fused path
-  // (SM80+ device and image required, else cudaErrorUnsupportedPtxVersion; never cuBLAS);
-  // ERALLM_CUDA_TRELLIS_PREFILL_V2=1/2 selects the cp.async+ldmatrix v2 kernel (else v1).
-  bool dense_fused_all_t = false;
-  chk_cuda(
-      trellis::trellis_dense_fused_all_t(kernel_env.trellis_dense_fused_all_t, &dense_fused_all_t),
-      "trellis_dense_fused_all_t");
-  if (T < 256u || dense_fused_all_t || static_cast<size_t>(K) * N > prefill_v_f16.count()) {
-    int v2_mode = 0;
-    chk_cuda(trellis::trellis_prefill_v2_mode(kernel_env.trellis_prefill_v2, &v2_mode),
-             "trellis_prefill_v2_mode");
+  // Hybrid dispatch: fused STQ-MMA direct (zero FP16 weight unpack) for T < 256, when
+  // `trellis_dense_fused_all_t_on` is active (Auto on SM80+ with v2 prefill, or explicit `=1`), or
+  // for wide matrices; arena-backed cuBLAS FP16 TN GEMM for large T >= 256 when dense-fused is off
+  // and the matrix fits in `prefill_v_f16`. `trellis_prefill_v2_mode_on` (resolved once at init)
+  // selects v2 cp.async+ldmatrix (1 = FP32-acc, 2 = FP16-acc) vs v1 (0).
+  if (T < 256u || trellis_dense_fused_all_t_on ||
+      static_cast<size_t>(K) * N > prefill_v_f16.count()) {
     chk_cuda(trellis::launch_trellis_dense_mma_prefill_v2(
-                 v2_mode, smat.rate_n, x_prep_f16, row_scales, smat.trellis_u32.ptr(),
-                 smat.svh_f16.ptr(), y_out, T, K, N, stream),
+                 trellis_prefill_v2_mode_on, smat.rate_n, x_prep_f16, row_scales,
+                 smat.trellis_u32.ptr(), smat.svh_f16.ptr(), y_out, T, K, N, stream),
              "launch_trellis_dense_mma_prefill");
     return;
   }

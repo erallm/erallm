@@ -41,6 +41,8 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
       env.cuda_graph;       // profiling selects eager; explicit GRAPH=1 + PROFILE=1 was rejected
   qsa_v2_on = false;        // resolved via `w6pre::resolve_qsa_v2_init` after device selection
   kernel_env = env.kernel;  // stored per engine, passed explicitly to kernels (no env cache)
+  trellis_prefill_v2_mode_on = 0;        // resolved via `w6pre::resolve_trellis_prefill_v2_init`
+  trellis_dense_fused_all_t_on = false;  // resolved via `w6pre::resolve_trellis_dense_fused_init`
   wave5_l2_stream_on = env.wave5_l2_stream;
   wave5_hc_splitk_on = env.wave5_hc_splitk;
   wave5_hc_prefill_on = env.wave5_hc_prefill;
@@ -82,18 +84,36 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
              env.qsa_v2 == w6env::Tri::On ? "ERALLM_CUDA_QSA_V2=1 (SM80+ BF16 MMA)"
                                           : "ERALLM_CUDA_QSA_V2=auto (SM80+ BF16 MMA probe)");
   }
-  // Wave 2A / 2B explicit opt-ins (`ERALLM_CUDA_GDN_CHUNK_PF=1`, `ERALLM_CUDA_TRELLIS_PREFILL_V2=1|2`,
-  // `ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T=1`) need SM80+ kernels and device: fail engine init, not the first
-  // prefill. Each probe makes 0 CUDA calls when its env var is unset / 0.
+  // Wave 2A (`ERALLM_CUDA_GDN_CHUNK_PF`, withdrawn) + Wave 2B prefill routing resolved once at init:
+  // - `ERALLM_CUDA_TRELLIS_PREFILL_V2`: Auto (default) -> mode 1 (v2 FP32-acc) on SM80+, clean v1
+  //   fallback on pre-SM80/sm_75 image; `0` -> v1 with 0 probes; `1|2` -> fail-closed SM80+.
+  // - `ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T`: Auto (default) -> OFF with 0 probes when prefill v2
+  //   resolved to mode 0 (avoids v1 dense-fused regression), else probes SM80+; `0` -> OFF with 0
+  //   probes; `1` -> fail-closed SM80+ (authoritative even when `ERALLM_CUDA_TRELLIS_PREFILL_V2=0`).
   {
     bool wave2_on = false;
-    int pv2_mode = 0;
     chk_cuda(q4pre::gdn_chunk_runtime_ready(kernel_env.gdn_chunk_pf, &wave2_on),
              "ERALLM_CUDA_GDN_CHUNK_PF=1 (SM80+)");
-    chk_cuda(trellis::trellis_prefill_v2_mode(kernel_env.trellis_prefill_v2, &pv2_mode),
-             "ERALLM_CUDA_TRELLIS_PREFILL_V2 (SM80+)");
-    chk_cuda(trellis::trellis_dense_fused_all_t(kernel_env.trellis_dense_fused_all_t, &wave2_on),
-             "ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T=1 (SM80+)");
+    const int pv2_err = w6pre::resolve_trellis_prefill_v2_init(
+        kernel_env.trellis_prefill_v2,
+        [](int req_mode, int* out) {
+          return static_cast<int>(trellis::trellis_prefill_v2_mode(req_mode, out));
+        },
+        [](bool* ok) { return static_cast<int>(trellis::probe_trellis_prefill_v2_sm80(ok)); },
+        &trellis_prefill_v2_mode_on);
+    chk_cuda(static_cast<cudaError_t>(pv2_err),
+             kernel_env.trellis_prefill_v2 == w6env::PrefillV2Cfg::Auto
+                 ? "ERALLM_CUDA_TRELLIS_PREFILL_V2=auto (SM80+ probe)"
+                 : "ERALLM_CUDA_TRELLIS_PREFILL_V2 (SM80+)");
+    const int df_err = w6pre::resolve_trellis_dense_fused_init(
+        kernel_env.trellis_dense_fused_all_t, trellis_prefill_v2_mode_on,
+        [](bool* out) { return static_cast<int>(trellis::trellis_dense_fused_all_t(true, out)); },
+        [](bool* ok) { return static_cast<int>(trellis::probe_trellis_dense_fused_sm80(ok)); },
+        &trellis_dense_fused_all_t_on);
+    chk_cuda(static_cast<cudaError_t>(df_err),
+             kernel_env.trellis_dense_fused_all_t == w6env::Tri::On
+                 ? "ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T=1 (SM80+)"
+                 : "ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T=auto (SM80+ probe)");
   }
   if (wave5_l2_stream_on)
     chk_cuda(w5::require_l2_stream("engine init"), "ERALLM_CUDA_WAVE5_L2_STREAM=1 (SM80+)");

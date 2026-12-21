@@ -1,4 +1,4 @@
-// TRELLIS STQ-MMA Prefill v2 (Wave 2B, opt-in via ERALLM_CUDA_TRELLIS_PREFILL_V2, default OFF):
+// TRELLIS STQ-MMA Prefill v2 (Wave 2B, Auto on SM80+ via ERALLM_CUDA_TRELLIS_PREFILL_V2):
 // 3-stage cp.async ring (A FP16 + trellis u32), XOR-swizzled ldmatrix.x4 A fragments,
 // TILE_K=32 (one __syncthreads per 32 K), adaptive M-tiles for short MoE tiles, and an optional
 // FP16-accumulate MMA (folded into FP32 every K=32 stage). Reuses v1 route/prep/SwiGLU kernels.
@@ -334,9 +334,15 @@ __global__ __launch_bounds__(256, 2) void k_trellis_dense_mma_prefill_v2(
 }
 
 // =============================================================================
-// 4. Host: env toggles (default OFF) + per-device capability gate + launch wrappers.
+// 4. Host: per-device SM80+ capability probe/gate (shared caches) + launch wrappers.
 // =============================================================================
 namespace {
+
+// Per-device SM80+ hardware/image capability verdicts (0 = uncached, 1 = supported, 2 = unsupported);
+// shared between silent Auto probes (`probe_*`) and explicit fail-closed gates (`require_*`).
+// Never holds env state.
+std::atomic<int> v2_cache[64];
+std::atomic<int> v1_cache[64];
 
 // cc_major >= 8 AND the loaded kernel image was built for >= sm_80 (guards `-arch=sm_75` PTX JIT
 // onto newer GPUs, where v1 omits MMA and v2 emits `__trap()`). Propagates any CUDA query failure
@@ -361,6 +367,18 @@ cudaError_t probe_sm80_mma(int dev, const void* kernel_ptr, std::atomic<int> (&c
   return static_cast<cudaError_t>(err);
 }
 
+// Silent SM80+ probe for the current CUDA device: validates `out_ok`, zeroes `*out_ok` before
+// querying, and propagates `cudaGetDevice` / `probe_sm80_mma` errors uncached.
+cudaError_t probe_current_dev_sm80(const void* kernel_ptr, std::atomic<int> (&cache)[64],
+                                   bool* out_ok) {
+  if (out_ok == nullptr) return cudaErrorInvalidValue;
+  *out_ok = false;
+  int dev = 0;
+  const cudaError_t e = cudaGetDevice(&dev);
+  if (e != cudaSuccess) return e;
+  return probe_sm80_mma(dev, kernel_ptr, cache, out_ok);
+}
+
 // Explicit opt-in gate shared by both toggles: 0 CUDA calls when off; query errors pass through uncached
 // and silent; a completed "unsupported" verdict prints one stderr line and returns
 // cudaErrorUnsupportedPtxVersion (no silent fallback to v1 / cuBLAS).
@@ -370,10 +388,7 @@ cudaError_t require_sm80_image(bool opted_in, const char* what, const void* kern
   const int rc = wave2ff::require_sm80_opt_in(
       opted_in,
       [kernel_ptr, &cache](bool* ok) -> int {
-        int dev = 0;
-        const cudaError_t e = cudaGetDevice(&dev);
-        if (e != cudaSuccess) return static_cast<int>(e);
-        return static_cast<int>(probe_sm80_mma(dev, kernel_ptr, cache, ok));
+        return static_cast<int>(probe_current_dev_sm80(kernel_ptr, cache, ok));
       },
       out_on, &log_unsupported);
   if (log_unsupported) {
@@ -385,13 +400,21 @@ cudaError_t require_sm80_image(bool opted_in, const char* what, const void* kern
 
 }  // namespace
 
-// `env_mode` / `env_on` come from the calling engine's `kernel_env` (parsed strictly at its init): no env read here.
+cudaError_t probe_trellis_prefill_v2_sm80(bool* out_ok) {
+  return probe_current_dev_sm80(
+      reinterpret_cast<const void*>(k_trellis_dense_mma_prefill_v2<64u, false>), v2_cache, out_ok);
+}
+
+cudaError_t probe_trellis_dense_fused_sm80(bool* out_ok) {
+  return probe_current_dev_sm80(trellis_dense_v1_kernel_ptr(), v1_cache, out_ok);
+}
+
+// `env_mode` / `env_on` come from the calling engine's resolved/explicit request: no env read here.
 cudaError_t trellis_prefill_v2_mode(int env_mode, int* out_mode) {
   if (out_mode == nullptr || env_mode < 0 || env_mode > 2) return cudaErrorInvalidValue;
   *out_mode = 0;
   static const char* const what[3] = {"", "ERALLM_CUDA_TRELLIS_PREFILL_V2=1",
                                       "ERALLM_CUDA_TRELLIS_PREFILL_V2=2"};
-  static std::atomic<int> v2_cache[64];
   bool on = false;
   const cudaError_t err = require_sm80_image(
       env_mode != 0, what[env_mode],
@@ -404,7 +427,6 @@ cudaError_t trellis_prefill_v2_mode(int env_mode, int* out_mode) {
 cudaError_t trellis_dense_fused_all_t(bool env_on, bool* out_on) {
   if (out_on == nullptr) return cudaErrorInvalidValue;
   *out_on = false;
-  static std::atomic<int> v1_cache[64];  // per-device hardware capability verdicts, never env state
   return require_sm80_image(env_on, "ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T=1",
                             trellis_dense_v1_kernel_ptr(), v1_cache, out_on);
 }

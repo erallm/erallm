@@ -51,6 +51,21 @@ inline Tri parse_tri01(const char* name, const char* v) {
   return parse_flag01(name, v) ? Tri::On : Tri::Off;
 }
 
+// Quad-state switch for `ERALLM_CUDA_TRELLIS_PREFILL_V2`: unset / "" -> Auto (v2 FP32-acc on
+// SM80+, clean v1 fallback on pre-SM80/sm_75 image), "0" -> Off (v1, 0 probes), "1" -> V2Fp32
+// (fail-closed SM80+), "2" -> V2Fp16Acc (fail-closed SM80+); anything else throws.
+enum class PrefillV2Cfg : uint8_t { Auto, Off, V2Fp32, V2Fp16Acc };
+inline PrefillV2Cfg parse_prefill_v2_cfg(const char* name, const char* v) {
+  if (v == nullptr || v[0] == '\0') return PrefillV2Cfg::Auto;
+  if (v[1] == '\0') {
+    if (v[0] == '0') return PrefillV2Cfg::Off;
+    if (v[0] == '1') return PrefillV2Cfg::V2Fp32;
+    if (v[0] == '2') return PrefillV2Cfg::V2Fp16Acc;
+  }
+  throw std::runtime_error(std::string(name) +
+                           " must be unset, empty, \"0\", \"1\" or \"2\" (got \"" + v + "\")");
+}
+
 // Strict single-digit mode: unset / "" -> 0, "0".."max_v" -> value, anything else throws.
 inline int parse_mode_strict(const char* name, const char* v, int max_v) {
   if (v == nullptr || v[0] == '\0') return 0;
@@ -64,18 +79,19 @@ inline int parse_mode_strict(const char* name, const char* v, int max_v) {
 // a later engine never inherits an earlier engine's settings. ERALLM_CUDA_GDN_CHUNK_PF / ERALLM_CUDA_SMALLM_V2 are
 // withdrawn (init rejects any value but unset / "" / "0"), so their routing inputs are always OFF.
 struct KernelEnv {
-  int trellis_prefill_v2 = 0;              // ERALLM_CUDA_TRELLIS_PREFILL_V2: 0 (v1) | 1 | 2
-  bool trellis_dense_fused_all_t = false;  // ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T: strict 0 | 1
-  bool qsa_mma = true;                     // ERALLM_CUDA_QSA_MMA: strict 0 | 1, default ON
-  bool gdn_chunk_pf = false;               // withdrawn
-  int smallm_v2 = 0;                       // withdrawn
+  PrefillV2Cfg trellis_prefill_v2 =
+      PrefillV2Cfg::Auto;  // ERALLM_CUDA_TRELLIS_PREFILL_V2: Auto | 0 (v1) | 1 | 2
+  Tri trellis_dense_fused_all_t = Tri::Auto;  // ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T: Auto | 0 | 1
+  bool qsa_mma = true;                        // ERALLM_CUDA_QSA_MMA: strict 0 | 1, default ON
+  bool gdn_chunk_pf = false;                  // withdrawn
+  int smallm_v2 = 0;                          // withdrawn
 };
 inline KernelEnv parse_kernel_env(const char* prefill_v2, const char* dense_fused_all_t,
                                   const char* qsa_mma) {
   KernelEnv k;
-  k.trellis_prefill_v2 = parse_mode_strict("ERALLM_CUDA_TRELLIS_PREFILL_V2", prefill_v2, 2);
+  k.trellis_prefill_v2 = parse_prefill_v2_cfg("ERALLM_CUDA_TRELLIS_PREFILL_V2", prefill_v2);
   k.trellis_dense_fused_all_t =
-      parse_flag01("ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T", dense_fused_all_t);
+      parse_tri01("ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T", dense_fused_all_t);
   k.qsa_mma = parse_flag01_default("ERALLM_CUDA_QSA_MMA", qsa_mma, true);
   return k;
 }

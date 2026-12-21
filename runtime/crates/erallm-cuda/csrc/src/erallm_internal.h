@@ -241,18 +241,26 @@ cudaError_t launch_trellis_moe_swiglu_h128_in(const float* y_gate_f32, const flo
                                               float* sc_dn, uint32_t max_tiles, uint32_t I,
                                               cudaStream_t stream);
 
-// Wave 2B STQ-MMA prefill v2 (trellis_mma_prefill_v2.cu). All paths default OFF; explicit opt-ins fail fast.
+// Wave 2B STQ-MMA prefill v2 (trellis_mma_prefill_v2.cu). Engine init defaults both
+// `ERALLM_CUDA_TRELLIS_PREFILL_V2` and `ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T` to Auto (SM80+);
+// explicit opt-ins fail fast (`trellis_prefill_v2_mode`, `trellis_dense_fused_all_t`) while Auto
+// uses the silent capability probes (`probe_trellis_prefill_v2_sm80`,
+// `probe_trellis_dense_fused_sm80`) sharing the same per-device capability caches.
 // `trellis_dense_v1_kernel_ptr()`: address of the v1 dense MMA kernel for image capability probing.
-// `trellis_prefill_v2_mode(env_mode, out_mode)`: the engine's ERALLM_CUDA_TRELLIS_PREFILL_V2 (`kernel_env`) = 0 (v1) |
-// 1 (v2 FP32-acc) | 2 (v2 FP16-acc folded to FP32 per K=32); any other `env_mode` -> cudaErrorInvalidValue.
-// `trellis_dense_fused_all_t(env_on, out_on)`: ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T = 1 routes all T >= 2 dense
-// prefill through the fused MMA kernel; default 0. Opted in (1 | 2 / 1), the device must have cc_major >= 8
-// and the loaded v2 / v1 image ptx + binary >= sm_80, else one stderr line + cudaErrorUnsupportedPtxVersion
-// (`wave2ff::require_sm80_opt_in`, never v1 / cuBLAS). 0 CUDA calls when unset / 0; CUDA query errors
-// propagate uncleared and uncached; only completed capability verdicts are cached.
+// `probe_trellis_prefill_v2_sm80(out_ok)` / `probe_trellis_dense_fused_sm80(out_ok)`: silent SM80+
+// device + loaded kernel image probe (`*out_ok = false` on pre-SM80/sm_75 image with cudaSuccess;
+// raw CUDA query errors propagate uncleared and uncached; null `out_ok` -> cudaErrorInvalidValue).
+// `trellis_prefill_v2_mode(env_mode, out_mode)`: explicit mode 0 (v1) | 1 (v2 FP32-acc) | 2 (v2
+// FP16-acc folded to FP32 per K=32); any other `env_mode` -> cudaErrorInvalidValue.
+// `trellis_dense_fused_all_t(env_on, out_on)`: explicit 1 routes all T >= 2 dense prefill through
+// the fused MMA kernel; 0 -> off with 0 CUDA calls. When opted in (1 | 2 / true), the device must
+// have cc_major >= 8 and the loaded v2 / v1 image ptx + binary >= sm_80, else one stderr line +
+// cudaErrorUnsupportedPtxVersion (`wave2ff::require_sm80_opt_in`, never v1 / cuBLAS).
 // The v2 launchers forward mode 0 to v1 unchanged; mode 1 | 2 with a bad shape or a null / misaligned
 // pointer, or any other mode, returns cudaErrorInvalidValue (`wave2ff::pv2_launch_route`).
 const void* trellis_dense_v1_kernel_ptr();
+cudaError_t probe_trellis_prefill_v2_sm80(bool* out_ok);
+cudaError_t probe_trellis_dense_fused_sm80(bool* out_ok);
 cudaError_t trellis_prefill_v2_mode(int env_mode, int* out_mode);
 cudaError_t trellis_dense_fused_all_t(bool env_on, bool* out_on);
 

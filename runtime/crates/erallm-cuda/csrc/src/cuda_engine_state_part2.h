@@ -242,6 +242,10 @@ struct ErallmCudaEngine {
   bool wave5_hc_splitk_on = false;  // `ERALLM_CUDA_WAVE5_HC_SPLITK` (default OFF, SM80+ when ON)
   w6env::KernelEnv
       kernel_env;  // kernel-routing toggles, strict parse per engine init (wave6_env.h)
+  int trellis_prefill_v2_mode_on =
+      0;  // resolved from `ERALLM_CUDA_TRELLIS_PREFILL_V2` (`Auto` -> 1 on SM80+, 0 on pre-SM80)
+  bool trellis_dense_fused_all_t_on =
+      false;  // resolved from `ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T` (`Auto` coupled to v2)
 
   ErallmCudaModelConfig cfg{};
   void* host_ctx = nullptr;

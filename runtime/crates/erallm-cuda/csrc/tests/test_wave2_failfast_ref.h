@@ -10,12 +10,14 @@
 // clang-format off
 #include "cuda_engine_arena.h"
 #include "wave2_failfast.h"
+#include "wave6_preflight.h"
 
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 // clang-format on
 
 namespace wave2ff_test {
@@ -244,11 +246,259 @@ inline bool test_pv2_launch_route() {
   return true;
 }
 
+inline bool test_prefill_v2_and_dense_fused_auto_init() {
+  using w6env::PrefillV2Cfg;
+  using w6env::Tri;
+
+  // 1. `parse_prefill_v2_cfg`: unset / "" -> Auto, "0" -> Off, "1" -> V2Fp32, "2" -> V2Fp16Acc,
+  //    anything else throws mentioning both env name and invalid value.
+  W2FF_REQUIRE(w6env::parse_prefill_v2_cfg("ERALLM_CUDA_TRELLIS_PREFILL_V2", nullptr) ==
+               PrefillV2Cfg::Auto);
+  W2FF_REQUIRE(w6env::parse_prefill_v2_cfg("ERALLM_CUDA_TRELLIS_PREFILL_V2", "") ==
+               PrefillV2Cfg::Auto);
+  W2FF_REQUIRE(w6env::parse_prefill_v2_cfg("ERALLM_CUDA_TRELLIS_PREFILL_V2", "0") ==
+               PrefillV2Cfg::Off);
+  W2FF_REQUIRE(w6env::parse_prefill_v2_cfg("ERALLM_CUDA_TRELLIS_PREFILL_V2", "1") ==
+               PrefillV2Cfg::V2Fp32);
+  W2FF_REQUIRE(w6env::parse_prefill_v2_cfg("ERALLM_CUDA_TRELLIS_PREFILL_V2", "2") ==
+               PrefillV2Cfg::V2Fp16Acc);
+  for (const char* bad : {"3", "-1", "10", "auto", "true", " 1"}) {
+    bool threw_with_ctx = false;
+    try {
+      (void)w6env::parse_prefill_v2_cfg("ERALLM_CUDA_TRELLIS_PREFILL_V2", bad);
+    } catch (const std::runtime_error& e) {
+      threw_with_ctx = std::strstr(e.what(), "ERALLM_CUDA_TRELLIS_PREFILL_V2") != nullptr &&
+                       std::strstr(e.what(), bad) != nullptr;
+    }
+    W2FF_REQUIRE(threw_with_ctx);
+  }
+
+  // 2. Exhaustive matrix for `resolve_trellis_prefill_v2_init` and `resolve_trellis_dense_fused_init`.
+  int pv2_req_n = 0, pv2_prb_n = 0, df_req_n = 0, df_prb_n = 0;
+  auto pv2_req_ok = [&](int m, int* out) {
+    ++pv2_req_n;
+    *out = m;
+    return 0;
+  };
+  auto pv2_req_222 = [&](int, int* out) {
+    ++pv2_req_n;
+    *out = 0;
+    return wave2ff::kCudaErrorUnsupportedPtxVersion;
+  };
+  auto pv2_req_err = [&](int, int* out) {
+    ++pv2_req_n;
+    *out = 99;  // resolver must keep caller out_mode = 0 on error
+    return 35;
+  };
+  auto pv2_prb_yes = [&](bool* ok) {
+    ++pv2_prb_n;
+    *ok = true;
+    return 0;
+  };
+  auto pv2_prb_no = [&](bool* ok) {
+    ++pv2_prb_n;
+    *ok = false;
+    return 0;
+  };
+  auto pv2_prb_err = [&](bool* ok) {
+    ++pv2_prb_n;
+    *ok = true;
+    return 700;
+  };
+  auto df_req_ok = [&](bool* out) {
+    ++df_req_n;
+    *out = true;
+    return 0;
+  };
+  auto df_req_222 = [&](bool* out) {
+    ++df_req_n;
+    *out = false;
+    return wave2ff::kCudaErrorUnsupportedPtxVersion;
+  };
+  auto df_req_err = [&](bool* out) {
+    ++df_req_n;
+    *out = true;
+    return 35;
+  };
+  auto df_prb_yes = [&](bool* ok) {
+    ++df_prb_n;
+    *ok = true;
+    return 0;
+  };
+  auto df_prb_no = [&](bool* ok) {
+    ++df_prb_n;
+    *ok = false;
+    return 0;
+  };
+  auto df_prb_err = [&](bool* ok) {
+    ++df_prb_n;
+    *ok = true;
+    return 700;
+  };
+
+  int mode = -1;
+  bool dense_on = true;
+
+  // Null output pointers rejected with cudaErrorInvalidValue and 0 calls.
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(PrefillV2Cfg::Auto, pv2_req_ok, pv2_prb_yes,
+                                                      nullptr) == wave2ff::kCudaErrorInvalidValue &&
+               pv2_req_n == 0 && pv2_prb_n == 0);
+  W2FF_REQUIRE(
+      w6pre::resolve_trellis_dense_fused_init(Tri::Auto, 1, df_req_ok, df_prb_yes, nullptr) ==
+          wave2ff::kCudaErrorInvalidValue &&
+      df_req_n == 0 && df_prb_n == 0);
+
+  // Auto on SM80+: pv2 -> mode 1, dense -> true.
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(PrefillV2Cfg::Auto, pv2_req_222, pv2_prb_yes,
+                                                      &mode) == 0 &&
+               mode == 1 && pv2_req_n == 0 && pv2_prb_n == 1);
+  W2FF_REQUIRE(w6pre::resolve_trellis_dense_fused_init(Tri::Auto, mode, df_req_222, df_prb_yes,
+                                                       &dense_on) == 0 &&
+               dense_on && df_req_n == 0 && df_prb_n == 1);
+
+  // Auto on pre-SM80 / sm_75 image: pv2 -> clean mode 0; dense Auto -> false with 0 dense probes.
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(PrefillV2Cfg::Auto, pv2_req_222, pv2_prb_no,
+                                                      &mode) == 0 &&
+               mode == 0 && pv2_req_n == 0 && pv2_prb_n == 2);
+  dense_on = true;
+  W2FF_REQUIRE(w6pre::resolve_trellis_dense_fused_init(Tri::Auto, mode, df_req_222, df_prb_err,
+                                                       &dense_on) == 0 &&
+               !dense_on && df_req_n == 0 && df_prb_n == 1);
+
+  // Auto pv2 supported, dense v1 image unsupported: dense Auto -> clean false.
+  dense_on = true;
+  W2FF_REQUIRE(w6pre::resolve_trellis_dense_fused_init(Tri::Auto, 1, df_req_222, df_prb_no,
+                                                       &dense_on) == 0 &&
+               !dense_on && df_req_n == 0 && df_prb_n == 2);
+
+  // Explicit PREFILL_V2=0 + dense Auto: mode 0 + dense false with 0 probes for both.
+  mode = 2;
+  dense_on = true;
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(PrefillV2Cfg::Off, pv2_req_222, pv2_prb_err,
+                                                      &mode) == 0 &&
+               mode == 0 && pv2_req_n == 0 && pv2_prb_n == 2);
+  W2FF_REQUIRE(w6pre::resolve_trellis_dense_fused_init(Tri::Auto, mode, df_req_222, df_prb_err,
+                                                       &dense_on) == 0 &&
+               !dense_on && df_req_n == 0 && df_prb_n == 2);
+
+  // Explicit PREFILL_V2=0 + explicit DENSE_FUSED_ALL_T=1: authoritative ON via require (even when v2=0).
+  W2FF_REQUIRE(
+      w6pre::resolve_trellis_dense_fused_init(Tri::On, 0, df_req_ok, df_prb_no, &dense_on) == 0 &&
+      dense_on && df_req_n == 1 && df_prb_n == 2);
+  W2FF_REQUIRE(
+      w6pre::resolve_trellis_dense_fused_init(Tri::On, 0, df_req_222, df_prb_yes, &dense_on) ==
+          wave2ff::kCudaErrorUnsupportedPtxVersion &&
+      !dense_on && df_req_n == 2 && df_prb_n == 2);
+  W2FF_REQUIRE(w6pre::resolve_trellis_dense_fused_init(Tri::On, 0, df_req_err, df_prb_yes,
+                                                       &dense_on) == 35 &&
+               !dense_on && df_req_n == 3 && df_prb_n == 2);
+
+  // Explicit DENSE_FUSED_ALL_T=0 + PREFILL_V2=Auto (SM80+): mode 1 + dense OFF with 0 dense probes.
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(PrefillV2Cfg::Auto, pv2_req_222, pv2_prb_yes,
+                                                      &mode) == 0 &&
+               mode == 1 && pv2_prb_n == 3);
+  dense_on = true;
+  W2FF_REQUIRE(w6pre::resolve_trellis_dense_fused_init(Tri::Off, mode, df_req_222, df_prb_err,
+                                                       &dense_on) == 0 &&
+               !dense_on && df_req_n == 3 && df_prb_n == 2);
+
+  // Explicit PREFILL_V2=1 and =2: SM80+ -> 1 / 2; pre-SM80 -> 222; raw error -> propagated.
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(PrefillV2Cfg::V2Fp32, pv2_req_ok, pv2_prb_no,
+                                                      &mode) == 0 &&
+               mode == 1 && pv2_req_n == 1 && pv2_prb_n == 3);
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(PrefillV2Cfg::V2Fp16Acc, pv2_req_ok,
+                                                      pv2_prb_no, &mode) == 0 &&
+               mode == 2 && pv2_req_n == 2 && pv2_prb_n == 3);
+  // Dense Auto coupled with explicit PREFILL_V2=2 (mode == 2 != 0) probes and enables on SM80+.
+  W2FF_REQUIRE(w6pre::resolve_trellis_dense_fused_init(Tri::Auto, mode, df_req_222, df_prb_yes,
+                                                       &dense_on) == 0 &&
+               dense_on && df_req_n == 3 && df_prb_n == 3);
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(PrefillV2Cfg::V2Fp32, pv2_req_222,
+                                                      pv2_prb_yes, &mode) ==
+                   wave2ff::kCudaErrorUnsupportedPtxVersion &&
+               mode == 0 && pv2_req_n == 3 && pv2_prb_n == 3);
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(PrefillV2Cfg::V2Fp16Acc, pv2_req_222,
+                                                      pv2_prb_yes, &mode) ==
+                   wave2ff::kCudaErrorUnsupportedPtxVersion &&
+               mode == 0 && pv2_req_n == 4 && pv2_prb_n == 3);
+  mode = 2;
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(PrefillV2Cfg::V2Fp32, pv2_req_err,
+                                                      pv2_prb_yes, &mode) == 35 &&
+               mode == 0 && pv2_req_n == 5 && pv2_prb_n == 3);
+
+  // Auto query error propagation for both pv2 and dense.
+  mode = 2;
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(PrefillV2Cfg::Auto, pv2_req_ok, pv2_prb_err,
+                                                      &mode) == 700 &&
+               mode == 0 && pv2_prb_n == 4);
+  dense_on = true;
+  W2FF_REQUIRE(w6pre::resolve_trellis_dense_fused_init(Tri::Auto, 1, df_req_ok, df_prb_err,
+                                                       &dense_on) == 700 &&
+               !dense_on && df_prb_n == 4);
+
+  // 3. Shared per-device cache integration: Auto on SM75 caches unsupported (2) silently; subsequent
+  //    explicit V2Fp32 reuses cache with 0 hardware queries and fails fast with 222. Transient query
+  //    error in Auto stays uncached (0) so a retry succeeds once cleared.
+  std::atomic<int> shared_cache[64];
+  for (auto& c : shared_cache) c.store(0, std::memory_order_relaxed);
+  Dev sm75;
+  sm75.major = 7;
+  auto probe_dev = [&](Dev& dev_state, int dev_id, bool* ok) {
+    return wave2ff::probe_sm80_mma_impl(
+        dev_id, shared_cache,
+        [&](int, int* m) {
+          ++dev_state.major_calls;
+          *m = dev_state.major;
+          return dev_state.major_err;
+        },
+        [&](int* p, int* b) {
+          ++dev_state.func_calls;
+          *p = dev_state.ptx;
+          *b = dev_state.bin;
+          return dev_state.func_err;
+        },
+        ok);
+  };
+  bool req_log = false;
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(
+                   PrefillV2Cfg::Auto, [&](int, int*) { return 999; },
+                   [&](bool* ok) { return probe_dev(sm75, 1, ok); }, &mode) == 0 &&
+               mode == 0 && sm75.major_calls == 1 && sm75.func_calls == 0 &&
+               shared_cache[1].load() == 2);
+  Dev sm75_cached;
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(
+                   PrefillV2Cfg::V2Fp32,
+                   [&](int req_m, int* out) {
+                     bool on = false;
+                     const int rc = wave2ff::require_sm80_opt_in(
+                         true, [&](bool* ok) { return probe_dev(sm75_cached, 1, ok); }, &on,
+                         &req_log);
+                     if (rc == 0) *out = on ? req_m : 0;
+                     return rc;
+                   },
+                   [&](bool*) { return 999; }, &mode) == wave2ff::kCudaErrorUnsupportedPtxVersion &&
+               mode == 0 && req_log && sm75_cached.major_calls == 0 && sm75_cached.func_calls == 0);
+  Dev flaky;
+  flaky.major_err = 700;
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(
+                   PrefillV2Cfg::Auto, [&](int, int*) { return 999; },
+                   [&](bool* ok) { return probe_dev(flaky, 2, ok); }, &mode) == 700 &&
+               mode == 0 && shared_cache[2].load() == 0);
+  flaky.major_err = 0;
+  W2FF_REQUIRE(w6pre::resolve_trellis_prefill_v2_init(
+                   PrefillV2Cfg::Auto, [&](int, int*) { return 999; },
+                   [&](bool* ok) { return probe_dev(flaky, 2, ok); }, &mode) == 0 &&
+               mode == 1 && shared_cache[2].load() == 1);
+  return true;
+}
+
 inline bool run_all_wave2_failfast_tests() {
-  if (!test_sm80_opt_in_gate() || !test_gdn_dispatch_route() || !test_pv2_launch_route())
+  if (!test_sm80_opt_in_gate() || !test_gdn_dispatch_route() || !test_pv2_launch_route() ||
+      !test_prefill_v2_and_dense_fused_auto_init())
     return false;
 #if defined(ERALLM_TEST_LINK_CABI)
-  // R3-M8: the probes take the engine's parsed opt-ins explicitly (no env read, no static cache). Not opted in:
+  // R3-M8: the probes take the engine's parsed opt-ins explicitly (no env read, no static env cache;
+  // only per-device hardware capability verdicts are cached). Not opted in:
   // 0 CUDA calls and rc 0. Opted in under CUDA_VISIBLE_DEVICES="": a raw query error (never 0); pv2 / fused never
   // 222 (the device query fails first). An out-of-range pv2 mode is cudaErrorInvalidValue before any CUDA call.
   int rc[3] = {-1, -1, -1};
@@ -263,6 +513,19 @@ inline bool run_all_wave2_failfast_tests() {
   }
   missed = trellis::wave2_failfast_selftest_0gpu(3, false, false, rc);
   W2FF_REQUIRE(missed == 0 && rc[0] == 1 /* cudaErrorInvalidValue */ && rc[1] == 0 && rc[2] == 0);
+#if defined(ERALLM_HAS_CUDA)
+  W2FF_REQUIRE(trellis::probe_trellis_prefill_v2_sm80(nullptr) == cudaErrorInvalidValue);
+  W2FF_REQUIRE(trellis::probe_trellis_dense_fused_sm80(nullptr) == cudaErrorInvalidValue);
+  if (vis != nullptr && vis[0] == '\0') {
+    bool ok_v2 = true, ok_df = true;
+    const cudaError_t e_v2 = trellis::probe_trellis_prefill_v2_sm80(&ok_v2);
+    const cudaError_t e_df = trellis::probe_trellis_dense_fused_sm80(&ok_df);
+    W2FF_REQUIRE(e_v2 != cudaSuccess &&
+                 static_cast<int>(e_v2) != wave2ff::kCudaErrorUnsupportedPtxVersion && !ok_v2);
+    W2FF_REQUIRE(e_df != cudaSuccess &&
+                 static_cast<int>(e_df) != wave2ff::kCudaErrorUnsupportedPtxVersion && !ok_df);
+  }
+#endif
   std::printf(
       "      W2FF linked: 16 bad v2 launches -> cudaErrorInvalidValue (0 missed); opt-in probe rc "
       "pv2=%d "

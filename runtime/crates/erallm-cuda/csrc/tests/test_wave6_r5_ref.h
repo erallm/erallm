@@ -333,6 +333,7 @@ inline bool test_create_validates_before_drain() {
                q.pending() == 1u);
   const char* bad[][2] = {{"ERALLM_CUDA_PROFILE", "2"},
                           {"ERALLM_CUDA_TRELLIS_PREFILL_V2", "3"},
+                          {"ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T", "2"},
                           {"ERALLM_CUDA_SMALLM_V2", "1"}};
   for (const auto& kv : bad) {
     W6R5_REQUIRE(setenv(kv[0], kv[1], 1) == 0);
