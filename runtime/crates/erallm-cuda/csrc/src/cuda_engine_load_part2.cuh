@@ -125,6 +125,26 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
     chk_cuda(w5::require_hc_splitk("engine init"), "ERALLM_CUDA_WAVE5_HC_SPLITK=1 (SM80+)");
   chk_cuda(cudaStreamCreate(&compute_stream), "cudaStreamCreate");
   chk_cuda(side.init(), "w6c::SideStream::init");
+#if defined(_WIN32) && (defined(ERALLM_CUBLAS_LINK_MAJOR) || defined(CUBLAS_VER_MAJOR))
+#if defined(ERALLM_CUBLAS_LINK_MAJOR) && defined(CUBLAS_VER_MAJOR)
+  static_assert(ERALLM_CUBLAS_LINK_MAJOR == CUBLAS_VER_MAJOR,
+                "CUDA header CUBLAS_VER_MAJOR disagrees with linked cublas64_<major>.dll; align "
+                "CUDA_HOME/CUDA_PATH with NVCC");
+#endif
+#if defined(ERALLM_CUBLAS_LINK_MAJOR)
+  constexpr int kCublasDllMajor = ERALLM_CUBLAS_LINK_MAJOR;
+#else
+  constexpr int kCublasDllMajor = CUBLAS_VER_MAJOR;
+#endif
+  const std::string cublas_dll = "cublas64_" + std::to_string(kCublasDllMajor) + ".dll";
+  if (::GetModuleHandleA(cublas_dll.c_str()) == nullptr &&
+      ::LoadLibraryA(cublas_dll.c_str()) == nullptr) {
+    throw std::runtime_error(
+        "failed to load " + cublas_dll +
+        " (install CUDA Toolkit or extract the matching erallm Windows CUDA runtime zip next to "
+        "erallm.exe)");
+  }
+#endif
   chk_cublas(cublasCreate(&cublas), "cublasCreate");
   chk_cublas(cublasSetMathMode(cublas, CUBLAS_PEDANTIC_MATH), "cublasSetMathMode(PEDANTIC)");
   chk_cublas(cublasSetStream(cublas, compute_stream), "cublasSetStream");
