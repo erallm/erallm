@@ -1,3 +1,4 @@
+#[cfg(target_os = "macos")]
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::env::VarError;
