@@ -7,6 +7,23 @@ All notable changes to EraLLM public interfaces, defaults, and format contracts 
 ## [Unreleased]
 
 
+
+## [0.2.0] - 2026-12-21
+
+### Added
+- `runtime`: Add opt-in probit_mode=cheap single-denominator split, C1 cubic Hermite cutoff taper (probit_taper_lo), and exact native 9th-expert dispatch telemetry across CUDA and Metal.
+- `runtime`: Add opt-in multi-boundary Top-(K+2) calibrated probit routing (`probit_mode=k10`, runtime `topk = 10`) using a shared 6-pair 32-point antithetic ZCA-Halton QMC boundary rule with optional C1 Hermite cutoff taper (`probit_taper_lo`) across CUDA and Metal, preserving byte-identical Probit-OFF and `ref`/`cheap` execution.
+
+### Changed
+- `runtime`: Default `ERALLM_CUDA_TRELLIS_PREFILL_V2` and `ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T` to `Auto` on CUDA: auto-enables v2 FP32-accumulate STQ-MMA prefill and all-T fused dense STQ-MMA prefill on SM80+ devices and images, falls back cleanly to v1 prefill (skipping dense-fused probing with zero CUDA queries when v2 is off or unavailable to avoid v1 dense-fused overhead) on pre-SM80/sm_75 images, propagates genuine CUDA query errors uncached, and preserves strict explicit `0`/`1`/`2` contracts.
+- `runtime`: Default `ERALLM_CUDA_QSA_V2` from opt-in bool to `Tri::Auto` on CUDA: auto-enables QSA v2 (GQA decode/verify + sparse-suffix BF16 MMA union prefill) on eligible SM80+ BF16 MMA devices when the model has QSA layers or an active MTP head and `ERALLM_CUDA_QSA_MMA` is not `0`, falls back cleanly to legacy QSA on pre-SM80/ineligible geometry with zero capability probes when ineligible, and preserves strict `ERALLM_CUDA_QSA_V2=0` and `=1` contracts.
+- `runtime`: Default Metal batched prefill optimizations (FP16 MoE prefill, tiled STQ MoE prefill, matrix-core MoE prefill, batched hyper-connection prefill, MPS dense/HC prefill, chunked WY GDN prefill, and block-masked QSA prefill) from opt-in toggles to `Auto` on eligible STQ checkpoints, with adaptive default Metal prefill chunk width `1024` (falling back to `256` when constrained or explicitly overridden). Raises default Apple Silicon prefill throughput by 42-47% with bit-identical outputs while preserving strict `=0`/`=1` overrides, topological cascade under `Auto`, and clean fallback on Recipe B, non-STQ, or unsupported hardware/config bundles.
+- `runtime`: Default Metal fused STQ decode and fused STQ-K6 LM-head argmax paths from opt-in toggles to `Auto` on eligible checkpoints (including OBC top-32 fast speculative draft when fused decode binds), raising default Apple Silicon decode throughput by 16-51% while preserving strict `=0`/`=1` overrides and clean fallback on Recipe B, non-STQ, or unsupported hardware/config bundles.
+- `runtime`: Parallelize the 32-point antithetic ZCA-Halton QMC boundary evaluation in `probit_mode=k10` across all 32 lanes of warp 0 on CUDA (`__constant__ float4` + `__ballot_sync`/`__popc`) and SIMD-group 0 on Metal (`simd_ballot`/`popcount`), eliminating serial lane-0 QMC overhead and constant-memory code bloat while preserving exact `k10` routing weights and Probit-OFF/`ref`/`cheap` behavior.
+
+### Fixed
+- `format,runtime,quant`: Enforce ADR 0001-0007 fail-closed checkpoint validation, unconditional Safetensors header/offset/uniqueness checks across Python and Rust, full-checkpoint identity fingerprinting, and PR #83 MSL manifest and GPU-test gates.
+
 ## [0.1.5] - 2026-12-18
 
 ### Added
