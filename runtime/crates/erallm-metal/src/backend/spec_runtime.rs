@@ -6,10 +6,11 @@ use std::sync::{Arc, OnceLock};
 
 #[cfg(target_os = "macos")]
 pub(crate) use erallm_runtime::engine::SpecWidthPolicy;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use erallm_runtime::engine::METAL_SPEC_ENV_NAMES;
 pub(crate) use erallm_runtime::engine::{
     dinkelbach_from_csv, AutoWidthStrategy, ContentionRegistry, ContentionTracker,
     HybridPrefixCache, SpecController, SpecControllerConfig, SpecEnvConfig as MetalSpecEnvConfig,
-    METAL_SPEC_ENV_NAMES,
 };
 use erallm_runtime::Result;
 

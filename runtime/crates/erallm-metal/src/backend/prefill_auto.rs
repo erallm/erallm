@@ -306,7 +306,7 @@ fn check_centralized_explicit_conflicts(tri: &PrefillTri, f: &EnvConflictFlags) 
 fn gate_qsa_gdn_env(
     tri: &mut PrefillTri,
     get: EnvGet<'_>,
-    latched_pf: Option<bool>,
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] latched_pf: Option<bool>,
     f: &EnvConflictFlags,
 ) -> Result<()> {
     let common_bad = f.pf_disabled || f.fuse_off || f.mega_on || f.gdn_bad || f.bmax.is_invalid();
@@ -392,7 +392,7 @@ fn gate_qsa_gdn_env(
 fn gate_hc_mps_moe_env(
     tri: &mut PrefillTri,
     get: EnvGet<'_>,
-    latched_pf: Option<bool>,
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] latched_pf: Option<bool>,
     mps_classes_ok: bool,
     f: EnvConflictFlags,
 ) -> Result<()> {
@@ -440,29 +440,21 @@ fn gate_hc_mps_moe_env(
             .map_err(RuntimeError::Config)?;
         }
         Tri::Auto => {
-            let ok = if tri.hc_pf == Tri::Off || !mps_classes_ok || hc_bad || k6_conflict() {
-                false
-            } else {
-                #[cfg(target_os = "macos")]
-                {
-                    crate::mps_pf::preflight_env(
-                        |k| {
-                            if k == ENV_WAVE6_MPS_PF {
-                                Ok("1".into())
-                            } else {
-                                get(k)
-                            }
-                        },
-                        true,
-                        latched_pf,
-                    )
-                    .is_ok()
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    true
-                }
-            };
+            let ok = tri.hc_pf != Tri::Off && mps_classes_ok && !hc_bad && !k6_conflict();
+            #[cfg(target_os = "macos")]
+            let ok = ok
+                && crate::mps_pf::preflight_env(
+                    |k| {
+                        if k == ENV_WAVE6_MPS_PF {
+                            Ok("1".into())
+                        } else {
+                            get(k)
+                        }
+                    },
+                    true,
+                    latched_pf,
+                )
+                .is_ok();
             if !ok {
                 tri.mps_pf = Tri::Off;
             }
