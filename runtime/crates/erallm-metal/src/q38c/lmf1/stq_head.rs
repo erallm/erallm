@@ -4,6 +4,7 @@ use std::collections::HashMap;
 /// STQ-K6 FRT1-g128 draft pre-filter state (M=1 draft only -> top-128 or Wave 6K-2 top-32 OBC -> exact STQ rescore).
 struct StqFrt1Draft {
     fast_draft: bool,
+    lib: Library,
     ps: HashMap<String, ComputePipelineState>,
     p4: Buffer,
     s: Buffer,
@@ -23,64 +24,6 @@ struct StqFrt1Draft {
     tgv: Buffer,
     tgr: Buffer,
     oval: Buffer,
-}
-
-/// Metal Wave 6B (`ERALLM_METAL_WAVE6_LM_ARGMAX=1`): fused `k_stq_k6_lm_argmax_m{1..6}` + `k_stq_lm_argmax_reduce`.
-struct StqLmArgmax {
-    /// `gemv[m - 1]` = `k_stq_k6_lm_argmax_m{m}`.
-    gemv: Vec<ComputePipelineState>,
-    reduce: ComputePipelineState,
-    /// `LM_ARGMAX_M_MAX * (V / 128)` `(max bits, idx)` pairs.
-    part: Buffer,
-    n_blks: usize,
-}
-
-/// Fail-fast shape check + `lmh_argmax` library build (`None` when off: nothing compiled).
-fn build_lm_argmax(
-    dev: &Device,
-    d: usize,
-    v: usize,
-    rate_n: usize,
-    on: bool,
-) -> Option<StqLmArgmax> {
-    if !on {
-        return None;
-    }
-    super::validate_lm_argmax_shape(d, v, rate_n).unwrap_or_else(|e| panic!("{e}"));
-    let opts = CompileOptions::new();
-    opts.set_fast_math_enabled(false);
-    let lib = dev
-        .new_library_with_source(
-            &super::lmh_argmax_msl_for(crate::model_cfg::global_cfg()),
-            &opts,
-        )
-        .unwrap_or_else(|e| panic!("Wave 6B lm argmax MSL: {e}"));
-    let pso = |n: &str, th: u64| {
-        let f = lib
-            .get_function(n, None)
-            .unwrap_or_else(|e| panic!("{n}: {e}"));
-        let p = dev
-            .new_compute_pipeline_state_with_function(&f)
-            .unwrap_or_else(|e| panic!("{n}: {e}"));
-        assert!(
-            p.max_total_threads_per_threadgroup() >= th,
-            "{n}: max {} threads/TG < {th}",
-            p.max_total_threads_per_threadgroup()
-        );
-        p
-    };
-    let n_blks = v / 128;
-    Some(StqLmArgmax {
-        gemv: (1..=super::LM_ARGMAX_M_MAX)
-            .map(|m| pso(&super::lm_argmax_kernel_name(m), super::LM_ARGMAX_THREADS))
-            .collect(),
-        reduce: pso(super::LM_ARGMAX_REDUCE, super::LM_ARGMAX_REDUCE_THREADS),
-        part: dev.new_buffer(
-            super::lm_argmax_partial_bytes(v) as u64,
-            MTLResourceOptions::StorageModeShared,
-        ),
-        n_blks,
-    })
 }
 
 use erallm_assets::frt1::{
@@ -176,8 +119,21 @@ impl StqLmHead {
         k: &crate::eng::Kern,
         checkpoint_dir: &std::path::Path,
     ) -> StqLmHead {
-        let on = super::lm_argmax_from_env(&|n| std::env::var(n)).unwrap_or_else(|e| panic!("{e}"));
-        Self::new_with_lm_argmax(dev, lm_buf, sm, k, checkpoint_dir, on)
+        use crate::backend::spec_runtime::{parse_tri_flag, Tri};
+        use crate::stq_kern::wave6h_cfg::ENV_W6H_DECODE;
+        let mode =
+            super::lm_argmax_from_env(&|n| std::env::var(n)).unwrap_or_else(|e| panic!("{e}"));
+        let mut head = Self::new_with_lm_argmax_mode(dev, lm_buf, sm, k, checkpoint_dir, mode);
+        match parse_tri_flag(ENV_W6H_DECODE, std::env::var(ENV_W6H_DECODE)) {
+            Ok(Tri::On) => head
+                .enable_fast_draft(dev)
+                .unwrap_or_else(|e| panic!("{e}")),
+            Ok(Tri::Auto) => {
+                let _ = head.enable_fast_draft(dev);
+            }
+            _ => {}
+        }
+        head
     }
 
     pub fn new_with_lm_argmax(
@@ -187,6 +143,27 @@ impl StqLmHead {
         k: &crate::eng::Kern,
         checkpoint_dir: &std::path::Path,
         lm_argmax_on: bool,
+    ) -> StqLmHead {
+        use crate::backend::spec_runtime::Tri;
+        let mode = if lm_argmax_on { Tri::On } else { Tri::Off };
+        let mut head = Self::new_with_lm_argmax_mode(dev, lm_buf, sm, k, checkpoint_dir, mode);
+        if matches!(
+            std::env::var(crate::stq_kern::wave6h_cfg::ENV_W6H_DECODE).as_deref(),
+            Ok("1")
+        ) {
+            head.enable_fast_draft(dev)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        head
+    }
+
+    pub fn new_with_lm_argmax_mode(
+        dev: &Device,
+        lm_buf: &Buffer,
+        sm: crate::eng::StqM,
+        k: &crate::eng::Kern,
+        checkpoint_dir: &std::path::Path,
+        lm_argmax_mode: crate::backend::spec_runtime::Tri,
     ) -> StqLmHead {
         let opt = MTLResourceOptions::StorageModeShared;
         let nb = |n: usize| dev.new_buffer((n.max(4) * 4) as u64, opt);
@@ -274,25 +251,17 @@ impl StqLmHead {
             let sgn = dev.new_buffer_with_data(sgv.as_ptr() as *const _, (4 * d) as u64, opt);
             let opts = CompileOptions::new();
             opts.set_fast_math_enabled(false);
-            let fast_draft = matches!(
-                std::env::var(crate::stq_kern::wave6h_cfg::ENV_W6H_DECODE).as_deref(),
-                Ok("1")
-            );
             let lib = dev
                 .new_library_with_source(&lmh_frt1_msl_for(d, v), &opts)
                 .unwrap_or_else(|e| panic!("STQ FRT1 MSL: {e}"));
-            let fnames: &[&str] = if fast_draft {
-                &["k_had128", "k_frt1_scan_obc_keys", "k_top32_blocks"]
-            } else {
-                &[
-                    "k_had128",
-                    "k_frt1_scan",
-                    "k_stats",
-                    "k_hist",
-                    "k_cutoff_128",
-                    "k_compact_128",
-                ]
-            };
+            let fnames = [
+                "k_had128",
+                "k_frt1_scan",
+                "k_stats",
+                "k_hist",
+                "k_cutoff_128",
+                "k_compact_128",
+            ];
             let fps: HashMap<String, ComputePipelineState> = fnames
                 .iter()
                 .map(|&n| {
@@ -301,13 +270,13 @@ impl StqLmHead {
                     (n.to_string(), p)
                 })
                 .collect();
-            let mode = if fast_draft { "obc top-32" } else { "top-128" };
             eprintln!(
-                "stq lmh draft FRT1-g128 {mode} -> exact STQ-K6 block rescore {src} in {:.1}s",
+                "stq lmh draft FRT1-g128 top-128 -> exact STQ-K6 block rescore {src} in {:.1}s",
                 t0.elapsed().as_secs_f64()
             );
             Some(StqFrt1Draft {
-                fast_draft,
+                fast_draft: false,
+                lib,
                 ps: fps,
                 p4,
                 s,
@@ -331,7 +300,7 @@ impl StqLmHead {
         } else {
             None
         };
-        let lm_argmax = build_lm_argmax(dev, d, v, sm.rate_n, lm_argmax_on);
+        let lm_argmax = build_lm_argmax(dev, d, v, sm.rate_n, lm_argmax_mode);
         let mcap = crate::eng::mscr().max(MMAX_LM);
         StqLmHead {
             lm_buf: lm_buf.clone(),
@@ -348,6 +317,38 @@ impl StqLmHead {
             lm_argmax,
             last_draft: std::cell::Cell::new(false),
         }
+    }
+
+    /// Activate Wave 6K-2 OBC top-32 draft pipelines after Wave 6H decode binding succeeds.
+    pub fn enable_fast_draft(&mut self, dev: &Device) -> Result<(), String> {
+        let Some(fr) = self.frt1.as_mut() else {
+            return Ok(());
+        };
+        if fr.fast_draft {
+            return Ok(());
+        }
+        let mut built = Vec::with_capacity(2);
+        for n in ["k_frt1_scan_obc_keys", "k_top32_blocks"] {
+            let f = fr
+                .lib
+                .get_function(n, None)
+                .map_err(|e| format!("{n}: {e}"))?;
+            let p = dev
+                .new_compute_pipeline_state_with_function(&f)
+                .map_err(|e| format!("{n}: {e}"))?;
+            if p.max_total_threads_per_threadgroup() < 256 {
+                return Err(format!(
+                    "{n}: max {} threads/TG < 256",
+                    p.max_total_threads_per_threadgroup()
+                ));
+            }
+            built.push((n.to_string(), p));
+        }
+        for (n, p) in built {
+            fr.ps.insert(n, p);
+        }
+        fr.fast_draft = true;
+        Ok(())
     }
 
     fn disp_stq(

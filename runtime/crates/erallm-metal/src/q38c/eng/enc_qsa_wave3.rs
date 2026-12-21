@@ -70,19 +70,20 @@ impl Scr {
 
 impl Kern {
     /// Compile the Wave 3 library and bind the kernels `w3` enables (no-op with both toggles unset).
-    /// The decode split reuses the baseline `k_qsa_kvput` (compiled while `Q38_QSA_G != 0`).
-    pub fn bind_wave3(&mut self, dev: &Device, w3: &Wave3QsaCfg) {
+    /// Returns `Err` without mutating `self.ps` if compilation or PSO creation fails.
+    pub fn try_bind_wave3(&mut self, dev: &Device, w3: &Wave3QsaCfg) -> Result<(), String> {
         if !w3.any() {
-            return;
+            return Ok(());
         }
         let kb = kvb_mtp();
         let mut names: Vec<&str> = Vec::new();
         if w3.decode_split {
-            assert!(
-                self.ps.contains_key("k_qsa_kvput"),
-                "{}=1 reuses k_qsa_kvput: set Q38_QSA_G != 0",
-                wave3::ENV_QSA_DECODE_SPLIT
-            );
+            if !self.ps.contains_key("k_qsa_kvput") {
+                return Err(format!(
+                    "{}=1 reuses k_qsa_kvput: set Q38_QSA_G != 0",
+                    wave3::ENV_QSA_DECODE_SPLIT
+                ));
+            }
             names.extend(["k_attn_step_qsa_gsk", "k_qsa_gsk_comb"]);
         }
         if w3.pf_union {
@@ -99,11 +100,23 @@ impl Kern {
         let opts = CompileOptions::new();
         opts.set_fast_math_enabled(false);
         let cfg = crate::model_cfg::global_cfg();
+        let w6h_gsk_thr = if w3.w6h {
+            let g = crate::qsa::attn_pf_qsa_g_for(cfg.qsa_qh, cfg.qsa_kvh);
+            32 * crate::qsa::wave3_msl::w6h_gsk_shape(g).nsg as u64
+        } else {
+            0
+        };
         let src = wave3_complete_library_src(cfg, crate::qsa::topk(), kb, w3.w6h);
         let lib = dev
             .new_library_with_source(&src, &opts)
-            .unwrap_or_else(|e| panic!("Wave 3 MSL: {e}"));
+            .map_err(|e| format!("Wave 3 MSL: {e}"))?;
+        let mut built: Vec<(String, ComputePipelineState)> = Vec::new();
         for n in names {
+            let need_th = match n {
+                "k_qsa_qprep_w6h" | "k_qsa_gsk_comb_w6h" => 256,
+                "k_attn_step_qsa_gsk_w6h" => w6h_gsk_thr,
+                _ => 0,
+            };
             let mut ns = vec![n.to_string()];
             if kb && (WAVE3_KV_KERNELS.contains(&n) || n == "k_attn_step_qsa_gsk_w6h") {
                 ns.push(format!("{n}_kb"));
@@ -111,13 +124,30 @@ impl Kern {
             for k in ns {
                 let f = lib
                     .get_function(&k, None)
-                    .unwrap_or_else(|e| panic!("{k}: {e}"));
+                    .map_err(|e| format!("{k}: {e}"))?;
                 let p = dev
                     .new_compute_pipeline_state_with_function(&f)
-                    .unwrap_or_else(|e| panic!("{k}: {e}"));
-                self.ps.insert(k, p);
+                    .map_err(|e| format!("{k}: {e}"))?;
+                if need_th > 0 && p.max_total_threads_per_threadgroup() < need_th {
+                    return Err(format!(
+                        "{k}: max {} threads/TG < {need_th}",
+                        p.max_total_threads_per_threadgroup()
+                    ));
+                }
+                built.push((k, p));
             }
         }
+        for (k, p) in built {
+            self.ps.insert(k, p);
+        }
+        Ok(())
+    }
+
+    /// Compile the Wave 3 library and bind the kernels `w3` enables (no-op with both toggles unset).
+    /// The decode split reuses the baseline `k_qsa_kvput` (compiled while `Q38_QSA_G != 0`).
+    pub fn bind_wave3(&mut self, dev: &Device, w3: &Wave3QsaCfg) {
+        self.try_bind_wave3(dev, w3)
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 }
 

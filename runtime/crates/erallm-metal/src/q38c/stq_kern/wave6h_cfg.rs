@@ -1,6 +1,7 @@
-//! ADR-0003 Metal Wave 6H opt-in decode SOTA toggle (`ERALLM_METAL_WAVE6_DECODE=1`):
+//! ADR-0003 Metal Wave 6H decode SOTA toggle (`ERALLM_METAL_WAVE6_DECODE`, default `Auto` on eligible STQ):
 //! strict raw env parsing, pre-lock conflict checks, open-time model/shape/bounds gates,
 //! and self-contained `wave6h_decode.metal` library assembly.
+use crate::backend::spec_runtime::{parse_tri_flag, Tri};
 use crate::model_cfg::ModelCfg;
 use crate::stq_kern::{k6_split_k, STQ_EGU_GU_SK};
 use crate::wave2::parse_flag_strict;
@@ -24,58 +25,98 @@ pub const ENV_W6H_DECODE_MMA: &str = "ERALLM_METAL_WAVE6_DECODE_MMA";
 /// `W6hScr::try_new`). No process-global state: each open uses only the value its own preflight returned.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Wave6hCfg {
-    /// `ERALLM_METAL_WAVE6_DECODE=1`.
-    pub decode: bool,
-    /// `ERALLM_METAL_WAVE6_DECODE_MMA=1` (only with `decode`).
+    /// `ERALLM_METAL_WAVE6_DECODE`: `Auto` (default ON on eligible STQ) | `Off` | `On`.
+    pub decode: Tri,
+    /// `ERALLM_METAL_WAVE6_DECODE_MMA=1` (only with explicit `decode == Tri::On`).
     pub mma: bool,
 }
 
-/// Both Wave 6H toggles unset (the baseline).
+/// Both Wave 6H toggles forced off (the baseline).
 pub const WAVE6H_OFF: Wave6hCfg = Wave6hCfg {
-    decode: false,
+    decode: Tri::Off,
+    mma: false,
+};
+
+/// Default Wave 6H toggles (`ERALLM_METAL_WAVE6_DECODE` unset / `""` -> `Auto`, `MMA` off).
+pub const WAVE6H_AUTO: Wave6hCfg = Wave6hCfg {
+    decode: Tri::Auto,
     mma: false,
 };
 
 /// Strict raw parse + pre-lock env conflict validation (pure: never panics, never touches files, locks or any
 /// process-global state; the result depends only on `get`).
+///
+/// Under `Tri::On` (`=1`), any incompatible legacy env override fails closed with `RuntimeError::Config`.
+/// Under `Tri::Auto` (unset / `""`), any incompatible legacy env override demotes `decode` to `Tri::Off`.
 pub fn preflight(
     get: impl Fn(&str) -> std::result::Result<String, std::env::VarError>,
 ) -> Result<Wave6hCfg> {
-    let on =
-        parse_flag_strict(ENV_W6H_DECODE, get(ENV_W6H_DECODE)).map_err(RuntimeError::Config)?;
+    let decode =
+        parse_tri_flag(ENV_W6H_DECODE, get(ENV_W6H_DECODE)).map_err(RuntimeError::Config)?;
     let mma = parse_flag_strict(ENV_W6H_DECODE_MMA, get(ENV_W6H_DECODE_MMA))
         .map_err(RuntimeError::Config)?;
-    if mma && !on {
+    if mma && decode != Tri::On {
         return Err(RuntimeError::Config(format!(
             "{ENV_W6H_DECODE_MMA}=1 requires {ENV_W6H_DECODE}=1"
         )));
     }
-    if !on {
+    if decode == Tri::Off {
         return Ok(WAVE6H_OFF);
     }
     let is_zero = |k: &str| matches!(get(k).as_deref(), Ok("0"));
     let is_eq = |k: &str, v: &str| matches!(get(k).as_deref(), Ok(x) if x == v);
-    if is_zero("Q38_FUSE") {
-        return Err(RuntimeError::Config(format!(
-            "{ENV_W6H_DECODE}=1 requires Q38_FUSE != 0"
-        )));
-    }
-    if is_eq("Q38_MEGA", "1") {
-        return Err(RuntimeError::Config(format!(
-            "{ENV_W6H_DECODE}=1 conflicts with Q38_MEGA=1"
-        )));
-    }
-    if is_zero("Q38_HC2") || is_zero("Q38_HC2MMA") || is_eq("Q38_HC2MMA", "2") {
-        return Err(RuntimeError::Config(format!(
+    let conflict: Option<String> = if is_zero("Q38_FUSE") {
+        Some(format!("{ENV_W6H_DECODE}=1 requires Q38_FUSE != 0"))
+    } else if (decode == Tri::On && is_eq("Q38_MEGA", "1"))
+        || (decode == Tri::Auto && crate::run::mega_flag(get("Q38_MEGA")))
+    {
+        Some(format!("{ENV_W6H_DECODE}=1 conflicts with Q38_MEGA=1"))
+    } else if is_zero("Q38_HC2") || is_zero("Q38_HC2MMA") || is_eq("Q38_HC2MMA", "2") {
+        Some(format!(
             "{ENV_W6H_DECODE}=1 requires MMA8 HC2 weights (Q38_HC2 != 0 and Q38_HC2MMA != 0/2)"
-        )));
-    }
-    if is_zero("Q38_K6_GEMV") || is_zero("Q38_K6_SPLITK") || is_zero("Q38_EGU_SPLIT") {
-        return Err(RuntimeError::Config(format!(
+        ))
+    } else if is_zero("Q38_K6_GEMV") || is_zero("Q38_K6_SPLITK") || is_zero("Q38_EGU_SPLIT") {
+        Some(format!(
             "{ENV_W6H_DECODE}=1 conflicts with Q38_K6_GEMV=0 / Q38_K6_SPLITK=0 / Q38_EGU_SPLIT=0"
-        )));
+        ))
+    } else {
+        None
+    };
+    if let Some(msg) = conflict {
+        return match decode {
+            Tri::On => Err(RuntimeError::Config(msg)),
+            Tri::Auto => Ok(WAVE6H_OFF),
+            Tri::Off => Ok(WAVE6H_OFF),
+        };
     }
-    Ok(Wave6hCfg { decode: true, mma })
+    Ok(Wave6hCfg { decode, mma })
+}
+
+/// Pure store-level STQ resolution (`Tri::On` fails closed on non-STQ; `Tri::Auto` demotes to `Tri::Off`).
+pub fn resolve_store_gate(mode: Tri, is_stq: bool) -> Result<Tri> {
+    match mode {
+        Tri::Off => Ok(Tri::Off),
+        Tri::On => {
+            if !is_stq {
+                Err(RuntimeError::Config(format!(
+                    "{ENV_W6H_DECODE}=1 requires a trellis-w15 STQ checkpoint"
+                )))
+            } else {
+                Ok(Tri::On)
+            }
+        }
+        Tri::Auto => Ok(if is_stq { Tri::Auto } else { Tri::Off }),
+    }
+}
+
+/// Pure Recipe B resolution: `Tri::Auto` demotes to `Tri::Off` on zero-centred / raw-dense checkpoints, while
+/// `Tri::On` stays `Tri::On` so `validate_recipe_b_kernels` fails closed with `RuntimeError::Config`.
+pub const fn resolve_recipe_b(mode: Tri, zero_centred: bool, raw_dense: bool) -> Tri {
+    if matches!(mode, Tri::Auto) && (zero_centred || raw_dense) {
+        Tri::Off
+    } else {
+        mode
+    }
 }
 
 /// Split-K factor for fused `sh.gate + sh.up` (`2 * nblk` blocks share the GPU, so half of `k6_split_k`
@@ -95,8 +136,9 @@ pub fn ple_tgs(n: usize) -> usize {
     n.div_ceil(64)
 }
 
-/// Pure-CPU shape & buffer capacity gate for `ERALLM_METAL_WAVE6_DECODE=1` (`M = 1..=6`).
-pub fn validate_shape(cfg: &ModelCfg, stq_k6p_bytes: usize) -> std::result::Result<(), String> {
+/// Pure-CPU `ModelCfg` shape gate for `ERALLM_METAL_WAVE6_DECODE` (`M = 1..=6`), checked before `wave3::open_w6h`
+/// so `Tri::Auto` skips W6H QSA plumbing on unsupported model geometries.
+pub fn validate_shape_cfg(cfg: &ModelCfg) -> std::result::Result<(), String> {
     if cfg.d == 0 || cfg.d % 256 != 0 {
         return Err(format!(
             "{ENV_W6H_DECODE}=1 requires d > 0 and d % 256 == 0 (got d={})",
@@ -146,6 +188,12 @@ pub fn validate_shape(cfg: &ModelCfg, stq_k6p_bytes: usize) -> std::result::Resu
             ));
         }
     }
+    Ok(())
+}
+
+/// Pure-CPU shape & buffer capacity gate for `ERALLM_METAL_WAVE6_DECODE=1` (`M = 1..=6`).
+pub fn validate_shape(cfg: &ModelCfg, stq_k6p_bytes: usize) -> std::result::Result<(), String> {
+    validate_shape_cfg(cfg)?;
     let sk = shgu_split_k(cfg.d, cfg.sh_inter);
     let need_bytes = 2usize
         .checked_mul(6)
@@ -311,37 +359,19 @@ __attribute__((always_inline)) static inline uint w6h_live(uint width, uint mask
 
 /// Checkpoint-level STQ prerequisite gate run before `METAL_OPEN_LOCK`.
 #[cfg(target_os = "macos")]
-pub fn store_gate(on: bool, store: &crate::st::Store) -> Result<()> {
-    if !on {
-        return Ok(());
+pub fn store_gate(mode: Tri, store: &crate::st::Store) -> Result<Tri> {
+    if mode == Tri::Off {
+        return Ok(Tri::Off);
     }
-    if !crate::eng::is_stq_store(store) {
-        return Err(RuntimeError::Config(format!(
-            "{ENV_W6H_DECODE}=1 requires a trellis-w15 STQ checkpoint"
-        )));
-    }
-    Ok(())
+    resolve_store_gate(mode, crate::eng::is_stq_store(store))
 }
 
-/// Open-time binding & validation (runs before `promote_ready` / lease acquisition).
-/// Compiles `wave6h_decode.metal` and attaches `model.s.w6h` ONLY when `w6h.decode` (`w6h.mma` selects the MMA8
-/// K6 kernels); the Wave 3 QSA W6H plumbing must match (`wave3::open_w6h(.., w6h.decode)` at load).
 #[cfg(target_os = "macos")]
-pub fn bind(
-    w6h: Wave6hCfg,
-    model: &mut crate::run::Model,
+fn check_bind_eligible(
+    cfg: &ModelCfg,
+    model: &crate::run::Model,
     mtp: Option<&crate::mtp::Mtp>,
-) -> Result<()> {
-    let w3 = model.s.w3cfg;
-    if w3.w6h != (w6h.decode && w3.decode_split) {
-        return Err(RuntimeError::Config(format!(
-            "{ENV_W6H_DECODE}: Wave 3 QSA W6H plumbing mismatch (w3={w3:?}, w6h={w6h:?})"
-        )));
-    }
-    if !w6h.decode {
-        return Ok(());
-    }
-    let cfg = crate::model_cfg::global_cfg();
+) -> std::result::Result<(), String> {
     if !crate::eng::stq_on()
         || !model.k.fuse
         || !model.k.hc2
@@ -352,11 +382,11 @@ pub fn bind(
         || !crate::eng::k6_splitk_on()
         || !crate::eng::egu_split_on()
     {
-        return Err(RuntimeError::Config(format!(
+        return Err(format!(
             "{ENV_W6H_DECODE}=1 requires STQ + Q38_FUSE + Q38_HC2 + Q38_HC2MMA=1 + K6 GEMV/SplitK + EGU split (no Q38_MEGA)"
-        )));
+        ));
     }
-    validate_shape(cfg, model.s.stq_k6p.length() as usize).map_err(RuntimeError::Config)?;
+    validate_shape(cfg, model.s.stq_k6p.length() as usize)?;
     for (idx, ly) in model.layers.iter().enumerate() {
         let mix_ok = match (&ly.mix, ly.stq_gdn, ly.stq_attn) {
             (crate::eng::Mix::Gdn { ab, .. }, Some(sg), None) => {
@@ -388,22 +418,22 @@ pub fn bind(
         let rtr_ok = ly.rtr.as_ref().is_some_and(|r| r.bits == 16);
         let hc_ok = ly.ha.cm && ly.hm.cm;
         if ly.stq_pe.is_none() || !mix_ok || !sh_ok || !rtr_ok || !hc_ok {
-            return Err(RuntimeError::Config(format!(
+            return Err(format!(
                 "{ENV_W6H_DECODE}=1: layer {idx} missing required STQ/16-bit router/MMA8 HC2 tensors"
-            )));
+            ));
         }
     }
     if let Some(m) = mtp {
         if !m.layer.ha.cm || !m.layer.hm.cm {
-            return Err(RuntimeError::Config(format!(
+            return Err(format!(
                 "{ENV_W6H_DECODE}=1: MTP layer missing MMA8 HC2 weights"
-            )));
+            ));
         }
         if m.layer.stq_pe.is_some() {
             if !m.layer.rtr.as_ref().is_some_and(|r| r.bits == 16) {
-                return Err(RuntimeError::Config(format!(
+                return Err(format!(
                     "{ENV_W6H_DECODE}=1: STQ MTP layer requires 16-bit router"
-                )));
+                ));
             }
             let mtp_sh_ok = match m.layer.stq_shx {
                 Some(sh) => {
@@ -416,9 +446,9 @@ pub fn bind(
                 None => !m.layer.sdn.fr && m.layer.sdn.bits == 8 && m.layer.sdn.gs == 128,
             };
             if !mtp_sh_ok {
-                return Err(RuntimeError::Config(format!(
+                return Err(format!(
                     "{ENV_W6H_DECODE}=1: STQ MTP layer requires STQ (K6) or 8-bit gs=128 affine shared down weights"
-                )));
+                ));
             }
         }
     }
@@ -427,15 +457,108 @@ pub fn bind(
         if let Some(p) = ly.ple.as_ref().filter(|p| p.stq_kv.is_none()) {
             let kv = &p.kv;
             if !kv.fr && kv.bits == 8 && kv.gs == 64 {
-                ple_kv_bounds(kv.n, kv.k, (kv.q, kv.sb), ly.a.length()).map_err(|e| {
-                    RuntimeError::Config(format!("{ENV_W6H_DECODE}=1: layer {idx}: {e}"))
-                })?;
+                ple_kv_bounds(kv.n, kv.k, (kv.q, kv.sb), ly.a.length())
+                    .map_err(|e| format!("{ENV_W6H_DECODE}=1: layer {idx}: {e}"))?;
             }
         }
     }
-    let w6h =
-        crate::eng::W6hScr::try_new(&model.dev, cfg, w6h.mma).map_err(RuntimeError::Runtime)?;
-    model.s.w6h = Some(w6h);
+    Ok(())
+}
+
+/// Pure late-binding resolution for `ERALLM_METAL_WAVE6_DECODE`:
+/// - `Tri::Off`: skips eligibility and pipeline build, returning `Ok(None)`.
+/// - `Tri::On`: fails closed with `RuntimeError::Config` on eligibility failure and `RuntimeError::Runtime` on
+///   hardware / pipeline build failure.
+/// - `Tri::Auto`: falls back cleanly to `Ok(None)` and calls `clear_w3()` on either eligibility failure or
+///   hardware / pipeline build failure (e.g. insufficient device threadgroup capacity).
+pub fn resolve_bind_outcome<T>(
+    mode: Tri,
+    elig: std::result::Result<(), String>,
+    build: impl FnOnce() -> std::result::Result<T, String>,
+    clear_w3: impl FnOnce(),
+) -> Result<Option<T>> {
+    match mode {
+        Tri::Off => Ok(None),
+        Tri::On => {
+            elig.map_err(RuntimeError::Config)?;
+            build().map(Some).map_err(RuntimeError::Runtime)
+        }
+        Tri::Auto => {
+            if elig.is_err() {
+                clear_w3();
+                return Ok(None);
+            }
+            match build() {
+                Ok(v) => Ok(Some(v)),
+                Err(_) => {
+                    clear_w3();
+                    Ok(None)
+                }
+            }
+        }
+    }
+}
+
+/// Open-time binding & validation (runs before `promote_ready` / lease acquisition).
+/// Compiles `wave6h_decode.metal` and attaches `model.s.w6h` when `w6h.decode` is active (`w6h.mma` selects the MMA8
+/// K6 kernels); under `Tri::Auto`, unmet runtime/layer prerequisites or hardware limits fall back cleanly and clear
+/// `w3cfg.w6h`.
+#[cfg(target_os = "macos")]
+pub fn bind(
+    w6h: Wave6hCfg,
+    model: &mut crate::run::Model,
+    mtp: Option<&crate::mtp::Mtp>,
+) -> Result<()> {
+    let w3 = model.s.w3cfg;
+    match w6h.decode {
+        Tri::Off => {
+            if w3.w6h {
+                return Err(RuntimeError::Config(format!(
+                    "{ENV_W6H_DECODE}: Wave 3 QSA W6H plumbing mismatch (w3={w3:?}, w6h={w6h:?})"
+                )));
+            }
+            return Ok(());
+        }
+        Tri::On => {
+            if w3.w6h != w3.decode_split {
+                return Err(RuntimeError::Config(format!(
+                    "{ENV_W6H_DECODE}: Wave 3 QSA W6H plumbing mismatch (w3={w3:?}, w6h={w6h:?})"
+                )));
+            }
+        }
+        Tri::Auto => {
+            if w3.w6h && !w3.decode_split {
+                return Err(RuntimeError::Config(format!(
+                    "{ENV_W6H_DECODE}: Wave 3 QSA W6H plumbing mismatch (w3={w3:?}, w6h={w6h:?})"
+                )));
+            }
+            if w3.decode_split && !w3.w6h {
+                return Ok(());
+            }
+        }
+    }
+    let cfg = crate::model_cfg::global_cfg();
+    let elig = check_bind_eligible(cfg, model, mtp);
+    let dev = &model.dev;
+    let w3cfg = &mut model.s.w3cfg;
+    let built = resolve_bind_outcome(
+        w6h.decode,
+        elig,
+        || crate::eng::W6hScr::try_new(dev, cfg, w6h.mma),
+        || w3cfg.w6h = false,
+    )?;
+    if let Some(scr) = built {
+        if let Some(crate::lmf1::Lm::Stq(stq)) = model.lmh.as_mut() {
+            if let Err(e) = stq.enable_fast_draft(&model.dev) {
+                match w6h.decode {
+                    Tri::On => return Err(RuntimeError::Runtime(e)),
+                    Tri::Auto => eprintln!("{ENV_W6H_DECODE} auto fast-draft fallback: {e}"),
+                    Tri::Off => unreachable!(),
+                }
+            }
+        }
+        model.s.w6h = Some(scr);
+    }
     Ok(())
 }
 

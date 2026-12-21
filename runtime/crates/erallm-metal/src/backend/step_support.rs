@@ -25,8 +25,8 @@ use super::spec_exec::{
     eval_head_from_h0, prefill_prefix_pure, w6_open_gate, zero_toks_from, CbSink, MetalSpecBuffers,
 };
 use super::spec_runtime::{
-    check_wave6b_lm_head, metal_env_from_env, preflight_wave6b_lm_head_metadata,
-    query_gdn_prefill_pipeline, resolve_metal_dyn_c_csv, MetalSpecEnvConfig, Wave6bEnvCfg,
+    check_wave6b_lm_head, metal_env_from_env, query_gdn_prefill_pipeline, resolve_metal_dyn_c_csv,
+    resolve_wave6b_lm_head_metadata, MetalSpecEnvConfig, Tri, Wave6bEnvCfg,
 };
 pub(crate) use super::spec_verify::{run_mtp2_serial, run_standard_decode};
 #[cfg(test)]
@@ -505,7 +505,9 @@ fn load_model_under_lock(
     w4: crate::wave4::Wave4Cfg,
     w6d: crate::stq_kern::wave6d_cfg::Wave6dCfg,
     w6b: Wave6bEnvCfg,
+    lm_argmax_mode: Tri,
 ) -> Result<LockedMetalLoad> {
+    let mut w6b = w6b;
     let width_policy = spec_cfg.env_cfg.width_policy;
     let poison = |m| RuntimeError::Runtime(format!("Metal {m} lock poisoned"));
     let _open_guard = METAL_OPEN_LOCK.lock().map_err(|_| poison("open"))?;
@@ -523,7 +525,7 @@ fn load_model_under_lock(
         &incoming_mcfg,
     )
     .map_err(RuntimeError::Config)?;
-    let (hc_pf, lm_argmax_on) = (w6b.hc_pf, w6b.lm_argmax);
+    let hc_pf = w6b.hc_pf;
     let hc_bmax = crate::hc2m16::w6c_open_check(
         hc_pf,
         &incoming_mcfg,
@@ -532,8 +534,15 @@ fn load_model_under_lock(
     )?;
     let topk = crate::qsa::cached_or_parse_topk(std::env::var(crate::qsa::ENV_QSA_TOPK))
         .map_err(RuntimeError::Config)?;
-    let w3 = crate::qsa::wave3::open_w6h(|k| std::env::var(k), topk, &incoming_mcfg, w6b.decode);
-    let w3 = w3.map_err(RuntimeError::Config)?;
+    if w6b.decode == Tri::Auto
+        && crate::stq_kern::wave6h_cfg::validate_shape_cfg(&incoming_mcfg).is_err()
+    {
+        w6b.decode = Tri::Off;
+    }
+    let (w3, resolved_decode) =
+        crate::qsa::wave3::open_w6h_tri(|k| std::env::var(k), topk, &incoming_mcfg, w6b.decode)
+            .map_err(RuntimeError::Config)?;
+    w6b.decode = resolved_decode;
     let (rows, pre) = ((chunk_m, w2.tail_merge_max), w6.bmax_raw.or(hc_bmax));
     let w6 = crate::qsa::wave6e::w6e_open(w6b.qsa_masked, &incoming_mcfg, rows, topk, w6, pre)?;
     let w6 = crate::gdn_wy::w6g_open(w6b.gdn_wy, &incoming_mcfg, rows, w6)?;
@@ -564,10 +573,18 @@ fn load_model_under_lock(
     let bmax_pin = crate::eng::BmaxPinGuard::pin(w6.bmax_raw);
     let alloc_m = crate::prefill::prefill_m();
     let (mut model, mtp) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let model = crate::run::load_model_with_lm_argmax(store, w2, w3, w4, w6, lm_argmax_on)
-            .with_wave6c(hc_pf)
-            .with_wave6e(w6b.qsa_masked)
-            .with_wave6g_gdn(w6b.gdn_wy);
+        let model = crate::run::load_model_with_lm_argmax(
+            store,
+            w2,
+            w3,
+            w4,
+            w6,
+            lm_argmax_mode,
+            w6b.decode,
+        )
+        .with_wave6c(hc_pf)
+        .with_wave6e(w6b.qsa_masked)
+        .with_wave6g_gdn(w6b.gdn_wy);
         let mtp = should_load_mtp(
             spec_cfg.load_mtp,
             width_policy,
@@ -609,7 +626,7 @@ fn load_model_under_lock(
     )?;
     let open_spec = crate::stq_kern::wave6h_cfg::bind(w6b.w6h(), &mut model, mtp.as_ref())
         .and_then(|()| crate::mps_pf::bind(w6b.mps_pf, &mut model, mtp.as_ref(), has_gdn_pf))
-        .and_then(|()| check_wave6b_lm_head(lm_argmax_on, model.lmh.as_ref()))
+        .and_then(|()| check_wave6b_lm_head(w6b.lm_argmax == Tri::On, model.lmh.as_ref()))
         .and_then(|()| super::guards::resolve_open_spec(&model, mtp, width_policy));
     let (spec_mode, mtp) = match open_spec {
         Ok(v) => v,
@@ -672,6 +689,7 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     }
     // m-M4: Validate explicit Metal spec width, Wave 6B toggles, and `Q38_EMB_Q8` before touching files or locks.
     let (env_cfg, w6b) = metal_env_from_env()?;
+    let mut w6b = w6b;
     let emb_q8_override = parse_emb_q8_env(std::env::var("Q38_EMB_Q8"))?;
     // R1-M1: a malformed `Q38_QSA_TOPK` / Wave 3 / Wave 4 toggle is a config error here, before `METAL_OPEN_LOCK`.
     preflight_qsa_env(|k| std::env::var(k))?;
@@ -707,28 +725,27 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
         .map_err(RuntimeError::Format)?;
     // B3/M-B3a/M-B3b/R6-B1/R2-P0.1: Validate effective overlay-resolved embedding triplet & head shapes BEFORE loading.
     let preflight = validate_store_tensors(&store, &spec.checkpoint_dir, &config, emb_q8_override)?;
-    preflight_wave6b_lm_head_metadata(
+    let lm_argmax_mode = resolve_wave6b_lm_head_metadata(
         w6b.lm_argmax,
         &store,
         config.hidden_size,
         config.vocab,
         store_tensor_desc,
     )?;
-    crate::stq_kern::wave6h_cfg::store_gate(w6b.decode, &store)?;
+    w6b.decode = crate::stq_kern::wave6h_cfg::store_gate(w6b.decode, &store)?;
     super::spec_exec::w6_preflight_store(&store, w6d, w6b.hc_pf)?;
     let probit = probit_req.as_ref();
     let (incoming_profile, incoming_mcfg, verified_ple) =
         inspect_process_profile(spec, &checkpoint, &store, mcfg, &preflight, probit)?;
     let has_raw_dense = preflight.has_raw_dense;
     drop(preflight);
-    super::recipe_b_guards::validate_recipe_b_kernels(
-        incoming_mcfg.norm_zero_centred,
-        has_raw_dense,
-        &super::recipe_b_guards::KernelOptIns::from_open(
-            crate::stq_kern::wave6d_cfg::pinned_env(w6d),
-            &w6b,
-        )?,
+    let (zc, rb) = (incoming_mcfg.norm_zero_centred, has_raw_dense);
+    w6b.decode = crate::stq_kern::wave6h_cfg::resolve_recipe_b(w6b.decode, zc, rb);
+    let opt_ins = super::recipe_b_guards::KernelOptIns::from_open(
+        crate::stq_kern::wave6d_cfg::pinned_env(w6d),
+        &w6b,
     )?;
+    super::recipe_b_guards::validate_recipe_b_kernels(zc, rb, &opt_ins)?;
 
     // B2/M-mM3/R10-M1/R10-M2/R11-M1: Serialize profile checks, active lease, prefill_m, and load.
     let mut loaded = load_model_under_lock(
@@ -743,6 +760,7 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
         w4,
         w6d,
         w6b,
+        lm_argmax_mode,
     )?;
     loaded.model.s.probit_stats_print =
         probit_stats_print && crate::model_cfg::global_cfg().probit.is_some();
@@ -753,7 +771,7 @@ pub(crate) fn load_metal_bundle_locked(spec: &BackendLoadSpec) -> Result<LoadedM
     let mcfg = crate::model_cfg::global_cfg();
     let dyn_c_csv = resolve_metal_dyn_c_csv(
         mcfg.is_35b(),
-        w6b.decode,
+        loaded.model.s.w6h.is_some(),
         mcfg.default_dyn_c(),
         std::env::var("Q38_DYN_C"),
     )?;

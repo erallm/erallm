@@ -83,7 +83,7 @@ fn lmh_pruned_with(
     hd: &Head,
     k: &Kern,
     dir: &std::path::Path,
-    lm_argmax_on: bool,
+    lm_argmax_mode: crate::backend::spec_runtime::Tri,
 ) -> Option<crate::lmf1::Lm> {
     let mcfg = crate::model_cfg::global_cfg();
     let q38_lmh = std::env::var("Q38_LMH").ok();
@@ -91,7 +91,7 @@ fn lmh_pruned_with(
         mcfg.d,
         mcfg.vocab,
         hd.stq_lm.is_some(),
-        lm_argmax_on,
+        lm_argmax_mode == crate::backend::spec_runtime::Tri::On,
         q38_lmh.as_deref(),
     );
     match pick {
@@ -99,7 +99,14 @@ fn lmh_pruned_with(
         LmPick::Stq => {
             let (lb, sm) = hd.stq_lm.as_ref().expect("picked STQ");
             return Some(crate::lmf1::Lm::Stq(
-                crate::lmf1::StqLmHead::new_with_lm_argmax(dev, lb, *sm, k, dir, lm_argmax_on),
+                crate::lmf1::StqLmHead::new_with_lm_argmax_mode(
+                    dev,
+                    lb,
+                    *sm,
+                    k,
+                    dir,
+                    lm_argmax_mode,
+                ),
             ));
         }
         LmPick::Frt1 => {
@@ -212,18 +219,56 @@ pub fn load_model_with(
     w4: crate::wave4::Wave4Cfg,
     w6: crate::wave2::Wave6aCfg,
 ) -> Model {
-    let on =
+    let mode =
         crate::lmf1::lm_argmax_from_env(&|n| std::env::var(n)).unwrap_or_else(|e| panic!("{e}"));
-    load_model_with_lm_argmax(store, w2, w3, w4, w6, on)
+    let resolved = match mode {
+        crate::backend::spec_runtime::Tri::Off => crate::backend::spec_runtime::Tri::Off,
+        crate::backend::spec_runtime::Tri::On => crate::backend::spec_runtime::Tri::On,
+        crate::backend::spec_runtime::Tri::Auto => {
+            let lmh_conflict = std::env::var("Q38_LMH")
+                .ok()
+                .is_some_and(|v| v == "dense" || v == "frt1");
+            if lmh_conflict {
+                crate::backend::spec_runtime::Tri::Off
+            } else {
+                let mcfg = crate::model_cfg::global_cfg();
+                crate::backend::spec_runtime::resolve_wave6b_lm_head_metadata(
+                    mode,
+                    store,
+                    mcfg.d,
+                    mcfg.vocab,
+                    |s, k| {
+                        let info = s.t.get(k)?;
+                        Some(crate::backend::open_guards::TensorShapeDesc {
+                            dtype: &info.dtype,
+                            shape: &info.shape,
+                            byte_len: info.end.checked_sub(info.start)?,
+                        })
+                    },
+                )
+                .unwrap_or(crate::backend::spec_runtime::Tri::Off)
+            }
+        }
+    };
+    load_model_with_lm_argmax(
+        store,
+        w2,
+        w3,
+        w4,
+        w6,
+        resolved,
+        crate::backend::spec_runtime::Tri::Off,
+    )
 }
 
 pub fn load_model_with_lm_argmax(
     store: &Store,
     w2: crate::wave2::Wave2Cfg,
-    w3: crate::qsa::wave3::Wave3QsaCfg,
+    mut w3: crate::qsa::wave3::Wave3QsaCfg,
     w4: crate::wave4::Wave4Cfg,
     w6: crate::wave2::Wave6aCfg,
-    lm_argmax_on: bool,
+    lm_argmax_mode: crate::backend::spec_runtime::Tri,
+    w6h_decode: crate::backend::spec_runtime::Tri,
 ) -> Model {
     let dev = Device::system_default().unwrap();
     let q = dev.new_command_queue();
@@ -293,7 +338,10 @@ pub fn load_model_with_lm_argmax(
     // before `ng` unmaps `ng.trellis.mmap`, matching `Model`'s field drop order.
     let ng = eng::ngram(store, &cfg);
     let mut k = Kern::new(&dev);
-    k.bind_wave3(&dev, &w3);
+    crate::qsa::wave3::bind_wave3_with_auto_fallback(&mut w3, w6h_decode, |cfg| {
+        k.try_bind_wave3(&dev, cfg)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
     k.bind_wave4(&dev, &w4);
     if mega_on() {
         let t = Instant::now();
@@ -309,7 +357,7 @@ pub fn load_model_with_lm_argmax(
         eng::memrep(&layers, &s);
     }
     k.bind_q4ples1(&dev, &ng.trellis);
-    let lmh = lmh_pruned_with(&dev, &hd, &k, &store.dir, lm_argmax_on);
+    let lmh = lmh_pruned_with(&dev, &hd, &k, &store.dir, lm_argmax_mode);
     let residency = crate::backend::residency::ResidencySet::attach(
         &dev,
         &q,

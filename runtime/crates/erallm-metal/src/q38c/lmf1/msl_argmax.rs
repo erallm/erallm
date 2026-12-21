@@ -1,4 +1,4 @@
-//! Metal Wave 6B (`ERALLM_METAL_WAVE6_LM_ARGMAX=1`, default off): fused STQ-K6 `lm_head` GEMV + per-TG argmax.
+//! Metal Wave 6B (`ERALLM_METAL_WAVE6_LM_ARGMAX`, default `Auto` on eligible STQ-K6 `lm_head`): fused STQ-K6 `lm_head` GEMV + per-TG argmax.
 //!
 //! Replaces the greedy `M = 1..=6` tail of [`super::StqLmHead::encode_mg`] (`k_stq_h128_pre` + `k_stq_k6_mma_m{1,3,6}`
 //! writing `M * V` FP32 logits + the single-TG `k_stq_argmax_m` scan) with two dispatches:
@@ -15,7 +15,7 @@
 use crate::model_cfg::ModelCfg;
 use std::fmt::Write;
 
-/// Opt-in toggle (strict: unset / `""` / `"0"` off, `"1"` on, anything else rejected at model open).
+/// Tri-state toggle (strict: unset / `""` = `Auto`, `"0"` = `Off`, `"1"` = `On`; anything else rejected at model open).
 pub const ENV_WAVE6_LM_ARGMAX: &str = "ERALLM_METAL_WAVE6_LM_ARGMAX";
 /// Largest token count of the fused path (`k_stq_k6_lm_argmax_m{1..=6}`).
 pub const LM_ARGMAX_M_MAX: usize = 6;
@@ -36,11 +36,33 @@ pub const PART_BYTES: usize = 8;
 /// Line of the `k6_gemv_msl` epilogue at which the fused kernel swaps the logits store for the argmax epilogue.
 const SPLICE: &str = "  threadgroup float* red = smem;\n";
 
-/// Parse [`ENV_WAVE6_LM_ARGMAX`] through `get` (strict, see `parse_strict_flag`).
+/// Parse [`ENV_WAVE6_LM_ARGMAX`] through `get` (strict, see `parse_tri_flag`).
 pub fn lm_argmax_from_env(
     get: &dyn Fn(&str) -> Result<String, std::env::VarError>,
-) -> Result<bool, String> {
-    crate::backend::spec_runtime::parse_strict_flag(ENV_WAVE6_LM_ARGMAX, get(ENV_WAVE6_LM_ARGMAX))
+) -> Result<crate::backend::spec_runtime::Tri, String> {
+    crate::backend::spec_runtime::parse_tri_flag(ENV_WAVE6_LM_ARGMAX, get(ENV_WAVE6_LM_ARGMAX))
+}
+
+/// Resolve the outcome of building Wave 6B fused `lm_head` argmax under `Tri`:
+/// `Off` skips `build`, `On` propagates `Err`, and `Auto` falls back to `Ok(None)`.
+pub(crate) fn resolve_lm_argmax_build<T, F>(
+    mode: crate::backend::spec_runtime::Tri,
+    build: F,
+) -> Result<Option<T>, String>
+where
+    F: FnOnce() -> Result<T, String>,
+{
+    match mode {
+        crate::backend::spec_runtime::Tri::Off => Ok(None),
+        crate::backend::spec_runtime::Tri::On => build().map(Some),
+        crate::backend::spec_runtime::Tri::Auto => match build() {
+            Ok(v) => Ok(Some(v)),
+            Err(e) => {
+                eprintln!("{ENV_WAVE6_LM_ARGMAX} auto fallback: {e}");
+                Ok(None)
+            }
+        },
+    }
 }
 
 /// Shape contract of the fused path: K6 (`rate_n == 96`), `D % 128 == 0`, `V % 128 == 0`, `V > 0`, `V < 0xFFFF_FFFE`,

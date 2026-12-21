@@ -2,9 +2,11 @@
 //! strict env parsing, conflict checks, shape/scratch gates, exhaustive `stq_w6e_tile<N>`
 //! (including `N=32`) vs `stq_lane_read<N>` equivalence, and MSL/wiring invariants.
 use super::wave6h_cfg::{
-    kernel_specs, library, ple_kv_bounds, preflight, validate_shape, Wave6hCfg, ENV_W6H_DECODE,
-    ENV_W6H_DECODE_MMA, WAVE6H_OFF,
+    kernel_specs, library, ple_kv_bounds, preflight, resolve_bind_outcome, resolve_recipe_b,
+    resolve_store_gate, validate_shape, validate_shape_cfg, Wave6hCfg, ENV_W6H_DECODE,
+    ENV_W6H_DECODE_MMA, WAVE6H_AUTO, WAVE6H_OFF,
 };
+use crate::backend::spec_runtime::Tri;
 use crate::model_cfg::ModelCfg;
 use crate::stq_kern::STQ_RATES;
 use std::collections::HashMap;
@@ -143,16 +145,19 @@ fn w6h_fast_cw8(n: u32, words: &[u32], g: u32) -> [u32; 8] {
 
 #[test]
 fn wave6h_preflight_is_strict_raw_and_checks_conflicts() {
-    assert_eq!(preflight(map_get(&[])).unwrap(), WAVE6H_OFF);
+    assert_eq!(preflight(map_get(&[])).unwrap(), WAVE6H_AUTO);
     assert_eq!(
         preflight(map_get(&[(ENV_W6H_DECODE, "")])).unwrap(),
-        WAVE6H_OFF
+        WAVE6H_AUTO
     );
     assert_eq!(
         preflight(map_get(&[(ENV_W6H_DECODE, "0")])).unwrap(),
         WAVE6H_OFF
     );
-    assert!(preflight(map_get(&[(ENV_W6H_DECODE, "1")])).unwrap().decode);
+    assert_eq!(
+        preflight(map_get(&[(ENV_W6H_DECODE, "1")])).unwrap().decode,
+        Tri::On
+    );
 
     for bad in ["2", "true", " 1", "1 ", "yes"] {
         assert!(
@@ -169,7 +174,8 @@ fn wave6h_preflight_is_strict_raw_and_checks_conflicts() {
     };
     assert!(preflight(non_utf8).is_err());
 
-    // Conflicts are rejected ONLY when Wave 6H is ON.
+    // Under `Tri::Auto`, incompatible legacy overrides demote cleanly to `WAVE6H_OFF`.
+    // Under explicit `=1`, they fail closed with `RuntimeError::Config`.
     for (k, v) in [
         ("Q38_FUSE", "0"),
         ("Q38_MEGA", "1"),
@@ -180,12 +186,51 @@ fn wave6h_preflight_is_strict_raw_and_checks_conflicts() {
         ("Q38_K6_SPLITK", "0"),
         ("Q38_EGU_SPLIT", "0"),
     ] {
-        assert!(preflight(map_get(&[(k, v)])).is_ok());
+        assert_eq!(
+            preflight(map_get(&[(k, v)])).unwrap(),
+            WAVE6H_OFF,
+            "Auto must demote on {k}={v}"
+        );
+        assert_eq!(
+            preflight(map_get(&[(ENV_W6H_DECODE, "0"), (k, v)])).unwrap(),
+            WAVE6H_OFF
+        );
         assert!(
             preflight(map_get(&[(ENV_W6H_DECODE, "1"), (k, v)])).is_err(),
             "must reject {k}={v} when {ENV_W6H_DECODE}=1"
         );
     }
+    // `mega_flag` treats any non-"0" value (including `"false"` / `""`) as megakernel on: Auto must demote.
+    for mega_on in ["false", ""] {
+        assert_eq!(
+            preflight(map_get(&[("Q38_MEGA", mega_on)])).unwrap(),
+            WAVE6H_OFF
+        );
+    }
+    assert_eq!(
+        preflight(map_get(&[("Q38_MEGA", "0")])).unwrap(),
+        WAVE6H_AUTO
+    );
+
+    // Pure store & Recipe B resolution gates.
+    assert_eq!(resolve_store_gate(Tri::Off, false).unwrap(), Tri::Off);
+    assert_eq!(resolve_store_gate(Tri::Auto, false).unwrap(), Tri::Off);
+    assert_eq!(resolve_store_gate(Tri::Auto, true).unwrap(), Tri::Auto);
+    assert_eq!(resolve_store_gate(Tri::On, true).unwrap(), Tri::On);
+    assert!(resolve_store_gate(Tri::On, false).is_err());
+
+    assert_eq!(resolve_recipe_b(Tri::Auto, true, false), Tri::Off);
+    assert_eq!(resolve_recipe_b(Tri::Auto, false, true), Tri::Off);
+    assert_eq!(resolve_recipe_b(Tri::Auto, false, false), Tri::Auto);
+    assert_eq!(resolve_recipe_b(Tri::On, true, true), Tri::On);
+    assert_eq!(resolve_recipe_b(Tri::Off, false, false), Tri::Off);
+
+    // Pure ModelCfg shape pre-check accepts canonical 35B / 125B and rejects non-conforming geometry.
+    assert!(validate_shape_cfg(&ModelCfg::qwen4_35b()).is_ok());
+    assert!(validate_shape_cfg(&ModelCfg::qwen38_125b()).is_ok());
+    let mut bad_cfg = ModelCfg::qwen4_35b();
+    bad_cfg.d = 128;
+    assert!(validate_shape_cfg(&bad_cfg).is_err());
 }
 
 #[test]
@@ -193,20 +238,24 @@ fn wave6h_preflight_is_pure_and_never_leaks_across_opens() {
     use crate::qsa::wave3::{w3_buf_plan, w6h_qsa_split_bytes, W3Buf, WAVE3_OFF};
     let (on, mma) = ((ENV_W6H_DECODE, "1"), (ENV_W6H_DECODE_MMA, "1"));
     let both = Wave6hCfg {
-        decode: true,
+        decode: Tri::On,
         mma: true,
     };
     // Interleaved opens, including failed ones, each see only their own env.
     for _ in 0..2 {
         assert_eq!(preflight(map_get(&[on, mma])).unwrap(), both);
-        assert_eq!(preflight(map_get(&[])).unwrap(), WAVE6H_OFF);
+        assert_eq!(preflight(map_get(&[])).unwrap(), WAVE6H_AUTO);
+        assert_eq!(
+            preflight(map_get(&[(ENV_W6H_DECODE, "0")])).unwrap(),
+            WAVE6H_OFF
+        );
         assert!(
             preflight(map_get(&[mma])).is_err(),
-            "MMA=1 without DECODE=1"
+            "MMA=1 without explicit DECODE=1"
         );
         assert_eq!(preflight(map_get(&[on])).unwrap().mma, false);
         assert!(preflight(map_get(&[on, mma, ("Q38_FUSE", "0")])).is_err());
-        assert_eq!(preflight(map_get(&[])).unwrap(), WAVE6H_OFF);
+        assert_eq!(preflight(map_get(&[])).unwrap(), WAVE6H_AUTO);
         assert!(preflight(map_get(&[on, (ENV_W6H_DECODE_MMA, "2")])).is_err());
         assert_eq!(preflight(map_get(&[on, mma])).unwrap(), both);
     }
@@ -432,8 +481,9 @@ fn wave6l2_w6h_qsa_shape_gate_runs_only_with_w3_w6h_before_library_assembly() {
     let mut g2 = ModelCfg::qwen4_35b();
     (g2.qsa_qh, g2.qsa_kvh, g2.qsa_hd) = (8, 4, 256);
     assert!(crate::qsa::wave3_msl::w6h_qsa_validate(&g2).is_err());
-    let decode = preflight(map_get(&[(ENV_W6H_DECODE, "1")])).unwrap().decode;
-    assert!(decode);
+    let decode_tri = preflight(map_get(&[(ENV_W6H_DECODE, "1")])).unwrap().decode;
+    assert_eq!(decode_tri, Tri::On);
+    let decode = decode_tri == Tri::On;
     // (a) DECODE=1, DECODE_SPLIT=0: the W6H QSA kernels are unused, so G = 2 passes every W6H shape gate.
     assert!(validate_shape(&g2, k6p_bytes).is_ok());
     let w3 = WAVE3_OFF.w6h_open(decode, &g2).unwrap();
@@ -450,16 +500,41 @@ fn wave6l2_w6h_qsa_shape_gate_runs_only_with_w3_w6h_before_library_assembly() {
             if m.contains("G=2") && m.contains(ENV_W6H_DECODE) && m.contains(ENV_QSA_DECODE_SPLIT)),
         "{r:?}"
     );
+    // (c) DECODE=Auto, DECODE_SPLIT=1: G = 2 demotes decode cleanly to Off while genuine Wave 3 errors still surface.
+    let (w3_auto, dec_auto) = crate::qsa::wave3::open_w6h_tri(
+        map_get(&[(ENV_QSA_DECODE_SPLIT, "1")]),
+        512,
+        &g2,
+        Tri::Auto,
+    )
+    .unwrap();
+    assert!(!w3_auto.w6h && w3_auto.decode_split && dec_auto == Tri::Off);
+    assert!(crate::qsa::wave3::open_w6h_tri(
+        map_get(&[(ENV_QSA_DECODE_SPLIT, "1"), ("Q38_QSA_G", "0")]),
+        512,
+        &g2,
+        Tri::Auto,
+    )
+    .is_err());
     assert!(
         !ds.w6h_open(false, &g2).unwrap().w6h,
         "DECODE=0 skips the gate"
     );
     for cfg in [ModelCfg::qwen4_35b(), ModelCfg::qwen38_125b()] {
         assert!(ds.w6h_open(true, &cfg).unwrap().w6h);
+        let (w3_ok, dec_ok) = crate::qsa::wave3::open_w6h_tri(
+            map_get(&[(ENV_QSA_DECODE_SPLIT, "1")]),
+            512,
+            &cfg,
+            Tri::Auto,
+        )
+        .unwrap();
+        assert!(w3_ok.w6h && dec_ok == Tri::Auto);
     }
     // `load_model_under_lock` gates `w3` before `load_model_with_lm_argmax` (library assembly / `Kern::bind_wave3`).
     let src = include_str!("../../backend/step_support.rs");
-    let gate = src.find("wave3::open_w6h(|k| std::env::var(k), topk, &incoming_mcfg, w6b.decode)");
+    let gate =
+        src.find("wave3::open_w6h_tri(|k| std::env::var(k), topk, &incoming_mcfg, w6b.decode)");
     let gate = gate.unwrap();
     let err = gate + src[gate..].find("map_err(RuntimeError::Config)?").unwrap();
     let lib = src.find("load_model_with_lm_argmax(").unwrap();
@@ -469,4 +544,111 @@ fn wave6l2_w6h_qsa_shape_gate_runs_only_with_w3_w6h_before_library_assembly() {
         !src[open..lib].contains("wave3::open_cfg("),
         "ungated Wave 3 open at load"
     );
+}
+
+#[test]
+fn wave6h_late_bind_fallback_clears_w3_w6h_and_keeps_baseline_priors_under_auto() {
+    use crate::backend::spec_runtime::{resolve_metal_dyn_c_csv, METAL_DYN_C_35B_W6H_CSV};
+    use crate::qsa::wave3::{Wave3QsaCfg, WAVE3_OFF};
+    use erallm_runtime::RuntimeError;
+    let base_dyn_c = "10.10,12.10,14.20,17.20,19.10,20.40";
+    let miss = || Err(VarError::NotPresent);
+
+    // (1) Auto + eligibility failure -> Ok(None), w3.w6h cleared, build skipped, baseline priors kept.
+    let mut w3 = Wave3QsaCfg {
+        decode_split: true,
+        w6h: true,
+        ..WAVE3_OFF
+    };
+    let mut built_called = false;
+    let r = resolve_bind_outcome::<u32>(
+        Tri::Auto,
+        Err("layer 0 non-K6".into()),
+        || {
+            built_called = true;
+            Ok(1)
+        },
+        || w3.w6h = false,
+    )
+    .unwrap();
+    assert!(r.is_none() && !built_called && !w3.w6h);
+    assert_eq!(
+        resolve_metal_dyn_c_csv(true, r.is_some(), base_dyn_c, miss()).unwrap(),
+        base_dyn_c
+    );
+
+    // (2) Auto + hardware / TG-limit failure in W6hScr::try_new -> Ok(None), w3.w6h cleared, baseline priors kept.
+    w3.w6h = true;
+    let r = resolve_bind_outcome::<u32>(
+        Tri::Auto,
+        Ok(()),
+        || Err("max_total_threads_per_threadgroup (256) < 512".into()),
+        || w3.w6h = false,
+    )
+    .unwrap();
+    assert!(r.is_none() && !w3.w6h);
+    assert_eq!(
+        resolve_metal_dyn_c_csv(true, r.is_some(), base_dyn_c, miss()).unwrap(),
+        base_dyn_c
+    );
+
+    // (3) Auto + eligible + build ok -> Ok(Some), w3.w6h stays true, W6H priors selected.
+    w3.w6h = true;
+    let r = resolve_bind_outcome::<u32>(Tri::Auto, Ok(()), || Ok(7), || w3.w6h = false).unwrap();
+    assert_eq!(r, Some(7));
+    assert!(w3.w6h);
+    assert_eq!(
+        resolve_metal_dyn_c_csv(true, r.is_some(), base_dyn_c, miss()).unwrap(),
+        METAL_DYN_C_35B_W6H_CSV
+    );
+
+    // (4) Explicit On fails closed: eligibility -> Config, hardware build -> Runtime.
+    assert!(matches!(
+        resolve_bind_outcome::<u32>(Tri::On, Err("bad layer".into()), || Ok(1), || {}),
+        Err(RuntimeError::Config(_))
+    ));
+    assert!(matches!(
+        resolve_bind_outcome::<u32>(Tri::On, Ok(()), || Err("tg limit".into()), || {}),
+        Err(RuntimeError::Runtime(_))
+    ));
+}
+
+#[test]
+fn wave6h_wave3_qsa_bind_retries_baseline_under_auto_and_fails_closed_under_on() {
+    use crate::qsa::wave3::{bind_wave3_with_auto_fallback, Wave3QsaCfg, WAVE3_OFF};
+
+    // Auto: W6H QSA compile/PSO failure clears w3.w6h and retries baseline Wave 3 QSA.
+    let mut w3 = Wave3QsaCfg {
+        decode_split: true,
+        w6h: true,
+        ..WAVE3_OFF
+    };
+    let mut attempts = Vec::new();
+    bind_wave3_with_auto_fallback(&mut w3, Tri::Auto, |cfg| {
+        attempts.push(cfg.w6h);
+        if cfg.w6h {
+            Err("k_attn_step_qsa_gsk_w6h compile failed".into())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    assert_eq!(attempts, vec![true, false]);
+    assert!(w3.decode_split && !w3.w6h);
+
+    // Explicit On: fails closed on W6H QSA failure without retrying baseline QSA.
+    let mut w3_on = Wave3QsaCfg {
+        decode_split: true,
+        w6h: true,
+        ..WAVE3_OFF
+    };
+    let mut on_attempts = 0;
+    let err = bind_wave3_with_auto_fallback(&mut w3_on, Tri::On, |_| {
+        on_attempts += 1;
+        Err("k_attn_step_qsa_gsk_w6h compile failed".into())
+    })
+    .unwrap_err();
+    assert_eq!(on_attempts, 1);
+    assert!(err.contains("k_attn_step_qsa_gsk_w6h"), "{err}");
+    assert!(w3_on.w6h);
 }

@@ -9,7 +9,7 @@
 
 use erallm_runtime::{Result, RuntimeError};
 
-use super::spec_runtime::Wave6bEnvCfg;
+use super::spec_runtime::{Tri, Wave6bEnvCfg};
 
 /// Opt-in kernel paths of one open that Recipe B checkpoints cannot run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,7 +38,8 @@ impl KernelOptIns {
         let w6a = crate::wave2::Wave6aCfg::from_var_lookup(&get).map_err(RuntimeError::Config)?;
         Ok(Self {
             mega: crate::run::mega_flag(get(crate::wave2::ENV_MEGA)),
-            w6_decode: w6b.decode,
+            // Only explicit `ERALLM_METAL_WAVE6_DECODE=1` fails closed on Recipe B; `Auto` falls back cleanly.
+            w6_decode: w6b.decode == Tri::On,
             w6_hc_pf: w6b.hc_pf,
             w6_mps_pf: w6b.mps_pf,
             w6_k6_smat: w6a.w6d.k6_smat,
@@ -190,8 +191,13 @@ mod tests {
 
     #[test]
     fn wave6b_opt_ins_come_from_the_validated_open_cfg() {
+        // Default `Tri::Auto` for `ERALLM_METAL_WAVE6_DECODE` must not fail closed on Recipe B.
+        let auto_r = KernelOptIns::from_open(lookup(&[]), &Wave6bEnvCfg::default()).unwrap();
+        assert!(!auto_r.w6_decode);
+        assert!(validate_recipe_b_kernels(true, true, &auto_r).is_ok());
+
         let w6b = Wave6bEnvCfg {
-            decode: true,
+            decode: Tri::On,
             hc_pf: true,
             mps_pf: true,
             ..Wave6bEnvCfg::default()
