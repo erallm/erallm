@@ -236,6 +236,35 @@ def _test_missing_extra_and_status(repo: Path, mc: Any) -> None:
                 "figures.html drift 215.9 mutation",
             ),
             (
+                mc.FIGURES_HTML_REL,
+                (root / mc.FIGURES_HTML_REL)
+                .read_text(encoding="utf-8")
+                .replace("RTX.e33.text512.toFixed(1)", "'215.9'", 1),
+                "figures.html single-quoted stat-strip 215.9 mutation",
+            ),
+            (
+                mc.FIGURES_HTML_REL,
+                (root / mc.FIGURES_HTML_REL)
+                .read_text(encoding="utf-8")
+                .replace(
+                    "`${RTX.e33.text512.toFixed(1)} and ${RTX.e42.text512.toFixed(1)} tok/s decode on one RTX 4090`",
+                    "`215.9 and ${RTX.e42.text512.toFixed(1)} tok/s decode on one RTX 4090`",
+                    1,
+                ),
+                "figures.html partial hardcoded h1 215.9 mutation",
+            ),
+            (
+                mc.FIGURES_HTML_REL,
+                (root / mc.FIGURES_HTML_REL)
+                .read_text(encoding="utf-8")
+                .replace(
+                    "`${RTX.e33.text512.toFixed(1)} and ${RTX.e42.text512.toFixed(1)} tok/s decode on one RTX 4090`",
+                    '"215.9 and 213.7 tok/s decode on one RTX 4090"',
+                    1,
+                ),
+                "figures.html hardcoded h1 215.9 tok/s mutation",
+            ),
+            (
                 mc.README_HERO_SVGS[0],
                 (root / mc.README_HERO_SVGS[0])
                 .read_text(encoding="utf-8")

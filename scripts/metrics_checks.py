@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -358,9 +359,52 @@ def _check_figures_html(root: Path, metrics: dict[str, Any], errors: list[str]) 
                     errors.append(
                         f"{FIGURES_HTML_REL}: RTX.{c['id']}.{js_k}={got if ok else '<invalid>'} != {exp}"
                     )
-            tps_tok = f"{float(c['rtx4090']['text512_tps']):.1f}"
-            if tps_tok not in text:
-                errors.append(f"{FIGURES_HTML_REL}: missing `{tps_tok}` headline/stat string")
+    body_idx = script_txt.find("function speed()")
+    if body_idx == -1:
+        errors.append(f"{FIGURES_HTML_REL}: missing `function speed()`")
+    else:
+        end_idx = script_txt.find("function footprint()", body_idx)
+        speed_txt = script_txt[body_idx:] if end_idx == -1 else script_txt[body_idx:end_idx]
+        m_stats = re.search(r"const\s+stats\s*=\s*\[(?P<val>.*?)\];", speed_txt, re.DOTALL)
+        m_h1 = re.search(r"\bh1\s*:\s*(?P<val>[^,\n]+)", speed_txt)
+        if m_stats is None:
+            errors.append(f"{FIGURES_HTML_REL}: `speed()` missing `const stats = [...]`")
+        else:
+            st_val = m_stats.group("val")
+            for c in metrics["checkpoints"]:
+                if _rtx_measured(c) and f"RTX.{c['id']}.text512" not in st_val:
+                    errors.append(
+                        f"{FIGURES_HTML_REL}: `speed()` stats must derive from `RTX.{c['id']}.text512`"
+                    )
+            if re.search(
+                r"""\[\s*['"`]\d+(?:\.\d+)?k?['"`]\s*,\s*['"`]\s*tok/s['"`]""",
+                st_val,
+                re.IGNORECASE,
+            ):
+                errors.append(
+                    f"{FIGURES_HTML_REL}: hardcoded numeric stat-strip literal in `speed()` (derive from `RTX`)"
+                )
+        if m_h1 is None:
+            errors.append(f"{FIGURES_HTML_REL}: `speed()` missing `h1:` headline")
+        else:
+            h1_val = m_h1.group("val")
+            for c in metrics["checkpoints"]:
+                if _rtx_measured(c) and f"RTX.{c['id']}.text512" not in h1_val:
+                    errors.append(
+                        f"{FIGURES_HTML_REL}: `speed()` h1 must derive from `RTX.{c['id']}.text512`"
+                    )
+            if re.search(r"\b\d+\.\d+\b", re.sub(r"\$\{[^}]*\}", "", h1_val)):
+                errors.append(
+                    f"{FIGURES_HTML_REL}: hardcoded decimal value in `speed()` h1 (derive from `RTX`)"
+                )
+        if re.search(
+            r"""['"`][^'"`]*\b\d+(?:\.\d+)?\s*(?:tok/s|t/s)\b""",
+            speed_txt,
+            re.IGNORECASE,
+        ):
+            errors.append(
+                f"{FIGURES_HTML_REL}: hardcoded numeric tok/s literal in `speed()` (derive from `RTX`)"
+            )
     return 1
 
 

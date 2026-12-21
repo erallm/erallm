@@ -160,8 +160,8 @@ function speed() {
   const W = 1600, H = 900;
   let s = "";
   // stat strip
-  const stats = [["216.0", " tok/s", "RTX 4090 decode, EraLLM 3.3bpw", "#2563EB"], ["213.7", " tok/s", "RTX 4090 decode, EraLLM 4.2bpw", "#2563EB"],
-    ["12.6k", " tok/s", "RTX 4090 prefill, 4K prompt, 3.3bpw", "#2563EB"], ["1.82×", "", "M4 Max decode vs llama.cpp (historical)", "#0B1220"]];
+  const stats = [[RTX.e33.text512.toFixed(1), " tok/s", "RTX 4090 decode, EraLLM 3.3bpw", "#2563EB"], [RTX.e42.text512.toFixed(1), " tok/s", "RTX 4090 decode, EraLLM 4.2bpw", "#2563EB"],
+    [`${(RTX.e33.pre4k / 1000).toFixed(1)}k`, " tok/s", "RTX 4090 prefill, 4K prompt, 3.3bpw", "#2563EB"], [`${M4[0][1].toFixed(2)}×`, "", "M4 Max decode vs llama.cpp (historical)", "#0B1220"]];
   s += card(56, 132, 1488, 104);
   stats.forEach(([big, unit, l, c], i) => {
     const x = 56 + i * 372;
@@ -202,7 +202,7 @@ function speed() {
   s += t(bx - 14, uy + 17, "6.1bpw", { size: 14.5, fill: "#1F2937", anchor: "end" });
   s += `<rect x="${bx}" y="${uy}" width="${(wx - bx - 6).toFixed(1)}" height="26" rx="4" fill="none" stroke="#D4D2CB" stroke-dasharray="4 3"/>`;
   s += t(bx + 12, uy + 18, "unsupported on 24 GiB · not benchmarked", { size: 13.5, fill: "#6B7280" });
-  s += t(cx + 24, cy + ch - 46, "6.1bpw: 25.86 GiB of non-PLE shards exceed the card; erallm check passes. Needs a 32 GB+ GPU or a 64 GB+ Mac.", { size: 13.5, fill: "#6B7280" });
+  s += t(cx + 24, cy + ch - 46, `6.1bpw: ${P.e61.nonple.toFixed(2)} GiB of non-PLE shards exceed the card; erallm check passes. Needs a 32 GB+ GPU or a 64 GB+ Mac.`, { size: 13.5, fill: "#6B7280" });
   s += t(cx + 24, cy + ch - 24, "No baseline runtime was re-measured on v0.2.0, so this panel makes no cross-runtime speed claim.", { size: 13.5, fill: "#6B7280" });
   // M4 card
   const mx = 976, my = 260, mw = 568, mh = 560;
@@ -227,7 +227,7 @@ function speed() {
     s += t(x + 14, fy + 64, l, { size: 12.5, fill: "#6B7280" }) + t(x + 14, fy + 80, l2, { size: 12.5, fill: "#6B7280" });
   });
   return { svg: `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="position:absolute;left:0;top:0">${s}</svg>`,
-    eb: "EraLLM runtime v0.2.0 · one checkpoint, two platforms", h1: "216.0 and 213.7 tok/s decode on one RTX 4090", sub: "",
+    eb: "EraLLM runtime v0.2.0 · one checkpoint, two platforms", h1: `${RTX.e33.text512.toFixed(1)} and ${RTX.e42.text512.toFixed(1)} tok/s decode on one RTX 4090`, sub: "",
     foot: "RTX 4090: erallm v0.2.0 (3bac096) on the exported 3.3bpw and 4.2bpw checkpoints; VRAM is the nvidia-smi total peak with a 512 / 4K prompt. Apple M4 Max ratios and RSS are historical, from prior checkpoints of the same size class (interleaved 12-arm ABBA runs); the v2 Metal re-benchmark is pending. Metrics 2026-12-21." };
 }
 
@@ -277,7 +277,7 @@ function footprint() {
     s += t(bx + (tot / max) * bw + 10, y + 22, tot.toFixed(2), { size: 15, weight: 700, fill: "#0B1220", mono: true });
   });
   s += `<rect x="${lx + 440}" y="${top + 6.6 * step}" width="272" height="64" rx="10" fill="#EEF3FE" stroke="#C7D7FB"/>`;
-  s += t(lx + 456, top + 6.6 * step + 27, "PLE 38.15 → 7.30–14.45 GiB", { size: 17, weight: 700, fill: "#1E3A8A" });
+  s += t(lx + 456, top + 6.6 * step + 27, `PLE ${BF16.ple.toFixed(2)} → ${P.e33.ple.toFixed(2)}–${P.e61.ple.toFixed(2)} GiB`, { size: 17, weight: 700, fill: "#1E3A8A" });
   s += t(lx + 456, top + 6.6 * step + 49, "Q4PLES1 across the three exports", { size: 13, fill: "#1E3A8A" });
 
   // right: matched KL
