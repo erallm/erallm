@@ -113,7 +113,9 @@ fn wave6a_cfg_propagates_from_open_and_diag_load_is_off() {
     let step = include_str!("../../backend/step_support.rs");
     assert!(step.contains("let (w2, w6, chunk_m) = crate::wave2::open_cfg_w6_model("));
     assert!(
-        step.contains("crate::run::load_model_with_lm_argmax(store, w2, w3, w4, w6, lm_argmax_on)")
+        step.contains("crate::run::load_model_with_lm_argmax(")
+            && step.contains("lm_argmax_mode")
+            && step.contains("w6b.decode")
     );
     // `Scr` never rereads the Wave 6A env after model loading starts.
     let w3 = include_str!("../eng/enc_qsa_wave3.rs");

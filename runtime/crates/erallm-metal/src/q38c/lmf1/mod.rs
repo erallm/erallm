@@ -47,6 +47,7 @@ use frt1::{fwht128, sign128};
 use metal::*;
 use msl::scan_m;
 pub use msl::{lmh_frt1_msl, lmh_frt1_msl_for, mmax_lm, MMAX_LM};
+pub(crate) use msl_argmax::resolve_lm_argmax_build;
 pub use msl_argmax::{
     k6_lm_argmax_msl, lm_argmax_batch_out_offs, lm_argmax_from_env, lm_argmax_kernel_name,
     lm_argmax_kernel_names, lm_argmax_partial_bytes, lm_argmax_uniform_x_stride,
@@ -55,6 +56,63 @@ pub use msl_argmax::{
     PART_NO_FINITE,
 };
 pub use stq_head::StqLmHead;
+
+/// Metal Wave 6B fused `k_stq_k6_lm_argmax_m{1..6}` + `k_stq_lm_argmax_reduce` state.
+pub(super) struct StqLmArgmax {
+    pub(super) gemv: Vec<ComputePipelineState>,
+    pub(super) reduce: ComputePipelineState,
+    pub(super) part: Buffer,
+    pub(super) n_blks: usize,
+}
+
+fn try_build_lm_argmax(
+    dev: &Device,
+    d: usize,
+    v: usize,
+    rate_n: usize,
+) -> Result<StqLmArgmax, String> {
+    validate_lm_argmax_shape(d, v, rate_n)?;
+    let opts = CompileOptions::new();
+    opts.set_fast_math_enabled(false);
+    let lib = dev
+        .new_library_with_source(&lmh_argmax_msl_for(crate::model_cfg::global_cfg()), &opts)
+        .map_err(|e| format!("Wave 6B lm argmax MSL: {e}"))?;
+    let pso = |n: &str, th: u64| -> Result<ComputePipelineState, String> {
+        let f = lib.get_function(n, None).map_err(|e| format!("{n}: {e}"))?;
+        let p = dev
+            .new_compute_pipeline_state_with_function(&f)
+            .map_err(|e| format!("{n}: {e}"))?;
+        let max_th = p.max_total_threads_per_threadgroup();
+        if max_th < th {
+            return Err(format!("{n}: max {max_th} threads/TG < {th}"));
+        }
+        Ok(p)
+    };
+    let gemv = (1..=LM_ARGMAX_M_MAX)
+        .map(|m| pso(&lm_argmax_kernel_name(m), LM_ARGMAX_THREADS))
+        .collect::<Result<Vec<_>, _>>()?;
+    let reduce = pso(LM_ARGMAX_REDUCE, LM_ARGMAX_REDUCE_THREADS)?;
+    Ok(StqLmArgmax {
+        gemv,
+        reduce,
+        part: dev.new_buffer(
+            lm_argmax_partial_bytes(v) as u64,
+            MTLResourceOptions::StorageModeShared,
+        ),
+        n_blks: v / 128,
+    })
+}
+
+pub(super) fn build_lm_argmax(
+    dev: &Device,
+    d: usize,
+    v: usize,
+    rate_n: usize,
+    mode: crate::backend::spec_runtime::Tri,
+) -> Option<StqLmArgmax> {
+    resolve_lm_argmax_build(mode, || try_build_lm_argmax(dev, d, v, rate_n))
+        .unwrap_or_else(|e| panic!("{e}"))
+}
 
 /// the greedy lm_head of the drivers: lmh38 (certified exact pruning), FRT1 top-K + exact aff8 (Q38_LMH=frt1), STQ-K6,
 /// or the exact dense affine-8 head (`k_lm` + `k_argmax`) for geometries the pruned heads do not support (Recipe B)

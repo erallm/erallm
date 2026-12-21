@@ -166,6 +166,49 @@ pub fn open_w6h(
     open_cfg(get, topk, Some((cfg.qsa_qh, cfg.qsa_kvh)))?.w6h_open(decode, cfg)
 }
 
+/// Tri-state Wave 3 + W6H QSA open: `Off` keeps `w6h=false`; `On` fails closed if `w6h_qsa_validate(cfg)` fails;
+/// `Auto` demotes `decode` to `Tri::Off` (with `w3.w6h=false`) if `w6h_qsa_validate(cfg)` fails, while genuine
+/// Wave 3 env errors from [`open_cfg`] always propagate.
+pub fn open_w6h_tri(
+    get: impl Fn(&str) -> Result<String, std::env::VarError>,
+    topk: usize,
+    cfg: &crate::model_cfg::ModelCfg,
+    decode: crate::backend::spec_runtime::Tri,
+) -> Result<(Wave3QsaCfg, crate::backend::spec_runtime::Tri), String> {
+    use crate::backend::spec_runtime::Tri;
+    let base = open_cfg(get, topk, Some((cfg.qsa_qh, cfg.qsa_kvh)))?;
+    match decode {
+        Tri::Off => Ok((base, Tri::Off)),
+        Tri::On => Ok((base.w6h_open(true, cfg)?, Tri::On)),
+        Tri::Auto => match base.w6h_open(true, cfg) {
+            Ok(w3) => Ok((w3, Tri::Auto)),
+            Err(_) => Ok((base, Tri::Off)),
+        },
+    }
+}
+
+/// Bind Wave 3 QSA kernels with `Tri::Auto` W6H fallback: if `decode == Tri::Auto && w3.w6h` and
+/// `try_bind(w3)` fails (e.g., W6H QSA compile or PSO failure), clears `w3.w6h` and retries baseline
+/// Wave 3 QSA once. Explicit `Tri::On` fails closed without retrying.
+pub(crate) fn bind_wave3_with_auto_fallback<F>(
+    w3: &mut Wave3QsaCfg,
+    decode: crate::backend::spec_runtime::Tri,
+    mut try_bind: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Wave3QsaCfg) -> Result<(), String>,
+{
+    match try_bind(w3) {
+        Ok(()) => Ok(()),
+        Err(e) if decode == crate::backend::spec_runtime::Tri::Auto && w3.w6h => {
+            eprintln!("ERALLM_METAL_WAVE6_DECODE auto QSA fallback: {e}");
+            w3.w6h = false;
+            try_bind(w3)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Keys attended by position `pos` (`k_attn_step_qsa*` / `k_attn_pf_qsa_g`): sparse (`(pos + 1) / 4 > topk`) =
 /// `4 topk` selected keys + the tail `[4 ((pos + 1) / 4), pos]`; dense = every key `<= pos`.
 pub fn qsa_nk(pos: usize, topk: usize) -> usize {

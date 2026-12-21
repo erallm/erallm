@@ -381,16 +381,17 @@ fn make_case(it: usize, ot: usize, seed: u64) -> Case {
 
 #[test]
 fn wave6b_lm_argmax_toggle_is_strict() {
+    use crate::backend::spec_runtime::Tri;
     let env = |v: Option<&'static str>| {
         move |k: &str| match (k, v) {
             (ENV_WAVE6_LM_ARGMAX, Some(s)) => Ok(s.to_string()),
             _ => Err(std::env::VarError::NotPresent),
         }
     };
-    assert_eq!(lm_argmax_from_env(&env(None)), Ok(false));
-    assert_eq!(lm_argmax_from_env(&env(Some(""))), Ok(false));
-    assert_eq!(lm_argmax_from_env(&env(Some("0"))), Ok(false));
-    assert_eq!(lm_argmax_from_env(&env(Some("1"))), Ok(true));
+    assert_eq!(lm_argmax_from_env(&env(None)), Ok(Tri::Auto));
+    assert_eq!(lm_argmax_from_env(&env(Some(""))), Ok(Tri::Auto));
+    assert_eq!(lm_argmax_from_env(&env(Some("0"))), Ok(Tri::Off));
+    assert_eq!(lm_argmax_from_env(&env(Some("1"))), Ok(Tri::On));
     for bad in ["2", "true", "on", "01", " 1", "1 ", "-1"] {
         let e = lm_argmax_from_env(&env(Some(bad))).unwrap_err();
         assert!(e.contains(ENV_WAVE6_LM_ARGMAX), "{bad}: {e}");
@@ -707,4 +708,36 @@ fn wave6b_stride_overflow_trellis_words_and_dup_out_offsets() {
     let (ob, offs) = lm_argmax_batch_out_offs(&[12, 4, 24]).expect("distinct aligned offsets");
     assert_eq!(ob, 4);
     assert_eq!(&offs[..3], &[2, 0, 5]);
+}
+
+#[test]
+fn wave6b_resolve_lm_argmax_build_tri_semantics() {
+    use crate::backend::spec_runtime::Tri;
+    let mut called = false;
+    assert_eq!(
+        resolve_lm_argmax_build(Tri::Off, || -> Result<u32, String> {
+            called = true;
+            Ok(1)
+        }),
+        Ok(None)
+    );
+    assert!(!called, "Tri::Off must not compile or probe pipelines");
+
+    assert_eq!(
+        resolve_lm_argmax_build(Tri::Auto, || Ok(42u32)),
+        Ok(Some(42))
+    );
+    assert_eq!(
+        resolve_lm_argmax_build(Tri::Auto, || -> Result<u32, String> {
+            Err("k_stq_k6_lm_argmax_m1: max 256 threads/TG < 512".into())
+        }),
+        Ok(None),
+        "Tri::Auto must fall back cleanly on compile or TG-capacity failure"
+    );
+
+    let err = resolve_lm_argmax_build(Tri::On, || -> Result<u32, String> {
+        Err("k_stq_k6_lm_argmax_m1: max 256 threads/TG < 512".into())
+    })
+    .unwrap_err();
+    assert!(err.contains("threads/TG"), "{err}");
 }
