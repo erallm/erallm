@@ -6,7 +6,7 @@ Low-bit quantization recipes and native `erallm-checkpoint` v1 exporters for [Er
 
 - Core schema validation, preset and unified-policy inspection (`erallm-quant presets [--unified] [--json]`), allocation planning, and dry-run inspection require only `erallm-format` and `numpy`.
 - Install from PyPI with `uv pip install erallm-quant` (optional PyTorch extra: `uv pip install "erallm-quant[torch]"`; Linux CUDA extra with Triton and NVML: `uv pip install "erallm-quant[cuda]"`). From a repository checkout, run `uv sync --frozen --dev` (or `uv sync --frozen --dev --package erallm-quant --extra torch`).
-- Published Hugging Face checkpoints (`4.2bpw`, `3.3bpw`) remain `schema_version = 1` exports reproduced from precomputed intermediates; running either legacy presets or unified policy operating points requires a site profile (`--site <site.json>` or `ERALLM_QUANT_SITE`) and site variables (`--set KEY=VALUE`). Standalone BF16-to-checkpoint quantization without precomputed intermediates is on the roadmap.
+- Published Hugging Face v2 checkpoints (`3.3bpw`, `4.2bpw`, `6.1bpw`, locked in `eval/published/checkpoints.json`) use the unified `schema_version = 2` policy (`norm_convention = "zero_centred"`), while legacy `schema_version = 1` presets (`4.2bpw`, `3.3bpw` in `public_presets.json`) remain supported for backward compatibility; running either legacy presets or unified policy operating points requires a site profile (`--site <site.json>` or `ERALLM_QUANT_SITE`) and site variables (`--set KEY=VALUE`). Standalone BF16-to-checkpoint quantization without precomputed intermediates is on the roadmap.
 
 ## Unified Quantization Policy (`schema_version = 2`)
 

@@ -42,7 +42,7 @@ export type EventName =
   | "fit_checked"
   | "wish_submitted"
   | "pareto_point_pinned"
-  | "pareto_axis_changed"
+  | "pareto_metric_changed"
   | "code_copied"
   | "outbound_click";
 

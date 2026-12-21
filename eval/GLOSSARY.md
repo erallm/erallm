@@ -17,7 +17,7 @@ A pinned measurement specification fixing corpus, metrics, decoding parameters, 
 _Avoid_: suite, harness
 
 **Fidelity**:
-Closeness of a **Subject**'s output distribution (top-256 KL divergence, top-1 agreement) or task outcomes to the **Reference Model**.
+Closeness of a **Subject**'s output distribution (full-vocabulary FP64 KL divergence against `base_fp32` with `TF32=False`; archived legacy v1 evaluations used top-256 KL and top-1 agreement) or task outcomes to the **Reference Model**.
 _Avoid_: quality
 
 **Throughput**:

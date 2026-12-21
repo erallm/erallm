@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "base_model": "Qwen/Qwen4-35B-A3B",
+  "total_params": 56376690595,
+  "bpw_formula": "8 * (shard_bytes + ple_bytes) / total_params",
+  "collection_url": "https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589",
+  "checkpoints": [
+    {
+      "id": "e33",
+      "variant": "3.3bpw",
+      "repo": "erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw",
+      "hf_revision": "2cff3451d7cec23a403fd3dd6f8fcbba8e2cadf9",
+      "manifest_sha256": "efee59b2e902016b630251647fd443c28282872c0d60f8948639b3b542cd4d67",
+      "manifest_prefix": "efee59b2",
+      "measured_bpw": 3.303,
+      "disk_gib": 21.7,
+      "non_ple_gib": 14.38,
+      "ple_gib": 7.3,
+      "total_bytes": 23295227252,
+      "tensors": 1047,
+      "file_count": 13,
+      "norm_convention": "zero_centred",
+      "min_erallm_version": "0.1.5"
+    },
+    {
+      "id": "e42",
+      "variant": "4.2bpw",
+      "repo": "erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw",
+      "hf_revision": "3bf64b07a71e10bb85bf5cb981714ef3ff6f518b",
+      "manifest_sha256": "fc16d853eb4b3a40182966b4c972c13e8833296c80d930fa9635eae81d98ab77",
+      "manifest_prefix": "fc16d853",
+      "measured_bpw": 4.2401,
+      "disk_gib": 27.85,
+      "non_ple_gib": 18.14,
+      "ple_gib": 9.69,
+      "total_bytes": 29898511968,
+      "tensors": 1047,
+      "file_count": 15,
+      "norm_convention": "zero_centred",
+      "min_erallm_version": "0.1.5"
+    },
+    {
+      "id": "e61",
+      "variant": "6.1bpw",
+      "repo": "erallm-dev/Qwen4-35B-A3B-EraLLM-6.1bpw",
+      "hf_revision": "31b7ce5710a3450d7b7930a19fb78cff355cc0a1",
+      "manifest_sha256": "7835108765dbd6cc0ecaf301656ca192b1d3864c361f8fb7939670dee8875de1",
+      "manifest_prefix": "78351087",
+      "measured_bpw": 6.143,
+      "disk_gib": 40.33,
+      "non_ple_gib": 25.86,
+      "ple_gib": 14.45,
+      "total_bytes": 43308446993,
+      "tensors": 1047,
+      "file_count": 17,
+      "norm_convention": "zero_centred",
+      "min_erallm_version": "0.1.5"
+    }
+  ],
+  "legacy_v1": {
+    "metrics_file": "eval/published/legacy_v1_metrics.json",
+    "presets_file": "quant/src/erallm_quant/presets/public_presets.json",
+    "metrics_date": "2026-12-08",
+    "protocol": "top-256 KL vs BF16 reference (archived; strictly isolated from v2 full-vocab FP64)",
+    "checkpoints": [
+      {
+        "id": "e42",
+        "variant": "4.2bpw",
+        "manifest_sha256": "ce52126fcf1bcdfd3cbdb61c3cae96bd55b13e3338d755bfd7fc80478ed33b78",
+        "manifest_prefix": "ce52126f",
+        "measured_bpw": 4.2401
+      },
+      {
+        "id": "e33",
+        "variant": "3.3bpw",
+        "manifest_sha256": "6931dcaaf4c5810e9509010959d5991c52cfadffa9204444dbf2f7b87cbf543f",
+        "manifest_prefix": "6931dcaa",
+        "measured_bpw": 3.303
+      }
+    ]
+  }
+}

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Supported release lines are tracked in a single table at [RELEASES.md#supported-versions](RELEASES.md#supported-versions). During `0.x`, only the latest `0.x` line (currently `0.1.x` and `main`) receives security fixes.
+Supported release lines are tracked in a single table at [RELEASES.md#supported-versions](RELEASES.md#supported-versions). During `0.x`, only the latest `0.x` line (currently `0.2.x` and `main`) receives security fixes.
 
 ## Reporting a vulnerability
 

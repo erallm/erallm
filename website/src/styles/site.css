@@ -15,7 +15,6 @@
   --ud: #E11D48;
   --exl3: #D97706;
   --ggml: #8A93A0;
-  --ista: #B4BAC3;
   --wall: #DC2626;
   --font: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -94,22 +93,19 @@ button { font: inherit; color: inherit; }
 .chart__title { font-size: 13px; font-weight: 600; color: var(--ink); margin: 0 0 4px 4px; }
 .chart svg { width: 100%; height: auto; overflow: visible; }
 .chart__narrow { display: none; }
+.chart__proto { margin-left: 8px; font: 500 11px var(--mono); letter-spacing: .02em; color: var(--muted); }
+.chart__note { margin: 4px 4px 6px; font-size: 12.5px; line-height: 1.5; color: var(--text); }
 .ax line { stroke: var(--line2); }
 .ax .gridl { stroke: var(--grid); }
 .tick { font: 11px var(--font); fill: var(--muted); }
 .ax-title { font: 12px var(--font); fill: var(--text); }
-.wall { fill: var(--wall); opacity: .05; }
-.wall-line { stroke: var(--wall) !important; stroke-dasharray: 4 3; }
-.wall-label { font: 600 11px var(--font); fill: var(--wall); }
 .ser { fill: none; stroke-width: 1.75; stroke-linecap: round; }
 .ser--era { stroke: var(--era); stroke-width: 3; }
-.ser--ud { stroke: var(--ud); opacity: .8; }
 .ser--exl3 { stroke: var(--exl3); opacity: .8; }
 .front { fill: none; stroke: #93B4F5; stroke-width: 1.5; stroke-dasharray: 5 4; }
 .dom { fill: var(--era-tint); opacity: .6; }
 .dom-label text { font: italic 11.5px var(--font); fill: var(--muted); }
 .dom-label .dom-label__sub { font-size: 10.5px; fill: var(--faint); }
-.lbl-sub--warn { fill: var(--wall); }
 .legend .legend__line { width: 18px; height: 12px; }
 .pt { cursor: pointer; outline: none; }
 .pt .hit { fill: transparent; }
@@ -117,18 +113,15 @@ button { font: inherit; color: inherit; }
 .pt.is-sel .ring, .pt:focus-visible .ring { stroke: var(--ink); stroke-width: 1.25; }
 .pt .mk { stroke: #fff; stroke-width: 1.25; }
 .pt--era .mk { fill: var(--era); }
-.pt--era.pt--sweep .mk { fill: #fff; stroke: var(--era); stroke-width: 1.5; }
 .pt--ud .mk { fill: var(--ud); }
 .pt--exl3 .mk { fill: var(--exl3); }
 .pt--ggml .mk { fill: var(--ggml); }
-.pt--ista .mk { fill: var(--ista); }
 .lbl { font: 600 11.5px var(--font); paint-order: stroke; stroke: #fff; stroke-width: 6px; stroke-linejoin: round; }
 .lbl--era { fill: var(--era); font-size: 12.5px; }
 .lbl--ud { fill: var(--ud); }
 .lbl--exl3 { fill: #B45309; }
-.lbl--ggml, .lbl--ista { fill: #4B5563; }
+.lbl--ggml { fill: #4B5563; }
 .lbl-sub { font: 10.5px var(--mono); fill: var(--muted); paint-order: stroke; stroke: #fff; stroke-width: 6px; stroke-linejoin: round; }
-.lbl-plate { fill: var(--surface); opacity: .92; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 0 4px 8px; font-size: 12px; color: var(--text); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend svg { width: 12px; height: 12px; }
@@ -151,6 +144,7 @@ button { font: inherit; color: inherit; }
 .pcard__nums dd { margin: 2px 0 0; font: 600 16px var(--mono); color: var(--ink); }
 .pcard__vs { display: flex; flex-direction: column; gap: 2px; margin-top: 14px; padding: 10px 12px; background: var(--era-tint); font-size: 12.5px; color: var(--era-ink); }
 .pcard__vs b { font-size: 15px; font-weight: 600; }
+.pcard__vs b.is-worse { color: #B45309; }
 .pcard__fine { margin-top: 10px; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
 .pcard__fine.mono { font-size: 11.5px; }
 
@@ -168,6 +162,7 @@ button { font: inherit; color: inherit; }
 .tbl tr:last-child td { border-bottom: 0; }
 .tbl .pending { color: var(--faint); }
 .tbl .era { color: var(--ink); font-weight: 600; }
+.tbl .is-unsupported td.pending { text-align: left; white-space: normal; font-family: var(--font); font-size: 12.5px; }
 
 /* Hardware */
 .hw { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -202,12 +197,14 @@ button { font: inherit; color: inherit; }
 .fit__ticks span { min-width: 18px; text-align: center; }
 .fit__ticks .is-on { color: var(--ink); font-weight: 600; }
 .fit__rows { list-style: none; margin: 12px 0 0; padding: 0; border-top: 1px solid var(--grid); }
-.fit__row { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) 8.5em; align-items: center; gap: 14px; padding: 10px 12px; border-bottom: 1px solid var(--grid); }
+.fit__row { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) 11em; align-items: center; gap: 14px; padding: 10px 12px; border-bottom: 1px solid var(--grid); }
 .fit__name b { display: block; font: 600 14px var(--mono); color: var(--ink); }
 .fit__name span { display: block; font-size: 11.5px; color: var(--muted); }
 .fit__row svg { width: 100%; height: 8px; }
 .fit__track { fill: var(--grid); }
 .fit__fill { fill: var(--era); }
+.fit__slot { fill: none; stroke: var(--line2); stroke-dasharray: 2 2; vector-effect: non-scaling-stroke; }
+.fit__row.is-pending .fit__state b { color: var(--muted); }
 .fit__row.is-tight .fit__fill { fill: var(--exl3); }
 .fit__row.is-no .fit__fill { fill: var(--wall); }
 .fit__state { text-align: right; }
