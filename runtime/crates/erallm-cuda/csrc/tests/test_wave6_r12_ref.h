@@ -366,7 +366,7 @@ inline bool test_replay_step_independent_failures() {
 }
 
 inline bool test_fill_vx_pos_bounded() {
-  constexpr int32_t kSentinel = 0x5a5a5a5a;
+  static constexpr int32_t kSentinel = 0x5a5a5a5a;
   int32_t buf[8];
   auto fill_sentinel = [&buf] {
     for (int32_t& v : buf) v = kSentinel;
