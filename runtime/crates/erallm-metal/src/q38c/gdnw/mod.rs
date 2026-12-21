@@ -343,10 +343,6 @@ pub fn dc_on() -> bool {
 }
 #[allow(dead_code)]
 pub const FT: usize = 16 * 128 + 48 * 128 + 2 * 48;
-#[allow(dead_code)]
-pub fn ft_for(hk: usize, hv: usize, dk: usize, dv: usize) -> usize {
-    hk * dk + hv * dv + 2 * hv
-}
 pub fn gdn_m3dc_msl(rpw: usize) -> String {
     let src = gdn_m3_msl(rpw);
     let k0 = src.find("kernel void").unwrap();

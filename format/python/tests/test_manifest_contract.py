@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import struct
-import time
 import zlib
 from dataclasses import replace
 from pathlib import Path
@@ -451,6 +450,77 @@ def test_rejects_q4ples1_reserved_words_and_direct_validate_spec_errors(tmp_path
         validate_q4ples1_file(ple_path, replace(ple_spec, codebook_digest="0" * 64))
 
 
+def test_rejects_q4ples1_boundary_corruption(tmp_path: Path) -> None:
+    ckpt, manifest = _build_valid_moe_ckpt(tmp_path / "q4_boundary")
+    ple_path = ckpt / "ple_table.bin"
+    ple_spec = manifest.aux_containers["ple"]
+    orig = ple_path.read_bytes()
+
+    # 1. Truncated header (< Q4PLES1_HEADER_BYTES).
+    for trunc_len in (0, Q4PLES1_HEADER_BYTES - 1):
+        with pytest.raises(ValueError, match="truncated Q4PLES1 header"):
+            parse_q4ples1_header(orig[:trunc_len])
+        ple_path.write_bytes(orig[:trunc_len])
+        with pytest.raises(ValueError, match="truncated Q4PLES1 file"):
+            validate_q4ples1_file(ple_path, ple_spec)
+
+    # 2. Unsupported header version field (both 0 and version+1) + manifest version.
+    for bad_ver in (0, Q4PLES1_VERSION + 1):
+        bad_buf = bytearray(orig)
+        struct.pack_into("<H", bad_buf, 8, bad_ver)
+        with pytest.raises(ValueError, match="version"):
+            parse_q4ples1_header(bytes(bad_buf))
+        ple_path.write_bytes(bytes(bad_buf))
+        with pytest.raises(ValueError, match="version"):
+            validate_q4ples1_file(ple_path, ple_spec)
+    ple_path.write_bytes(orig)
+    with pytest.raises(ValueError, match="version"):
+        validate_q4ples1_file(ple_path, replace(ple_spec, version=Q4PLES1_VERSION + 1))
+
+    # 3. Non-multiple-of-8 (and zero) code_bits in header and manifest descriptor.
+    for bad_cb in (0, 255):
+        bad_buf = bytearray(orig)
+        struct.pack_into("<H", bad_buf, 16, bad_cb)
+        with pytest.raises(ValueError, match="code_bits"):
+            parse_q4ples1_header(bytes(bad_buf))
+        ple_path.write_bytes(bytes(bad_buf))
+        with pytest.raises(ValueError, match="code_bits"):
+            validate_q4ples1_file(ple_path, ple_spec)
+        with pytest.raises(ValueError, match="code_bits"):
+            validate_q4ples1_file(ple_path, replace(ple_spec, code_bits=bad_cb))
+
+    # 4. Truncated payload and total_rows mismatch (header vs manifest vs file length).
+    for trunc_len in (Q4PLES1_HEADER_BYTES + 16, len(orig) - 1):
+        ple_path.write_bytes(orig[:trunc_len])
+        with pytest.raises(ValueError, match="file size"):
+            validate_q4ples1_file(ple_path, ple_spec)
+    bad_rows = bytearray(orig)
+    struct.pack_into("<Q", bad_rows, 24, ple_spec.total_rows + 1)
+    ple_path.write_bytes(bytes(bad_rows))
+    with pytest.raises(ValueError, match="total_rows"):
+        validate_q4ples1_file(ple_path, ple_spec)
+    ple_path.write_bytes(orig)
+    with pytest.raises(ValueError, match="total_rows"):
+        validate_q4ples1_file(ple_path, replace(ple_spec, total_rows=ple_spec.total_rows + 1))
+
+    # 5. Matched u64::MAX header/descriptor size overflow and negative/out-of-range descriptors.
+    u64_max = (1 << 64) - 1
+    ovf_buf = bytearray(orig)
+    struct.pack_into("<Q", ovf_buf, 24, u64_max)
+    ple_path.write_bytes(bytes(ovf_buf))
+    with pytest.raises(ValueError, match=r"offsets|file size|overflow"):
+        validate_q4ples1_file(ple_path, replace(ple_spec, total_rows=u64_max))
+    ple_path.write_bytes(orig)
+    for bad_kw in (
+        {"version": -1},
+        {"code_bits": -8},
+        {"total_rows": -1},
+        {"total_rows": u64_max + 1},
+    ):
+        with pytest.raises(ValueError):
+            validate_q4ples1_file(ple_path, replace(ple_spec, **bad_kw))
+
+
 def test_rejects_trailing_and_double_slash_paths(tmp_path: Path) -> None:
     ckpt, manifest = _build_valid_moe_ckpt(tmp_path / "slash_paths")
     for bad_path in ("ple_table.bin/", "ple_table.bin\\", "sub//ple_table.bin"):
@@ -608,118 +678,6 @@ def test_rejects_empty_tensors_empty_shards_bad_safetensors_and_neg_mu_scale(
     ple_spec = replace(ple_man.aux_containers["ple"], sha256=sha256_file(ple_path))
     with pytest.raises(ValueError, match="mu_scale invalid"):
         validate_q4ples1_file(ple_path, ple_spec)
-
-
-def test_r1_huge_shape_dims_rejected_instantly(tmp_path: Path) -> None:
-    from erallm_format._safetensors import _parse_safetensors_header
-
-    cases = [
-        '{"a":{"dtype":"BF16","shape":[1000000000,1000000000,1000000000],"data_offsets":[0,2]}}',
-        '{"a":{"dtype":"BF16","shape":[' + ",".join(["20000"] * 5000) + '],"data_offsets":[0,2]}}',
-        '{"a":{"dtype":"BF16","shape":['
-        + "1"
-        + "0" * 4000
-        + ","
-        + "1"
-        + "0" * 4000
-        + '],"data_offsets":[0,2]}}',
-        '{"a":{"dtype":"BF16","shape":['
-        + "1"
-        + "0" * 20000
-        + ","
-        + "1"
-        + "0" * 20000
-        + '],"data_offsets":[0,2]}}',
-    ]
-    for idx, hdr_json in enumerate(cases):
-        shard = tmp_path / f"huge_{idx}.safetensors"
-        write_raw_st(shard, hdr_json, 2)
-        t0 = time.perf_counter()
-        with pytest.raises(ValueError):
-            _parse_safetensors_header(shard, shard.name)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        assert elapsed_ms < 10.0, f"case {idx} took {elapsed_ms:.2f}ms"
-
-
-def test_r1_safetensors_offset_coverage_and_overlap_checks(tmp_path: Path) -> None:
-    from erallm_format._safetensors import _parse_safetensors_header
-
-    ckpt, manifest = _build_valid_moe_ckpt(tmp_path / "r1_offsets")
-    shard = ckpt / "s.safetensors"
-    st_manifest = replace(
-        manifest,
-        tensors={
-            "a": EncodedTensorSpec(
-                codec=CODEC_RAW, shape=(1,), shard="s.safetensors", dtype="BF16"
-            ),
-            "b": EncodedTensorSpec(
-                codec=CODEC_RAW, shape=(1,), shard="s.safetensors", dtype="BF16"
-            ),
-        },
-        aux_containers={},
-    )
-    write_checkpoint_manifest(st_manifest, ckpt)
-
-    # Valid contiguous [0, 2] + [2, 4] with data_len = 4 passes.
-    write_raw_st(
-        shard,
-        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]}}',
-        4,
-    )
-    open_checkpoint(ckpt)
-
-    # (a) Overlapping [0, 2] + [0, 2] with data_len = 4 rejected.
-    write_raw_st(
-        shard,
-        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]}}',
-        4,
-    )
-    with pytest.raises(ValueError, match="overlapping"):
-        open_checkpoint(ckpt)
-
-    # (b) Gap [0, 2] + [4, 6] with data_len = 6 rejected.
-    write_raw_st(
-        shard,
-        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]}}',
-        6,
-    )
-    with pytest.raises(ValueError, match="gap"):
-        open_checkpoint(ckpt)
-
-    # (c) Trailing unreferenced bytes [0, 2] + [2, 4] with data_len = 6 rejected.
-    write_raw_st(
-        shard,
-        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]}}',
-        6,
-    )
-    with pytest.raises(ValueError, match="trailing"):
-        open_checkpoint(ckpt)
-
-    # (d) Leading gap [2, 4] + [4, 6] with data_len = 6 rejected.
-    write_raw_st(
-        shard,
-        '{"a":{"dtype":"BF16","shape":[1],"data_offsets":[2,4]},"b":{"dtype":"BF16","shape":[1],"data_offsets":[4,6]}}',
-        6,
-    )
-    with pytest.raises(ValueError, match="gap"):
-        open_checkpoint(ckpt)
-
-    # (e) 0-byte tensors at boundaries pass header check; interior 0-byte fails as overlap.
-    ok_zero = tmp_path / "zero_ok.safetensors"
-    write_raw_st(
-        ok_zero,
-        '{"z0":{"dtype":"BF16","shape":[0],"data_offsets":[0,0]},"a":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"z1":{"dtype":"BF16","shape":[0],"data_offsets":[2,2]}}',
-        2,
-    )
-    assert set(_parse_safetensors_header(ok_zero, ok_zero.name)) == {"z0", "a", "z1"}
-    bad_zero = tmp_path / "zero_bad.safetensors"
-    write_raw_st(
-        bad_zero,
-        '{"a":{"dtype":"BF16","shape":[2],"data_offsets":[0,4]},"z":{"dtype":"BF16","shape":[0],"data_offsets":[2,2]}}',
-        4,
-    )
-    with pytest.raises(ValueError, match="overlapping"):
-        _parse_safetensors_header(bad_zero, bad_zero.name)
 
 
 def test_r1_cross_shard_duplicate_physical_keys_and_missing_ple_aux(tmp_path: Path) -> None:

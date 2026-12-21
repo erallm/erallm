@@ -1,4 +1,5 @@
-//! ADR-0003 Metal Wave 6G-1 / Wave 6L-1 (`ERALLM_METAL_WAVE6_GDN_WY=1`, default off): two-stage
+//! ADR-0003 Metal Wave 6G-1 / Wave 6L-1 (`ERALLM_METAL_WAVE6_GDN_WY`, `auto` default-on via
+//! `backend::prefill_auto` on eligible STQ; `0|1` raw env override): two-stage
 //! FP16-staged / FP32-state Chunkwise WY MMA GDN prefill (`BT = 32`, `DB = 16`, `NT = 128`,
 //! `DK = 128`, `DV = 128`, parameterized over `HK` / `HV`).
 //!
@@ -24,7 +25,7 @@
 pub mod msl;
 pub use msl::wave6g_gdn_wy_library_src;
 
-/// Env toggle (strict raw `0|1`, default off).
+/// Env toggle (`auto` default-on via `backend::prefill_auto` on eligible STQ; strict raw `0|1` in low-level loader).
 pub const ENV_W6G_GDN_WY: &str = "ERALLM_METAL_WAVE6_GDN_WY";
 /// Chunk rows per threadgroup (`BT = 32`) for `k_gdn_conv_prep_w6g` and `k_gdn_pipe_recur_w6g`.
 pub const W6G_BT: usize = 32;

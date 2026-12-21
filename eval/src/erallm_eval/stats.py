@@ -83,7 +83,12 @@ def _to_1d_float(
     values: Sequence[float | int | bool] | np.ndarray,
     label: str,
 ) -> np.ndarray:
-    arr = np.asarray(values, dtype=np.float64)
+    raw = np.asarray(values)
+    if np.iscomplexobj(raw) or (
+        raw.dtype == object and any(isinstance(x, (complex, np.complexfloating)) for x in raw.flat)
+    ):
+        raise ValueError(f"{label} must contain real numeric values, not complex")
+    arr = np.asarray(raw, dtype=np.float64)
     if arr.ndim != 1 or arr.size == 0:
         raise ValueError(f"{label} must be a non-empty 1D array")
     if not np.all(np.isfinite(arr)):
@@ -193,11 +198,12 @@ def paired_bootstrap_ratio(
         raise ValueError("bootstrap ratio produced a non-finite candidate mean")
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
         ratios = cand_boot / ref_boot
+        point = (cand_mean / ref_mean - 1.0) * 100.0
     if not np.all(np.isfinite(ratios)):
         raise ValueError("bootstrap ratio produced a non-finite value")
-    point = (cand_mean / ref_mean - 1.0) * 100.0
-    lo = (float(np.quantile(ratios, 0.025)) - 1.0) * 100.0
-    hi = (float(np.quantile(ratios, 0.975)) - 1.0) * 100.0
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        lo = (float(np.quantile(ratios, 0.025)) - 1.0) * 100.0
+        hi = (float(np.quantile(ratios, 0.975)) - 1.0) * 100.0
     if not (math.isfinite(point) and math.isfinite(lo) and math.isfinite(hi)):
         raise ValueError("bootstrap ratio produced a non-finite value")
     return (point, lo, hi)
@@ -213,19 +219,33 @@ def paired_bootstrap_diff(
 ) -> tuple[float, float, float]:
     """Return `(delta, ci_lo, ci_hi)` via paired bootstrap mean difference."""
     _validate_n_boot(n_boot)
-    if isinstance(scale, bool) or not math.isfinite(float(scale)):
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed must be an int, got {seed!r}")
+    if (
+        isinstance(scale, bool)
+        or not isinstance(scale, (int, float, np.integer, np.floating))
+        or not math.isfinite(float(scale))
+    ):
         raise ValueError(f"scale must be finite, got {scale!r}")
     cand = _to_1d_float(candidate, "candidate")
     ref = _to_1d_float(reference, "reference")
     if cand.shape != ref.shape:
         raise ValueError("candidate and reference must have equal shape")
-    diff = cand - ref
-    rng = np.random.default_rng(seed)
-    idx = rng.integers(0, diff.size, size=(n_boot, diff.size))
-    boots = diff[idx].mean(axis=1) * float(scale)
-    point = float(diff.mean()) * float(scale)
+    scale_f = float(scale)
+    with np.errstate(over="ignore", invalid="ignore"):
+        diff = cand - ref
+        if not np.all(np.isfinite(diff)):
+            raise ValueError("bootstrap diff produced a non-finite value")
+        rng = np.random.default_rng(seed)
+        idx = rng.integers(0, diff.size, size=(n_boot, diff.size))
+        boots = diff[idx].mean(axis=1) * scale_f
+        point = float(diff.mean()) * scale_f
+    if not np.all(np.isfinite(boots)) or not math.isfinite(point):
+        raise ValueError("bootstrap diff produced a non-finite value")
     lo = float(np.quantile(boots, 0.025))
     hi = float(np.quantile(boots, 0.975))
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        raise ValueError("bootstrap diff produced a non-finite value")
     return (point, lo, hi)
 
 

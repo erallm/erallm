@@ -413,11 +413,6 @@ impl ModelCfg {
     pub fn i_t16(&self) -> usize {
         self.inter / 16
     }
-    #[allow(dead_code)]
-    #[inline]
-    pub fn sh_i_t16(&self) -> usize {
-        self.sh_inter / 16
-    }
     #[inline]
     pub fn d_h128(&self) -> usize {
         self.d / 128
@@ -512,11 +507,6 @@ impl ModelCfg {
     pub fn gdn_state_bytes(&self) -> usize {
         self.gdn_vh * self.gdn_kd * self.gdn_vd_head * 4
     }
-    #[allow(dead_code)]
-    #[inline]
-    pub fn gdn_state_bytes_f16(&self) -> usize {
-        self.gdn_vh * self.gdn_kd * self.gdn_vd_head * 2
-    }
 
     // ---- QSA geometry ----
     #[inline]
@@ -554,11 +544,6 @@ impl ModelCfg {
     pub fn idx_q_dim(&self) -> usize {
         self.idx_nh * self.idx_hd
     }
-    #[allow(dead_code)]
-    #[inline]
-    pub fn idx_k_dim(&self) -> usize {
-        self.idx_kvh * self.idx_hd
-    }
     #[inline]
     pub fn mix_out_max(&self) -> usize {
         self.gdn_vd().max(self.qsa_out_dim())
@@ -587,11 +572,6 @@ impl ModelCfg {
     pub fn ple_slot_4bit(&self) -> usize {
         // 4-bit g32 row: dim/2 nibbles + (dim/32)*4 scale/bias bytes = dim * 5 / 8 per head -> 16 * dim * 5 / 8 = 10 * dim
         self.ple_heads * (self.ple_head_dim / 2 + (self.ple_head_dim / 32) * 4)
-    }
-    #[allow(dead_code)]
-    #[inline]
-    pub fn lm_g128(&self) -> usize {
-        self.d / 128
     }
     #[inline]
     pub fn lm_ng64(&self) -> usize {

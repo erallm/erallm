@@ -1,16 +1,13 @@
-//! ADR-0003 Rank 1 Metal Wave 2: opt-in prefill toggles, chunk planning, and scratch sizing (0-GPU testable).
+//! ADR-0003 Metal Wave 2/6A prefill toggles, chunk planning, and scratch sizing (0-GPU testable).
 //!
-//! Every Wave 2 path stays opt-in until a quiet M4 Max ABBA qualifies it (ADR-0003 Gate 5):
-//! - `ERALLM_METAL_PREFILL_M` (unset): prefill chunk rows `1..=PREFILL_M_MAX` (`4096`); overrides `--prefill-m`.
-//! - `ERALLM_METAL_PREFILL_MOE_HALF` (`0`): pre-prepared FP16 MoE inputs + zero-barrier `half` MoE MMA.
-//! - `ERALLM_METAL_PREFILL_UNPACK_K6` (`0`): unpack-once K6 FP16 dense GEMM for `M >= 256`.
-//! - `ERALLM_METAL_TAIL_MERGE_MAX` (`0`): merge a final tail `<= N` (`N <= 512`) into the previous chunk.
-//!
-//! ADR-0003 Metal Wave 6A toggles ([`Wave6aCfg`], separate `wave6a.metal` library, both opt-in):
-//! - `ERALLM_METAL_WAVE6_PF_MOE2048` (`0`): whole-chunk (`M <= 4096`) routed MoE prefill with a GPU device-memory
-//!   counting-sort planner and `MTILE = 32` MMA; requires `ERALLM_METAL_PREFILL_MOE_HALF=1`.
-//! - `ERALLM_METAL_WAVE6_DENSE_SMEM` (`0`): TG-smem staged unpack-once K6 GEMM; requires
-//!   `ERALLM_METAL_PREFILL_UNPACK_K6=1`.
+//! `backend::prefill_auto` resolves `MOE_HALF`, `PF_MOE2048`, and adaptive `PREFILL_M` (up to `1024`
+//! when unset, no explicit `--prefill-m` is given, and device/allocation checks pass; low-level `Wave2Cfg`/`Wave6aCfg` stay off unless enabled):
+//! - `ERALLM_METAL_PREFILL_M` (unset -> `prefill_auto` subject to `--prefill-m` and device/allocation checks): `1..=PREFILL_M_MAX` (`4096`).
+//! - `ERALLM_METAL_PREFILL_MOE_HALF` (`auto` default-on on STQ; `0`/`1`): FP16 MoE inputs + `half` MoE MMA.
+//! - `ERALLM_METAL_PREFILL_UNPACK_K6` (opt-in, `0`): unpack-once K6 FP16 dense GEMM for `M >= 256`.
+//! - `ERALLM_METAL_TAIL_MERGE_MAX` (opt-in, `0`): merge a final tail `<= N` (`N <= 512`) into previous chunk.
+//! - `ERALLM_METAL_WAVE6_PF_MOE2048` (`auto` default-on on STQ; `0`/`1`): whole-chunk routed MoE (`wave6a.metal`, needs `MOE_HALF=1`).
+//! - `ERALLM_METAL_WAVE6_DENSE_SMEM` (opt-in, `0`): TG-smem staged K6 GEMM (`wave6a.metal`, needs `UNPACK_K6=1`).
 
 use crate::prefill::PREFILL_M_MAX;
 
