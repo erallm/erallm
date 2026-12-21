@@ -4,6 +4,6 @@ from __future__ import annotations
 
 from erallm_quant.recipe import Allocation, Recipe
 
-__version__ = "0.1.5"
+__version__ = "0.2.0"
 
 __all__ = ["Allocation", "Recipe", "__version__"]
