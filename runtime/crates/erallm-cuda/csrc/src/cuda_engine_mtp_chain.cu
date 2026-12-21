@@ -33,10 +33,7 @@ void ErallmCudaEngine::init_wave3_opt_in_state() {
   auto& sp = *spec;
   sp.mtp_max_drafts =
       mtp_max_drafts_cfg;  // ERALLM_CUDA_MTP_MAX_DRAFTS, parsed at this engine's init
-  int path = trellis::smv2::MODE_OFF;
-  chk_cuda(trellis::trellis_smallm_path(kernel_env.smallm_v2, &path),
-           "trellis_smallm_path");  // sm80+, no fallback
-  sp.smallm_path = path;
+  const int path = sp.smallm_path;
   if (trellis::smv2::ws_floats_for_mode(path) != 0u) {
     sp.smallm_ws.alloc(&vram, trellis::smv2::ws_floats_for_mode(path));
     sp.smallm_ctrs.alloc_zero(&vram, trellis::smv2::ctr_slots_for_mode(path));

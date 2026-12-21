@@ -251,7 +251,9 @@ struct FdGuard {
   int fd = -1;
   explicit FdGuard(int f = -1) noexcept : fd(f) {}
   ~FdGuard() noexcept {
+#if !defined(_WIN32)
     if (fd >= 0) (void)::close(fd);
+#endif
   }
   FdGuard(const FdGuard&) = delete;
   FdGuard& operator=(const FdGuard&) = delete;

@@ -69,9 +69,10 @@ static void upload_moe_4d_group(erallm::VramTracker& vram, LayerWeightsGpu& lw,
 
 }  // namespace
 
-void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx) {
+void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx, int verify_path) {
   spec = std::make_unique<SpecVerifyState>();
   auto& sp = *spec;
+  sp.smallm_path = verify_path;
   sp.mtp_enabled = mtp_enabled_cfg;  // `ERALLM_CUDA_MTP`, parsed by this init's host-only preflight
 
   constexpr uint32_t M_MAX = erallm::SPEC_M_MAX;

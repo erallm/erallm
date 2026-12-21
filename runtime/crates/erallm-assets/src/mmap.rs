@@ -6,7 +6,9 @@ use std::io;
 use std::ops::Deref;
 use std::path::Path;
 
-use memmap2::{Advice, Mmap};
+#[cfg(unix)]
+use memmap2::Advice;
+use memmap2::Mmap;
 
 /// Read-only memory-mapped file with explicit OS page-cache advisory helpers.
 #[derive(Debug)]
@@ -49,12 +51,35 @@ impl MmapFile {
 
     /// Hint the kernel to prefetch the entire mapping into RAM (used for RAM-resident `Q4PLES1\0` tables).
     pub fn advise_willneed(&self) -> io::Result<()> {
-        self.mmap.advise(Advice::WillNeed)
+        #[cfg(unix)]
+        self.mmap.advise(Advice::WillNeed)?;
+        Ok(())
     }
 
     /// Hint random-access page pattern to suppress speculative OS read-ahead.
     pub fn advise_random(&self) -> io::Result<()> {
-        self.mmap.advise(Advice::Random)
+        #[cfg(unix)]
+        self.mmap.advise(Advice::Random)?;
+        Ok(())
+    }
+
+    /// Let the Linux kernel read ahead during the linear pass, then resume random lookups.
+    pub(crate) fn warm_random_access(&self) {
+        #[cfg(target_os = "linux")]
+        let _ = self.mmap.advise(Advice::Normal);
+        let mut acc = 0u64;
+        for page in self.mmap.chunks(4096) {
+            acc = acc.wrapping_add(u64::from(page[0]));
+        }
+        std::hint::black_box(acc);
+        let _ = self.advise_random();
+    }
+
+    pub(crate) fn release(self) {
+        let len = self.mmap.len();
+        drop(self.mmap);
+        // Mapped pages can survive DONTNEED. Keep only the descriptor during eviction.
+        let _ = advise_dontneed(&self.file, 0, len as u64);
     }
 
     /// Release pages in `[offset, offset + len)` from the Linux page cache after uploading
