@@ -13,6 +13,7 @@
 #include "wave6_entry.h"
 #include "wave6_env.h"
 #include "wave6_guard.h"
+#include "wave6_preflight.h"
 #include "wave6_profile_core.h"
 #include "test_wave6_r1_ref.h"
 #include "test_wave6_r2_ref.h"
@@ -391,12 +392,15 @@ struct EnvVar {
   }
 };
 
-inline bool kernel_env_is(const w6env::KernelEnv& k, int pv2, bool fused, bool qsa_mma) {
+inline bool kernel_env_is(const w6env::KernelEnv& k, w6env::PrefillV2Cfg pv2, w6env::Tri fused,
+                          bool qsa_mma) {
   return k.trellis_prefill_v2 == pv2 && k.trellis_dense_fused_all_t == fused &&
          k.qsa_mma == qsa_mma && !k.gdn_chunk_pf && k.smallm_v2 == 0;
 }
 
 inline bool test_kernel_env_sequential_engines() {
+  using w6env::PrefillV2Cfg;
+  using w6env::Tri;
   EnvVar pv2("ERALLM_CUDA_TRELLIS_PREFILL_V2"), fused("ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T"),
       mma("ERALLM_CUDA_QSA_MMA");
   auto defaults = [&] {
@@ -404,13 +408,18 @@ inline bool test_kernel_env_sequential_engines() {
     fused.set(nullptr);
     mma.set(nullptr);
   };
+  auto explicit_off = [&] {
+    pv2.set("0");
+    fused.set("0");
+    mma.set("1");
+  };
   auto opt_in = [&] {
     pv2.set("2");
     fused.set("1");
     mma.set("0");
   };
   // Each "engine init" parses the env afresh (`read_kernel_env`, exactly what `init_from_bundle` calls), and its
-  // capability gate sees only that engine's value: 0 probe calls when not opted in.
+  // capability gate sees only that engine's value: 0 probe calls when explicitly off.
   int probes = 0;
   auto gate = [&probes](bool opted_in) {
     bool on = false, log = false;
@@ -424,22 +433,78 @@ inline bool test_kernel_env_sequential_engines() {
         &on, &log);
     return rc == 0 && on == opted_in;
   };
-  defaults();  // order 1: default -> opt-in
+  defaults();  // order 1: default (Auto) -> explicit off -> opt-in
   const w6env::KernelEnv e1 = w6env::read_kernel_env();
+  explicit_off();
+  const w6env::KernelEnv e_off = w6env::read_kernel_env();
   opt_in();
   const w6env::KernelEnv e2 = w6env::read_kernel_env();
-  W6R3_REQUIRE(kernel_env_is(e1, 0, false, true) && kernel_env_is(e2, 2, true, false));
-  W6R3_REQUIRE(gate(e1.trellis_dense_fused_all_t) && probes == 0 &&
-               gate(e2.trellis_dense_fused_all_t) && probes == 1);
-  opt_in();  // order 2: opt-in -> default
+  pv2.set("1");
+  const w6env::KernelEnv e_v2f32 = w6env::read_kernel_env();
+  W6R3_REQUIRE(kernel_env_is(e1, PrefillV2Cfg::Auto, Tri::Auto, true) &&
+               kernel_env_is(e_off, PrefillV2Cfg::Off, Tri::Off, true) &&
+               kernel_env_is(e2, PrefillV2Cfg::V2Fp16Acc, Tri::On, false) &&
+               kernel_env_is(e_v2f32, PrefillV2Cfg::V2Fp32, Tri::On, false));
+  W6R3_REQUIRE(gate(e_off.trellis_dense_fused_all_t == Tri::On) && probes == 0 &&
+               gate(e2.trellis_dense_fused_all_t == Tri::On) && probes == 1);
+  opt_in();  // order 2: opt-in -> default (Auto) -> explicit off
   const w6env::KernelEnv e3 = w6env::read_kernel_env();
   defaults();
   const w6env::KernelEnv e4 = w6env::read_kernel_env();
-  W6R3_REQUIRE(kernel_env_is(e3, 2, true, false) && kernel_env_is(e4, 0, false, true));
-  W6R3_REQUIRE(gate(e3.trellis_prefill_v2 != 0) && probes == 2 &&
-               gate(e4.trellis_prefill_v2 != 0) && probes == 2);
-  W6R3_REQUIRE(kernel_env_is(e1, 0, false, true) &&
-               kernel_env_is(e2, 2, true, false));  // earlier engines unchanged
+  explicit_off();
+  const w6env::KernelEnv e5 = w6env::read_kernel_env();
+  W6R3_REQUIRE(kernel_env_is(e3, PrefillV2Cfg::V2Fp16Acc, Tri::On, false) &&
+               kernel_env_is(e4, PrefillV2Cfg::Auto, Tri::Auto, true) &&
+               kernel_env_is(e5, PrefillV2Cfg::Off, Tri::Off, true));
+  W6R3_REQUIRE(gate(e3.trellis_prefill_v2 != PrefillV2Cfg::Off) && probes == 2 &&
+               gate(e5.trellis_prefill_v2 != PrefillV2Cfg::Off) && probes == 2);
+  W6R3_REQUIRE(
+      kernel_env_is(e1, PrefillV2Cfg::Auto, Tri::Auto, true) &&
+      kernel_env_is(e2, PrefillV2Cfg::V2Fp16Acc, Tri::On, false));  // earlier engines unchanged
+  // Resolve sequential engines (Auto -> Off -> V2Fp16Acc/On -> Auto -> Off) through both production
+  // init resolvers to prove neither resolved mode nor probe decisions leak across engines.
+  int pv2_probes = 0, pv2_reqs = 0, df_probes = 0, df_reqs = 0;
+  auto resolve_eng = [&](const w6env::KernelEnv& k, int* out_mode, bool* out_df) {
+    const int rc1 = w6pre::resolve_trellis_prefill_v2_init(
+        k.trellis_prefill_v2,
+        [&](int m, int* out) {
+          ++pv2_reqs;
+          *out = m;
+          return 0;
+        },
+        [&](bool* ok) {
+          ++pv2_probes;
+          *ok = true;
+          return 0;
+        },
+        out_mode);
+    if (rc1 != 0) return rc1;
+    return w6pre::resolve_trellis_dense_fused_init(
+        k.trellis_dense_fused_all_t, *out_mode,
+        [&](bool* on) {
+          ++df_reqs;
+          *on = true;
+          return 0;
+        },
+        [&](bool* ok) {
+          ++df_probes;
+          *ok = true;
+          return 0;
+        },
+        out_df);
+  };
+  int m = -1;
+  bool df = false;
+  W6R3_REQUIRE(resolve_eng(e1, &m, &df) == 0 && m == 1 && df && pv2_probes == 1 && df_probes == 1 &&
+               pv2_reqs == 0 && df_reqs == 0);
+  W6R3_REQUIRE(resolve_eng(e_off, &m, &df) == 0 && m == 0 && !df && pv2_probes == 1 &&
+               df_probes == 1 && pv2_reqs == 0 && df_reqs == 0);
+  W6R3_REQUIRE(resolve_eng(e2, &m, &df) == 0 && m == 2 && df && pv2_probes == 1 && df_probes == 1 &&
+               pv2_reqs == 1 && df_reqs == 1);
+  W6R3_REQUIRE(resolve_eng(e4, &m, &df) == 0 && m == 1 && df && pv2_probes == 2 && df_probes == 2 &&
+               pv2_reqs == 1 && df_reqs == 1);
+  W6R3_REQUIRE(resolve_eng(e5, &m, &df) == 0 && m == 0 && !df && pv2_probes == 2 &&
+               df_probes == 2 && pv2_reqs == 1 && df_reqs == 1);
   // Strict parsing: invalid values throw at init (no default substitution).
   auto throws = [&](EnvVar& v, const char* val) {
     v.set(val);
@@ -452,10 +517,14 @@ inline bool test_kernel_env_sequential_engines() {
     v.set(nullptr);
     return t;
   };
-  W6R3_REQUIRE(throws(pv2, "3") && throws(pv2, "12") && throws(fused, "true") &&
-               throws(mma, "false"));
+  defaults();
+  W6R3_REQUIRE(throws(pv2, "3") && throws(pv2, "12") && throws(pv2, "-1") && throws(pv2, "auto") &&
+               throws(fused, "true") && throws(fused, "2") && throws(mma, "false"));
   pv2.set("");
-  W6R3_REQUIRE(w6env::read_kernel_env().trellis_prefill_v2 == 0);
+  fused.set("");
+  const w6env::KernelEnv e_empty = w6env::read_kernel_env();
+  W6R3_REQUIRE(e_empty.trellis_prefill_v2 == PrefillV2Cfg::Auto &&
+               e_empty.trellis_dense_fused_all_t == Tri::Auto);
   return true;
 }
 

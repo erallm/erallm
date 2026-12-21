@@ -28,11 +28,8 @@ inline T* arena_ptr(uint8_t* base, size_t off) noexcept {
 // handle, no shared `prefill_v_f16` unpack) and for T > 1 (T == 1 GEMVs share `dense_ws` / `dense_ctrs`). The side
 // branch then shares only read-only inputs and the persistent STQ x-prep scratch, which the main stream leaves
 // untouched until the join. Pure scheduling: kernels, buffers and arguments are unchanged (bit-identical).
-bool prefill_side_ok(bool fused_all_t_env, uint32_t T) {
-  bool fused = false;
-  chk_cuda(trellis::trellis_dense_fused_all_t(fused_all_t_env, &fused),
-           "trellis_dense_fused_all_t");
-  return fused && T > 1u;
+bool prefill_side_ok(bool dense_fused_all_t_on, uint32_t T) {
+  return dense_fused_all_t_on && T > 1u;
 }
 
 }  // namespace
@@ -111,7 +108,7 @@ void ErallmCudaEngine::run_prefill_gdn_attn(const LayerWeightsGpu& lw, uint32_t 
   stq_prefill_gemm(xa_f, lw.gdn_in_proj_qkv, mixed_qkv, T, compute_stream);
   // The dense (non-STQ) GEMM pair reuses one `dense_x_hilo` scratch: never on the side stream.
   const bool z_on_side =
-      lw.gdn_in_proj_z.is_stq() && prefill_side_ok(kernel_env.trellis_dense_fused_all_t, T);
+      lw.gdn_in_proj_z.is_stq() && prefill_side_ok(trellis_dense_fused_all_t_on, T);
   if (!z_on_side) stq_prefill_gemm(xa_f, lw.gdn_in_proj_z, z_buf, T, compute_stream);
   W6M("gdn_in", compute_stream);
   cublas_linear_bf16(xa_bf, lw.gdn_in_proj_a.ptr(), a_bf, T, gdn_nv, d, compute_stream);
@@ -285,7 +282,7 @@ bool ErallmCudaEngine::run_prefill_mlp(const LayerWeightsGpu& lw, uint32_t T, ui
     stq_prefill_gemm(smid, lw.sh_down, sd, T, s);
   };
   const bool shared_on_side =
-      lw.sh_gate.is_stq() && prefill_side_ok(kernel_env.trellis_dense_fused_all_t, T);
+      lw.sh_gate.is_stq() && prefill_side_ok(trellis_dense_fused_all_t_on, T);
   w6c::SideDrainGuard shared_drain{
       w6c::SideSync{&side}};  // drains `side.s` on any throw before the join
   if (shared_on_side) {
@@ -322,15 +319,12 @@ bool ErallmCudaEngine::run_prefill_mlp(const LayerWeightsGpu& lw, uint32_t T, ui
            "launch_moe_prefill_route_tile_plan");
   W6M("moe_plan", compute_stream);
 
-  int moe_v2_mode = 0;
-  chk_cuda(trellis::trellis_prefill_v2_mode(kernel_env.trellis_prefill_v2, &moe_v2_mode),
-           "trellis_prefill_v2_mode");
   chk_cuda(trellis::launch_trellis_moe_mma_prefill_v2(
-               moe_v2_mode, xa_f, d_num_tiles, tile_e, tile_start, tile_len, perm_tok, perm_slot,
-               perm_wt, lw.gate_rates.ptr(), lw.gate_trellis_p.ptr(), lw.gate_suh_p.ptr(),
-               lw.gate_svh_p.ptr(), lw.up_rates.ptr(), lw.up_trellis_p.ptr(), lw.up_suh_p.ptr(),
-               lw.up_svh_p.ptr(), lw.down_rates.ptr(), lw.down_trellis_p.ptr(), lw.down_suh_p.ptr(),
-               lw.down_svh_p.ptr(), arena_ptr<uint16_t>(ab, L.moe_a_gate_off),
+               trellis_prefill_v2_mode_on, xa_f, d_num_tiles, tile_e, tile_start, tile_len,
+               perm_tok, perm_slot, perm_wt, lw.gate_rates.ptr(), lw.gate_trellis_p.ptr(),
+               lw.gate_suh_p.ptr(), lw.gate_svh_p.ptr(), lw.up_rates.ptr(), lw.up_trellis_p.ptr(),
+               lw.up_suh_p.ptr(), lw.up_svh_p.ptr(), lw.down_rates.ptr(), lw.down_trellis_p.ptr(),
+               lw.down_suh_p.ptr(), lw.down_svh_p.ptr(), arena_ptr<uint16_t>(ab, L.moe_a_gate_off),
                arena_ptr<uint16_t>(ab, L.moe_a_up_off), arena_ptr<float>(ab, L.moe_sc_gate_off),
                arena_ptr<float>(ab, L.moe_sc_up_off), arena_ptr<float>(ab, L.moe_y_gate_off),
                arena_ptr<float>(ab, L.moe_y_up_off), arena_ptr<uint16_t>(ab, L.moe_a_dn_off),

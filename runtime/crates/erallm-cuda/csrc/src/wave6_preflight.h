@@ -80,6 +80,76 @@ inline int resolve_qsa_v2_init(w6env::Tri mode, bool has_qsa, bool qsa_mma, uint
   return 0;
 }
 
+// Resolve `ERALLM_CUDA_TRELLIS_PREFILL_V2` (`PrefillV2Cfg::Auto` / `Off` / `V2Fp32` / `V2Fp16Acc`)
+// at engine init after device selection (plain C++, CPU-testable with fake `require_fn`/`probe_fn`):
+// - `Off` ("0"): mode 0 (v1) with 0 CUDA capability probes.
+// - `V2Fp32` ("1") / `V2Fp16Acc` ("2"): calls `require_fn(req_mode, &mode)` (fail-closed SM80+:
+//   returns 222 on pre-SM80/sm_75 image or raw CUDA error; sets `*out_mode = mode` on 0).
+// - `Auto` (unset / ""): calls `probe_fn(&supported)` -> raw CUDA query error propagates uncached;
+//   supported => mode 1 (v2 FP32-acc); unsupported (pre-SM80/sm_75 image) => mode 0 (clean v1).
+template <typename RequireFn, typename ProbeFn>
+inline int resolve_trellis_prefill_v2_init(w6env::PrefillV2Cfg cfg, RequireFn require_fn,
+                                           ProbeFn probe_fn, int* out_mode) {
+  if (out_mode == nullptr) return 1;  // cudaErrorInvalidValue
+  *out_mode = 0;
+  switch (cfg) {
+    case w6env::PrefillV2Cfg::Off:
+      return 0;
+    case w6env::PrefillV2Cfg::V2Fp32:
+    case w6env::PrefillV2Cfg::V2Fp16Acc: {
+      const int req_mode = (cfg == w6env::PrefillV2Cfg::V2Fp32) ? 1 : 2;
+      int mode = 0;
+      const int err = require_fn(req_mode, &mode);
+      if (err != 0) return err;
+      *out_mode = mode;
+      return 0;
+    }
+    case w6env::PrefillV2Cfg::Auto: {
+      bool supported = false;
+      const int err = probe_fn(&supported);
+      if (err != 0) return err;
+      *out_mode = supported ? 1 : 0;
+      return 0;
+    }
+  }
+  return 1;  // cudaErrorInvalidValue
+}
+
+// Resolve `ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T` (`Tri::Auto` / `Off` / `On`) at engine init after
+// device selection and `resolve_trellis_prefill_v2_init` (plain C++, CPU-testable):
+// - `Off` ("0"): OFF with 0 CUDA capability probes.
+// - `On` ("1"): authoritative fail-closed SM80+ via `require_fn(&on)` even when `resolved_pv2_mode`
+//   is 0; returns 222 on pre-SM80/sm_75 image or raw CUDA error, sets `*out_on = on` on 0.
+// - `Auto` (unset / ""): coupled to `resolved_pv2_mode`: if `resolved_pv2_mode == 0`, resolves OFF
+//   with 0 CUDA probes (avoids the v1 dense-fused regression); otherwise calls `probe_fn(&supported)`
+//   -> raw CUDA query error propagates uncached, supported => ON, unsupported => OFF.
+template <typename RequireFn, typename ProbeFn>
+inline int resolve_trellis_dense_fused_init(w6env::Tri cfg, int resolved_pv2_mode,
+                                            RequireFn require_fn, ProbeFn probe_fn, bool* out_on) {
+  if (out_on == nullptr) return 1;  // cudaErrorInvalidValue
+  *out_on = false;
+  switch (cfg) {
+    case w6env::Tri::Off:
+      return 0;
+    case w6env::Tri::On: {
+      bool on = false;
+      const int err = require_fn(&on);
+      if (err != 0) return err;
+      *out_on = on;
+      return 0;
+    }
+    case w6env::Tri::Auto: {
+      if (resolved_pv2_mode == 0) return 0;
+      bool supported = false;
+      const int err = probe_fn(&supported);
+      if (err != 0) return err;
+      *out_on = supported;
+      return 0;
+    }
+  }
+  return 1;  // cudaErrorInvalidValue
+}
+
 // Every engine-init env toggle, parsed strictly once per create and stored on that engine.
 struct InitEnv {
   bool cuda_graph = true;  // resolved (`resolve_cuda_graph`)
