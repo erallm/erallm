@@ -137,7 +137,7 @@ impl CheckpointBundle {
     }
 
     /// Open a host-RAM [`PleHostEngine`] without prefaulting OS pages yet (call `warm_pages()`
-    /// after GPU upload and [`Self::advise_dontneed_all`] to bound Linux host RAM peak).
+    /// after GPU upload and shard release to bound Linux host RAM peak).
     pub fn open_ple_engine_lazy(&self) -> Result<Option<PleHostEngine>> {
         match self.cfg.ple_path() {
             // SAFETY: the manifest-pinned Q4PLES1 table is immutable while the engine lives.
@@ -248,7 +248,12 @@ impl CheckpointBundle {
         RopeTable::build(&self.cfg.config().rope, max_seq)
     }
 
-    /// Evict every mapped safetensors shard from the Linux OS page cache via `POSIX_FADV_DONTNEED`.
+    #[cfg(feature = "cuda")]
+    pub(crate) fn release_uploaded(self) {
+        self.store.release_uploaded();
+    }
+
+    /// Hint that the mapped shards are no longer needed without giving up the mappings.
     pub fn advise_dontneed_all(&self) -> Result<()> {
         for shard_idx in 0..self.store.files().len() {
             self.store.advise_dontneed_shard(shard_idx)?;

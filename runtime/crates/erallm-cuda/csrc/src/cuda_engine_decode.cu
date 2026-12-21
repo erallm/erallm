@@ -706,8 +706,7 @@ void ErallmCudaEngine::decode_one(uint32_t token_id, w6guard::CorruptOnUnwind& o
   }
 
   w6prof::EngineStep prof_step(profiler.get(), "dec_m1", compute_stream, 8000u);
-  // 1. Start async CPU RAM Q4PLES1 decode + 4 KiB pinned H2D on copy_stream!
-  const int ple_slot = has_ple_l1 ? ple_streamer.enqueue_token(token_id) : -1;
+  // Without a Layer 1 slot, Layer 0 may need the PLE row immediately.
   if (has_ple_any && !has_ple_l1) {
     std::vector<uint16_t> ple_tmp(ple_dim);
     if (ple_step_batch_bf16(host_ctx, &token_id, 1u, 0u, ple_tmp.data()) != 0) {
@@ -719,7 +718,7 @@ void ErallmCudaEngine::decode_one(uint32_t token_id, w6guard::CorruptOnUnwind& o
              "cudaMemcpyAsync(ple_sync_h2d)");
   }
 
-  // 2. Host BF16 embed lookup -> 4 KiB async H2D (8x smaller than 32 KiB FP32!) + 4B pos update
+  // Stage the embedding and position before launching Layer 0.
   if (embed_lookup_bf16(host_ctx, &token_id, 1u, embed_bf16_pin.ptr()) != 0) {
     throw std::runtime_error("decode_one: host embed_lookup_bf16 callback failed");
   }
@@ -732,7 +731,7 @@ void ErallmCudaEngine::decode_one(uint32_t token_id, w6guard::CorruptOnUnwind& o
                            compute_stream),
            "cudaMemcpyAsync(pos)");
 
-  // 3. Run GPU Embed + Layer 0 while copy_stream finishes PLE 4 KiB DMA!
+  // Submit independent work before the synchronous host PLE callback.
   bool l0_pre_normed = false;
   if (graphs_captured) {
     chk_cuda(cudaGraphLaunch(graph_l0_exec, compute_stream), "cudaGraphLaunch(g0)");
@@ -746,11 +745,12 @@ void ErallmCudaEngine::decode_one(uint32_t token_id, w6guard::CorruptOnUnwind& o
     l0_pre_normed = run_layer_decode(0u, l0_fuse, nullptr, compute_stream);
   }
 
-  // 4. Compute stream waits on ple_ready_event right before Layer 1 (ZERO D2D copy!)
+  // Decode into the pinned slot while Layer 0 runs. The tail waits for its H2D event.
+  const int ple_slot = has_ple_l1 ? ple_streamer.enqueue_token(token_id) : -1;
   const uint16_t* dev_ple =
       (ple_slot >= 0) ? ple_streamer.acquire_on_compute_stream(ple_slot, compute_stream) : nullptr;
 
-  // 5. Run Layers 1..39 + Final HC + STQ-K6 lm_head + GPU Argmax!
+  // Run the remaining layers and head.
   if (graphs_captured) {
     const int tail_slot = (ple_slot >= 0) ? ple_slot : 0;
     chk_cuda(cudaGraphLaunch(graph_tail_exec[tail_slot], compute_stream), "cudaGraphLaunch(gt)");

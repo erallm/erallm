@@ -42,9 +42,10 @@ static bool draft_may_preserve(const ErallmCudaEngine& eng, size_t want_drafts) 
 
 }  // namespace
 
-void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx) {
+void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx, int verify_path) {
   spec = std::make_unique<SpecVerifyState>();
   auto& sp = *spec;
+  sp.smallm_path = verify_path;
   sp.mtp_enabled = mtp_enabled_cfg;  // `ERALLM_CUDA_MTP`, parsed by this init's host-only preflight
 
   constexpr uint32_t M_MAX = erallm::SPEC_M_MAX;

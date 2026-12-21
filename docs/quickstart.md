@@ -43,7 +43,8 @@ backends: metal
 
 Not what you got?
 - If `rustup` fails to auto-install the pinned toolchain, run `rustup toolchain install 1.98.1`.
-- If the Linux `--features cuda` build cannot locate `libcudart` or `libcublas`, export `CUDA_HOME=/path/to/cuda` (the CUDA Toolkit root containing `lib64/`) and rebuild. (`ERALLM_CUDA_LIB_DIR` is only for linking a prebuilt `liberallm_cuda.a` while skipping `csrc/build_static.sh`.)
+- CUDA inference requires an SM80 or newer GPU and a compatible kernel image. An `sm_75` build can run `erallm check` on a T4, but engine initialization requires SM80 even with `--speculative off`.
+- If the Linux `--features cuda` build cannot locate `libcudart` or `libcublas`, export `CUDA_HOME=/path/to/cuda` (the CUDA Toolkit root containing `lib64/`) and rebuild. Cargo invokes `nvcc` directly. Set `ERALLM_CUDA_LIB_DIR` only to link a prebuilt `liberallm_cuda.a` and skip CUDA compilation.
 
 ## 2. Validate the bundled v1 conformance checkpoint
 

@@ -391,7 +391,15 @@ impl SafetensorsStore {
         })
     }
 
-    /// Evict shard `file_index` from the Linux OS page cache via `POSIX_FADV_DONTNEED`.
+    /// Unmap each uploaded shard before asking Linux to reclaim its cached pages.
+    /// A rejected cache hint must not prevent release of the remaining shards.
+    pub fn release_uploaded(self) {
+        for map in self.maps {
+            map.release();
+        }
+    }
+
+    /// Hint that shard `file_index` is no longer needed while keeping it mapped.
     pub fn advise_dontneed_shard(&self, file_index: usize) -> Result<()> {
         let map = self.maps.get(file_index).ok_or_else(|| {
             FormatError::Contract(format!("shard index {file_index} out of range"))

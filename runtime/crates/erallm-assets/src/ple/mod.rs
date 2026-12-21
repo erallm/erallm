@@ -653,18 +653,7 @@ impl Q4Ples1Table {
 
     /// Synchronously fault every 4 KiB page of the mapped `Q4PLES1\0` table into host RAM.
     pub fn warm_pages(&self) {
-        let _ = self.mmap.advise_random();
-        let bytes = self.mmap.as_bytes();
-        let mut acc: u64 = 0;
-        let mut off = 0usize;
-        while off < bytes.len() {
-            acc = acc.wrapping_add(u64::from(bytes[off]));
-            off += 4096;
-        }
-        if let Some(&last) = bytes.last() {
-            acc = acc.wrapping_add(u64::from(last));
-        }
-        std::hint::black_box(acc);
+        self.mmap.warm_random_access();
     }
 
     /// Borrow the raw code slice `[code_bytes]` for `row`.
