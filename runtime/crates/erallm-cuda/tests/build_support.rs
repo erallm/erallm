@@ -119,14 +119,35 @@ fn msvc_crt_and_windows_runtime_discovery() {
 
     std::fs::write(bin_dir.join("cublasLt64_12.dll"), b"").unwrap();
     assert_eq!(
-        build_support::find_cublas_dll(std::slice::from_ref(&root)),
+        build_support::find_cublas_dll(std::slice::from_ref(&root), "x86_64", true),
         None
     );
     std::fs::write(bin_dir.join("cublas64_12.dll"), b"").unwrap();
+    std::fs::write(lib_x64.join("cublas.lib"), b"").unwrap();
     assert_eq!(
-        build_support::find_cublas_dll(std::slice::from_ref(&root)).as_deref(),
+        build_support::find_cublas_dll(std::slice::from_ref(&root), "x86_64", true).as_deref(),
         Some("cublas64_12.dll")
     );
 
+    // Mixed CUDA 12 (first in linker order) + CUDA 13 (second) must match the linked cublas.lib.
+    let root13 = erallm_runtime::fixtures::scratch_dir("cuda_build_support_win13");
+    let lib13 = root13.join("lib").join("x64");
+    let bin13 = root13.join("bin").join("x64");
+    std::fs::create_dir_all(&lib13).unwrap();
+    std::fs::create_dir_all(&bin13).unwrap();
+    std::fs::write(lib13.join("cublas.lib"), b"").unwrap();
+    std::fs::write(bin13.join("cublas64_13.dll"), b"").unwrap();
+    let mixed_12_first = [root.clone(), root13.clone()];
+    assert_eq!(
+        build_support::find_cublas_dll(&mixed_12_first, "x86_64", true).as_deref(),
+        Some("cublas64_12.dll")
+    );
+    let mixed_13_first = [root13.clone(), root.clone()];
+    assert_eq!(
+        build_support::find_cublas_dll(&mixed_13_first, "x86_64", true).as_deref(),
+        Some("cublas64_13.dll")
+    );
+
+    erallm_runtime::fixtures::cleanup(&root13);
     erallm_runtime::fixtures::cleanup(&root);
 }

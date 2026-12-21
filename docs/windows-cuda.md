@@ -25,10 +25,11 @@ $env:NVCC_JOBS = "$env:NUMBER_OF_PROCESSORS"
 cargo build --locked --release -p erallm --features cuda --bin erallm
 ```
 
-Multi-architecture fatbin example covering Ampere, Ada, Hopper, and Blackwell plus forward-compatible PTX:
+Multi-architecture fatbin example covering Ampere (`sm_80`/`sm_86`), Ada (`sm_89`), Hopper (`sm_90`), and Blackwell (`sm_100`/`sm_120`) plus `compute_120` forward-compatible PTX:
 
 ```powershell
-$env:CUDA_ARCH = "sm_80,sm_86,sm_89,sm_90,sm_120,compute_120"
+$env:CUDA_ARCH = "sm_80,sm_86,sm_89,sm_90,sm_100,sm_120,compute_120"
+$env:NVCC_JOBS = "$env:NUMBER_OF_PROCESSORS"
 cargo build --locked --release -p erallm --features cuda --bin erallm
 ```
 
@@ -36,11 +37,11 @@ cargo build --locked --release -p erallm --features cuda --bin erallm
 
 - **Static CUDA runtime (`cudart_static.lib`):** On MSVC, `erallm-cuda/build.rs` links `cudart_static.lib` statically when present in `CUDA_PATH\lib\x64`, eliminating any startup dependency on `cudart64_12.dll`.
 - **Delay-loaded cuBLAS (`cublas64_12.dll`):** `erallm` links `cublas.lib` with `/DELAYLOAD:cublas64_12.dll` (`delayimp.lib`) and probes `LoadLibraryA` before `cublasCreate`. As a result, `erallm.exe --version`, `erallm.exe check`, and `--backend mock` work on any Windows x64 machine without CUDA DLLs on `PATH`, while `--backend cuda` returns an actionable error message if `cublas64_12.dll` is missing.
-- **Companion runtime zip:** Release builds split the small CLI binary archive (`*-x86_64-pc-windows-msvc-cuda12.zip`) from the larger unmodified NVIDIA cuBLAS DLL archive (`*-x86_64-pc-windows-msvc-cuda12-runtime.zip`, containing `cublas64_12.dll`, `cublasLt64_12.dll`, and `NVIDIA_CUDA_EULA.txt`). Users without the CUDA 12 Toolkit installed extract both zips into the same directory; users with an existing CUDA 12 Toolkit installation need only the CLI archive. An up-to-date NVIDIA Display Driver (`nvcuda.dll`) is always required on the host.
+- **Companion runtime zip:** Release builds split the small CLI binary archive (`*-x86_64-pc-windows-msvc-cuda12.zip`) from the larger unmodified NVIDIA cuBLAS DLL archive (`*-x86_64-pc-windows-msvc-cuda12-runtime.zip`, containing `cublas64_12.dll`, `cublasLt64_12.dll`, and `NVIDIA_CUDA_EULA.txt`). Users without the CUDA 12 Toolkit installed extract both zips into the same directory; users with an existing CUDA 12 Toolkit installation need only the CLI archive. An up-to-date NVIDIA Display Driver (`nvcuda.dll`) and the Microsoft Visual C++ 2015-2022 Redistributable (`MSVCP140.dll`, `VCRUNTIME140.dll`) are required on the host.
 
 ## Windows Runtime Behavior
 
-- **Graceful shutdown:** `erallm` installs a process-wide Windows console control handler (`SetConsoleCtrlHandler` via `ctrlc` with `termination`) for `CTRL_C`, `CTRL_BREAK`, `CTRL_CLOSE`, and `CTRL_SHUTDOWN`.
+- **Graceful shutdown:** `erallm` installs a process-wide Windows console control handler (`SetConsoleCtrlHandler` via `ctrlc` with `termination`) that flips the shutdown flag for graceful draining on `CTRL_C_EVENT` and `CTRL_BREAK_EVENT` (console close, logoff, and shutdown events are forwarded on a best-effort basis because Windows may terminate the process shortly after the control handler returns).
 - **Large NTFS `ple_table.bin` mappings:** `Q4Ples1Table::open_lazy` opens `ple_table.bin` with `FILE_FLAG_RANDOM_ACCESS` (`0x1000_0000`) to suppress sequential Windows Cache Manager read-ahead on 7-14 GiB tables while touching 4 KiB pages during warm-up.
 - **Hugging Face Hub cache:** `hf_resolve` honors `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, `HF_HOME`, `XDG_CACHE_HOME`, `HOME`, and `USERPROFILE`, locates `.exe`/`.cmd`/`.bat` CLI wrappers on `PATH`, and uses zero-copy NTFS hardlinks (with copy fallback) if symlinked HF snapshots are present.
 

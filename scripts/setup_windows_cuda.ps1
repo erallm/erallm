@@ -40,10 +40,11 @@ $RequiredFiles = @(
     (Join-Path $InstallDir "lib\x64\cudart_static.lib"),
     (Join-Path $InstallDir "lib\x64\cublas.lib"),
     (Join-Path $InstallDir "include\cuda_runtime.h"),
-    (Join-Path $InstallDir "include\cublas_v2.h")
+    (Join-Path $InstallDir "include\cublas_v2.h"),
+    (Join-Path $InstallDir "NVIDIA_CUDA_EULA.txt")
 )
 
-$AllPresent = ($RequiredFiles | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0
+$AllPresent = @($RequiredFiles | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -eq 0
 if ($AllPresent) {
     Write-Host "[setup_windows_cuda] Reusing cached CUDA 12.8.1 toolkit at $InstallDir"
 } else {
@@ -88,9 +89,10 @@ if ($AllPresent) {
             }
             if ($Item.Name -eq "libcublas") {
                 $LicPath = Join-Path $SourceDir "LICENSE"
-                if (Test-Path -LiteralPath $LicPath) {
-                    Copy-Item -LiteralPath $LicPath -Destination (Join-Path $InstallDir "NVIDIA_CUDA_EULA.txt") -Force
+                if (-not (Test-Path -LiteralPath $LicPath)) {
+                    throw "Required NVIDIA LICENSE file missing from libcublas archive at $LicPath"
                 }
+                Copy-Item -LiteralPath $LicPath -Destination (Join-Path $InstallDir "NVIDIA_CUDA_EULA.txt") -Force
             }
             Remove-Item -LiteralPath $ZipPath -Force
             Remove-Item -LiteralPath $ExtractDir -Recurse -Force

@@ -118,34 +118,46 @@ pub fn cudart_link_lib(search_lib_dirs: &[PathBuf], msvc: bool) -> (&'static str
     }
 }
 
-/// Discover the runtime `cublas64_<major>.dll` filename in a Windows CUDA Toolkit installation.
-pub fn find_cublas_dll(roots: &[PathBuf]) -> Option<String> {
+fn find_cublas_dll_in_root(root: &Path) -> Option<String> {
     let mut matches = Vec::new();
-    for root in roots {
-        for rel in ["bin", "bin/x64"] {
-            let dir = root.join(rel);
-            let Ok(entries) = fs::read_dir(&dir) else {
+    for rel in ["bin", "bin/x64"] {
+        let dir = root.join(rel);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.path().is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            for entry in entries.flatten() {
-                if !entry.path().is_file() {
-                    continue;
-                }
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                    continue;
-                };
-                let lower = name.to_ascii_lowercase();
-                if let Some(rest) = lower
-                    .strip_prefix("cublas64_")
-                    .and_then(|s| s.strip_suffix(".dll"))
-                {
-                    if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
-                        matches.push(name);
-                    }
+            let lower = name.to_ascii_lowercase();
+            if let Some(rest) = lower
+                .strip_prefix("cublas64_")
+                .and_then(|s| s.strip_suffix(".dll"))
+            {
+                if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                    matches.push(name);
                 }
             }
         }
     }
     matches.sort();
     matches.pop()
+}
+
+/// Discover the runtime `cublas64_<major>.dll` matching the first Toolkit root that supplies
+/// `cublas.lib` in linker search order (falls back to the first root containing `cublas64_*.dll`).
+pub fn find_cublas_dll(roots: &[PathBuf], arch: &str, msvc: bool) -> Option<String> {
+    if msvc {
+        if let Some(selected) = roots.iter().find(|root| {
+            lib_dirs(root, arch, true)
+                .iter()
+                .any(|dir| dir.join("cublas.lib").is_file())
+        }) {
+            return find_cublas_dll_in_root(selected);
+        }
+    }
+    roots.iter().find_map(|root| find_cublas_dll_in_root(root))
 }

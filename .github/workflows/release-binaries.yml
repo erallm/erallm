@@ -171,14 +171,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:\cuda\v12.8
-          key: win-cuda-12.8.1-redist-v1
+          key: win-cuda-12.8.1-redist-v2
       - name: Provision CUDA 12.8.1 redist toolkit and MSVC x64 environment
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_cuda.ps1 -InstallDir C:\cuda\v12.8
       - name: Build multi-arch CUDA 12.8 erallm.exe and run stripped-PATH smoke test
         shell: pwsh
         env:
-          CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_120,compute_120
+          CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_100,sm_120,compute_120
           NVCC_JOBS: "4"
         run: |
           $ErrorActionPreference = "Stop"
@@ -211,9 +211,10 @@ jobs:
           Copy-Item target\release\erallm.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md -Destination $stage
           Copy-Item (Join-Path $env:CUDA_PATH "bin\cublas64_12.dll"), (Join-Path $env:CUDA_PATH "bin\cublasLt64_12.dll") -Destination $rtStage
           $eula = Join-Path $env:CUDA_PATH "NVIDIA_CUDA_EULA.txt"
-          if (Test-Path -LiteralPath $eula) {
-            Copy-Item -LiteralPath $eula -Destination $rtStage
+          if (-not (Test-Path -LiteralPath $eula)) {
+            throw "Required NVIDIA_CUDA_EULA.txt missing at $eula"
           }
+          Copy-Item -LiteralPath $eula -Destination $rtStage
           foreach ($name in @($pkg, $rtPkg)) {
             $zip = "dist\$name.zip"
             if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
@@ -275,7 +276,7 @@ jobs:
           | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-nocuda.tar.gz\` | Linux x86_64 (0-GPU / check only) | mock (no CUDA) |
           | \`erallm-v${VERSION}-aarch64-unknown-linux-gnu-nocuda.tar.gz\` | Linux aarch64 (0-GPU / check only) | mock (no CUDA) |
           | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-nocuda.zip\` | Windows x64 (0-GPU / check only) | mock (no CUDA) |
-          | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12.zip\` | Windows x64 NVIDIA CUDA 12.8 (\`sm_80\`..\`sm_120\` + PTX) | CUDA, mock |
+          | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12.zip\` | Windows x64 NVIDIA CUDA 12.8 (\`sm_80/86/89/90/100/120\` + \`compute_120\` PTX) | CUDA, mock |
           | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12-runtime.zip\` | Companion NVIDIA cuBLAS 12.8 DLLs (for systems without CUDA 12 Toolkit) | \`cublas64_12.dll\`, \`cublasLt64_12.dll\` |
 
           ### Install on Apple Silicon (Metal)
@@ -302,7 +303,7 @@ jobs:
 
           ### Install on Linux NVIDIA CUDA
 
-          Prebuilt Linux tarballs in this release are 0-GPU (\`-nocuda\`). For NVIDIA CUDA inference, install with \`--features cuda\` (set \`CUDA_ARCH=sm_XX\` or comma-separated \`sm_80,sm_86,sm_89,sm_90,sm_120,compute_120\` for GPUs other than RTX 4090 / \`sm_89\`):
+          Prebuilt Linux tarballs in this release are 0-GPU (\`-nocuda\`). For NVIDIA CUDA inference, install with \`--features cuda\` (set \`CUDA_ARCH=sm_XX\` or comma-separated \`sm_80,sm_86,sm_89,sm_90,sm_100,sm_120,compute_120\` for GPUs other than RTX 4090 / \`sm_89\`):
 
           \`\`\`bash
           cargo install --locked erallm --features cuda

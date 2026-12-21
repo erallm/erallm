@@ -87,7 +87,7 @@ fn main() {
     println!("cargo:rustc-link-lib={cudart_kind}={cudart_name}");
     println!("cargo:rustc-link-lib=dylib=cublas");
     if msvc {
-        if let Some(cublas_dll) = build_support::find_cublas_dll(&search_roots) {
+        if let Some(cublas_dll) = build_support::find_cublas_dll(&search_roots, &arch, true) {
             println!("cargo:cublas_dll={cublas_dll}");
             println!("cargo:rustc-link-lib=dylib=delayimp");
             println!("cargo:rustc-link-arg-tests=/DELAYLOAD:{cublas_dll}");

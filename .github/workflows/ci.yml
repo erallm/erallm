@@ -433,10 +433,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:\cuda\v12.8
-          key: win-cuda-12.8.1-redist-v1
+          key: win-cuda-12.8.1-redist-v2
       - name: Provision CUDA 12.8.1 redist toolkit and MSVC x64 environment
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_cuda.ps1 -InstallDir C:\cuda\v12.8
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_cuda.ps1 -InstallDir C:\cuda\v12.8
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_cuda.ps1 -InstallDir C:\cuda\v12.8 -SkipMsvcEnv
       - name: Compile and run 0-GPU C++ CPU component tests with MSVC cl.exe
         shell: pwsh
         run: |
