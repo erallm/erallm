@@ -1,6 +1,6 @@
 # EraLLM
 
-> Open-source (Apache-2.0) low-bit LLM quantization, a language-neutral checkpoint format contract, and a native Rust inference runtime for NVIDIA CUDA and Apple Metal. v0.1.4 is live on GitHub Releases (prebuilt macOS Metal and Linux nocuda binaries), crates.io (`erallm`), PyPI (`erallm`, installing `erallm-format` and `erallm-quant`, plus `erallm-eval`) and the verified HuggingFace org `erallm-dev` (4.2bpw and 3.3bpw checkpoints).
+> Open-source (Apache-2.0) low-bit LLM quantization, a language-neutral checkpoint format contract, and a native Rust inference runtime for NVIDIA CUDA and Apple Metal. v0.2.0 is live on GitHub Releases (prebuilt macOS Metal and Linux nocuda binaries), crates.io (`erallm`), PyPI (`erallm`, installing `erallm-format` and `erallm-quant`, plus `erallm-eval`) and the verified HuggingFace org `erallm-dev` (4.2bpw and 3.3bpw checkpoints).
 
 ## Measured results (Qwen4-35B-A3B, 56.38B parameters)
 
@@ -12,9 +12,15 @@
 - Bits per weight = 8 x (shard bytes + PLE bytes) / 56,376,690,595 parameters. Disk GiB counts the whole checkpoint directory.
 - Task accuracy (EvalScope 1.15.1) for EraLLM checkpoints and baselines is pending.
 
+## What's new in v0.2.0
+
+- Runtime acceleration is on by default. CUDA SM80+ uses QSA v2 attention and STQ-MMA prefill v2 with all-T fused dense prefill: +17.0% to +103.3% warm prefill on RTX 4090 across prompt lengths 128 to 4096, with a clean fallback below SM80. Apple Silicon Metal uses fused STQ decode and LM-head argmax (+16% to +51% decode), plus batched prefill with adaptive 1024-token chunking (+42% to +47% prefill) and bit-identical outputs.
+- Calibrated probit soft-boundary MoE routing is opt-in and off by default on CUDA and Metal. Enable it per run with `--backend-opt probit_sigma=<f>` or `probit_sigmas=<csv>`. Optional keys: `probit_tau=<f>`, `probit_mode=<ref|cheap|k10>` (`k10` runs a 32-point QMC in parallel across a 32-lane warp or SIMD group) and `probit_taper_lo=<f>` (C1 smooth cutoff taper).
+- Format and runtime validation fail closed: Python and Rust share Safetensors offset and uniqueness checks, and checkpoint identity uses a full fingerprint.
+
 ## Quick commands
 
-Install v0.1.4 (prebuilt binaries and SHA256SUMS.txt: https://github.com/erallm/erallm/releases/tag/v0.1.4):
+Install v0.2.0 (prebuilt binaries and SHA256SUMS.txt: https://github.com/erallm/erallm/releases/tag/v0.2.0):
 
 ```bash
 cargo install --locked erallm
@@ -63,7 +69,7 @@ curl -sS http://127.0.0.1:8080/v1/chat/completions \
 
 - [Site](https://erallm.dev/): results, hardware matrix, method, install, roadmap, methodology
 - [Source](https://github.com/erallm/erallm): format/, quant/, runtime/, eval/
-- [Releases (v0.1.4)](https://github.com/erallm/erallm/releases/tag/v0.1.4): prebuilt macOS arm64 Metal and Linux x86_64/arm64 nocuda binaries with SHA256SUMS.txt
+- [Releases (v0.2.0)](https://github.com/erallm/erallm/releases/tag/v0.2.0): prebuilt macOS arm64 Metal and Linux x86_64/arm64 nocuda binaries with SHA256SUMS.txt
 - [crates.io](https://crates.io/crates/erallm): `cargo install --locked erallm`
 - [PyPI](https://pypi.org/project/erallm/): `uv pip install erallm` (erallm-format and erallm-quant; erallm-eval published separately)
 - [Quickstart](https://github.com/erallm/erallm/blob/main/docs/quickstart.md): 5-minute build, 0-GPU check, mock server and checkpoint run

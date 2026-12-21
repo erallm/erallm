@@ -18,7 +18,7 @@
   <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/pill-license-dark.svg"><img alt="License: Apache-2.0" src="docs/assets/readme/pill-license-light.svg" height="36"></picture></a>
 </p>
 
-<p align="center"><sub>v0.1.4 · <a href="https://crates.io/crates/erallm">crates.io</a> · <a href="https://pypi.org/project/erallm/">PyPI</a> · <a href="https://github.com/erallm/erallm/releases/tag/v0.1.4">prebuilt binaries</a> · task accuracy (EvalScope 1.15.1) pending · <a href="https://github.com/erallm/erallm/actions/workflows/ci.yml">CI</a></sub></p>
+<p align="center"><sub>v0.2.0 · <a href="https://crates.io/crates/erallm">crates.io</a> · <a href="https://pypi.org/project/erallm/">PyPI</a> · <a href="https://github.com/erallm/erallm/releases/tag/v0.2.0">prebuilt binaries</a> · task accuracy (EvalScope 1.15.1) pending · <a href="https://github.com/erallm/erallm/actions/workflows/ci.yml">CI</a></sub></p>
 
 <table>
   <tr>
@@ -52,7 +52,7 @@
 ## Quickstart
 
 ```bash
-cargo install --locked erallm                              # macOS, Metal on by default (or download v0.1.4 binaries)
+cargo install --locked erallm                              # macOS, Metal on by default (or download v0.2.0 binaries)
 # cargo install --locked erallm --features cuda            # Linux, NVIDIA CUDA (default sm_89; set CUDA_ARCH=sm_XX)
 # uv pip install erallm                                    # Python quantizer + format contract (erallm-format + erallm-quant)
 
@@ -61,7 +61,7 @@ erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --prompt "Hello"
 erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 ```
 
-Use `--backend cuda` on Linux (prebuilt `v0.1.4` tarballs on [Releases](https://github.com/erallm/erallm/releases/tag/v0.1.4) ship macOS Metal and 0-GPU Linux `-nocuda` binaries). `serve` exposes `/v1/chat/completions`, `/v1/completions`, and `/v1/models` (SDK and editor setup: [docs/clients.md](docs/clients.md)). Requires Rust `1.98.1` to build from source; no GPU is needed to verify the conformance vector: [docs/quickstart.md](docs/quickstart.md).
+Use `--backend cuda` on Linux (prebuilt `v0.2.0` tarballs on [Releases](https://github.com/erallm/erallm/releases/tag/v0.2.0) ship macOS Metal and 0-GPU Linux `-nocuda` binaries). `serve` exposes `/v1/chat/completions`, `/v1/completions`, and `/v1/models` (SDK and editor setup: [docs/clients.md](docs/clients.md)). Requires Rust `1.98.1` to build from source; no GPU is needed to verify the conformance vector: [docs/quickstart.md](docs/quickstart.md).
 
 **Context length, benchmarking, and opt-in probit routing:** when `--max-model-len` is omitted, CUDA defaults to `8192` tokens (preserving 24 GB VRAM headroom) and Metal defaults to `32768` tokens. Pass `--max-model-len <N>` explicitly on `run`, `serve`, or `bench` to override the context window on either backend. `erallm bench` disables prompt prefix caching by default so repeated iterations measure uncached prefill (pass `--prefix-cache` to opt in and `--json` for NDJSON output). `erallm` also resolves `<org>/<repo>[:rev]` references from the local Hugging Face Hub cache or via `hf` on `PATH` (pass `--offline` for cache-only). On both Metal and CUDA, calibrated probit soft-boundary MoE routing is off by default (preserving bit-exact legacy Metal shaders and identical CUDA hard-router kernels); opt in per invocation on `run`, `serve`, or `bench` with `--backend-opt probit_sigma=<f>` (linear depth ramp) or `--backend-opt probit_sigmas=<csv>` (per-layer values), plus optional `--backend-opt probit_tau=<f>` (default `1.5`), `--backend-opt probit_mode=<ref|cheap|k10>` (default `ref`; `cheap` splits only slot `K - 1` weight between slots `K - 1` and `K`; `k10` enables multi-boundary Top-`K + 2` 32-point QMC), and `--backend-opt probit_taper_lo=<f>` (optional C1 smooth cutoff taper start in `[0, probit_tau)`). Environment variable fallbacks (`ERALLM_PROBIT_SIGMA`, `ERALLM_PROBIT_SIGMAS`, `ERALLM_PROBIT_TAU`, `ERALLM_PROBIT_MODE`, `ERALLM_PROBIT_TAPER_LO`, and `ERALLM_PROBIT_STATS`) are consulted only when no `probit_*` `--backend-opt` is passed and emit an `unstable dev knob` warning on stderr.
 
@@ -160,7 +160,7 @@ Supported environment variables: `ERALLM_API_KEY` (runtime auth), `ERALLM_CUDA_L
 | Native v1 format, conformance vectors, `erallm-quant` cutover, lossless `4.2bpw` / `3.3bpw` exports | Done |
 | Runtime cutover: `run`, `serve`, `bench`, `check` on CUDA and Metal | Done |
 | Public launch v0.1.0: GitHub, erallm.dev, Hugging Face checkpoints | Done |
-| `crates.io` / `PyPI` packages & `v0.1.4` prebuilt binaries | Done |
+| `crates.io` / `PyPI` packages & `v0.2.0` prebuilt binaries | Done |
 | Task accuracy (EvalScope 1.15.1), Apple M4 Max final-export re-benchmark | Pending |
 
 More in [ROADMAP.md](ROADMAP.md).
