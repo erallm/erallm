@@ -11,12 +11,12 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   const w6pre::InitEnv env = w6pre::read_init_env(view->mtp_enabled != 0);
   // Probit routing (validated above): every topk-sized buffer and launch uses runtime `K + 1` (or `K + 2`) slots.
   const ErallmCudaModelConfig run_cfg = erallm::runtime_model_config(view);
-  {
-    const erallm::CheckedCudaDims pre_dims = erallm::compute_checked_cuda_dims(run_cfg);
-    (void)w6pre::preflight_bundle<HostTensorValidators>(
-        idx, pre_dims, static_cast<uint32_t>(view->config.num_hidden_layers), view->layer_is_linear,
-        view->layer_has_ple, env);
-  }
+  const erallm::CheckedCudaDims dims = erallm::compute_checked_cuda_dims(run_cfg);
+  const bool mtp_active = w6pre::preflight_bundle<HostTensorValidators>(
+      idx, dims, static_cast<uint32_t>(view->config.num_hidden_layers), view->layer_is_linear,
+      view->layer_has_ple, env);
+  const bool has_qsa = w6pre::bundle_has_qsa(static_cast<uint32_t>(view->config.num_hidden_layers),
+                                             view->layer_is_linear, mtp_active);
 
   cfg = run_cfg;
   probit_on = (view->probit_sigmas != nullptr);
@@ -38,8 +38,8 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   host_ram_ple_embed_bytes = static_cast<size_t>(cfg.host_ram_ple_embed_bytes);
 
   cuda_graph_enabled =
-      env.cuda_graph;  // profiling selects eager; explicit GRAPH=1 + PROFILE=1 was rejected
-  qsa_v2_on = env.qsa_v2;
+      env.cuda_graph;       // profiling selects eager; explicit GRAPH=1 + PROFILE=1 was rejected
+  qsa_v2_on = false;        // resolved via `w6pre::resolve_qsa_v2_init` after device selection
   kernel_env = env.kernel;  // stored per engine, passed explicitly to kernels (no env cache)
   wave5_l2_stream_on = env.wave5_l2_stream;
   wave5_hc_splitk_on = env.wave5_hc_splitk;
@@ -65,9 +65,23 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
     chk_cuda(q4w5::require_wave5_hc_mma("engine init"),
              "ERALLM_CUDA_WAVE5_HC_PREFILL=1 (SM80+ BF16 MMA)");
   }
-  // `ERALLM_CUDA_QSA_V2=1` needs SM80+ BF16 MMA kernels and device: fail engine init, never run scalar.
-  if (qsa_v2_on)
-    chk_cuda(q4qsa2::require_qsa_bf16_mma("engine init"), "ERALLM_CUDA_QSA_V2=1 (SM80+ BF16 MMA)");
+  // `ERALLM_CUDA_QSA_V2`: Auto (default) enables QSA v2 on eligible SM80+ BF16 MMA devices and falls back
+  // cleanly on pre-SM80 or `ERALLM_CUDA_QSA_MMA=0`; explicit `=1` fails engine init if SM80+ MMA is unavailable;
+  // explicit `=0` disables QSA v2 with 0 capability probes.
+  {
+    const int qv2_err = w6pre::resolve_qsa_v2_init(
+        env.qsa_v2, has_qsa, kernel_env.qsa_mma, dims.qsa_hd, dims.qsa_nq, dims.qsa_nkv,
+        static_cast<uint32_t>(cfg.indexer_compress_ratio),
+        static_cast<uint32_t>(cfg.indexer_budget),
+        [] { return static_cast<int>(q4qsa2::require_qsa_bf16_mma("engine init")); },
+        [](bool* supported, const char** reason) {
+          return static_cast<int>(q4qsa2::probe_qsa_bf16_mma(supported, reason));
+        },
+        &qsa_v2_on);
+    chk_cuda(static_cast<cudaError_t>(qv2_err),
+             env.qsa_v2 == w6env::Tri::On ? "ERALLM_CUDA_QSA_V2=1 (SM80+ BF16 MMA)"
+                                          : "ERALLM_CUDA_QSA_V2=auto (SM80+ BF16 MMA probe)");
+  }
   // Wave 2A / 2B explicit opt-ins (`ERALLM_CUDA_GDN_CHUNK_PF=1`, `ERALLM_CUDA_TRELLIS_PREFILL_V2=1|2`,
   // `ERALLM_CUDA_TRELLIS_DENSE_FUSED_ALL_T=1`) need SM80+ kernels and device: fail engine init, not the first
   // prefill. Each probe makes 0 CUDA calls when its env var is unset / 0.
@@ -91,7 +105,6 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   chk_cublas(cublasSetMathMode(cublas, CUBLAS_PEDANTIC_MATH), "cublasSetMathMode(PEDANTIC)");
   chk_cublas(cublasSetStream(cublas, compute_stream), "cublasSetStream");
 
-  const erallm::CheckedCudaDims dims = erallm::compute_checked_cuda_dims(cfg);
   nl = static_cast<uint32_t>(cfg.num_hidden_layers);
   d = dims.d;
   hc = dims.hc;

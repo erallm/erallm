@@ -222,7 +222,8 @@ struct ErallmCudaEngine {
   int32_t max_seq = 4096;
   int32_t pos = 0;
   bool cuda_graph_enabled = true;
-  bool qsa_v2_on = false;  // `ERALLM_CUDA_QSA_V2` parsed fresh per engine init (default OFF)
+  bool qsa_v2_on =
+      false;  // resolved from `ERALLM_CUDA_QSA_V2` (`Tri::Auto` default ON on eligible SM80+)
   bool wave5_hc_prefill_on =
       false;  // `ERALLM_CUDA_WAVE5_HC_PREFILL` parsed per engine init (default OFF)
   bool vx_audit_on =

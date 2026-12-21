@@ -42,12 +42,51 @@ inline bool resolve_cuda_graph(const char* graph_raw, bool profile) {
   return on && !profile;
 }
 
+// True iff the loaded engine can reach a QSA kernel (any non-linear trunk layer or an active MTP head).
+inline bool bundle_has_qsa(uint32_t nl, const uint8_t* layer_is_linear, bool mtp_active) {
+  if (mtp_active) return true;
+  if (layer_is_linear == nullptr) return false;
+  for (uint32_t l = 0u; l < nl; ++l) {
+    if (layer_is_linear[l] == 0u) return true;
+  }
+  return false;
+}
+
+// Resolve `ERALLM_CUDA_QSA_V2` (`Tri::Auto` / `Off` / `On`) at engine init after device selection (plain C++,
+// CPU-testable with fake `require_fn` / `probe_fn`):
+// - `Tri::Off` ("0"): OFF with 0 CUDA probe calls.
+// - `Tri::On` ("1"): calls `require_fn()` (fail-fast on pre-SM80, sm_75 image, or CUDA error); ON on 0.
+// - `Tri::Auto` (unset / ""): OFF with 0 probe calls if `!qsa_v2_auto_eligible(...)` (including all-linear
+//   bundles without an active MTP head); otherwise calls `probe_fn(&supported, &reason)` -> query error
+//   propagates, supported => ON, unsupported => OFF.
+template <typename RequireFn, typename ProbeFn>
+inline int resolve_qsa_v2_init(w6env::Tri mode, bool has_qsa, bool qsa_mma, uint32_t hd,
+                               uint32_t nq, uint32_t nkv, uint32_t kpool, uint32_t budget,
+                               RequireFn require_fn, ProbeFn probe_fn, bool* out_on) {
+  *out_on = false;
+  if (mode == w6env::Tri::Off) return 0;
+  if (mode == w6env::Tri::On) {
+    const int err = require_fn();
+    if (err != 0) return err;
+    *out_on = true;
+    return 0;
+  }
+  if (!q4qsa2::qsa_v2_auto_eligible(has_qsa, qsa_mma, hd, nq, nkv, kpool, budget)) return 0;
+  bool supported = false;
+  const char* reason = nullptr;
+  const int err = probe_fn(&supported, &reason);
+  if (err != 0) return err;
+  *out_on = supported;
+  return 0;
+}
+
 // Every engine-init env toggle, parsed strictly once per create and stored on that engine.
 struct InitEnv {
   bool cuda_graph = true;  // resolved (`resolve_cuda_graph`)
   bool profile = false;
   bool vx_audit = false;
-  bool qsa_v2 = false;
+  w6env::Tri qsa_v2 =
+      w6env::Tri::Auto;  // `ERALLM_CUDA_QSA_V2`: Auto (default ON on eligible SM80+) | 0 | 1
   w6env::KernelEnv kernel;
   bool wave5_l2_stream = false;
   bool wave5_hc_splitk = false;
@@ -66,11 +105,12 @@ inline InitEnv read_init_env(bool mtp_requested = true) {
   const char* graph_raw = std::getenv("ERALLM_CUDA_GRAPH");
   (void)w6env::parse_flag01_default("ERALLM_CUDA_GRAPH", graph_raw,
                                     true);  // strict value check first
-  e.qsa_v2 = q4qsa2::parse_qsa_v2_env(std::getenv("ERALLM_CUDA_QSA_V2"));
+  e.qsa_v2 = w6env::parse_tri01("ERALLM_CUDA_QSA_V2", std::getenv("ERALLM_CUDA_QSA_V2"));
   e.kernel = w6env::read_kernel_env();
-  // `ERALLM_CUDA_QSA_V2=1` is authoritative: an explicit `ERALLM_CUDA_QSA_MMA=0` would route its sparse suffix to
-  // scalar, so the pair is rejected.
-  if (e.qsa_v2 && !e.kernel.qsa_mma)
+  // Explicit `ERALLM_CUDA_QSA_V2=1` is authoritative: an explicit `ERALLM_CUDA_QSA_MMA=0` would route its
+  // sparse suffix to scalar, so the pair is rejected. Under default `Tri::Auto`, `ERALLM_CUDA_QSA_MMA=0`
+  // disables QSA v2 cleanly during engine init.
+  if (e.qsa_v2 == w6env::Tri::On && !e.kernel.qsa_mma)
     throw std::runtime_error("ERALLM_CUDA_QSA_V2=1 conflicts with ERALLM_CUDA_QSA_MMA=0");
   e.wave5_l2_stream = w5::parse_wave5_env(w5::kEnvL2Stream, std::getenv(w5::kEnvL2Stream));
   e.wave5_hc_splitk = w5::parse_wave5_env(w5::kEnvHcSplitK, std::getenv(w5::kEnvHcSplitK));
