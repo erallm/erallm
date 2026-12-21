@@ -29,6 +29,8 @@
 - [ ] No codec ID or container magic changed in place.
 - [ ] No temp-dir, host-specific or private paths; source files at or under 800 lines.
 - [ ] Any new or changed published number links its evidence record and states its scope.
+- [ ] Release, metrics, Model Card, or website changes pass `release.py check`, `metrics_checks.py check`, and `surface_checks.py` (`commands --check`, `terms`, and `site-content` when building `website/`).
+- [ ] Release, checkpoint publication, benchmark refresh, or website sync PRs include the external surface handoff/verification receipt per [docs/release_workflows/README.md](docs/release_workflows/README.md).
 - [ ] ADR added if this decision is hard to reverse, surprising, and a real trade-off.
 
 ## Verification

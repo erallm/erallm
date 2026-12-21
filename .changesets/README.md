@@ -1,11 +1,12 @@
 # EraLLM Changesets
 
-EraLLM uses lightweight per-PR changeset files in `.changesets/` together with `scripts/release.py` to keep Rust workspace crates (`Cargo.toml`), all Python packages (`pyproject.toml`, `format/python/pyproject.toml`, `quant/pyproject.toml`, `eval/pyproject.toml`, `python/erallm/pyproject.toml`), `CITATION.cff`, and `CHANGELOG.md` in strict lockstep without merge conflicts.
+EraLLM uses per-PR changeset files in `.changesets/` together with `scripts/release.py` to keep workspace versions, `CHANGELOG.md`, lockfiles, and managed public version surfaces in strict lockstep without merge conflicts.
 
 ## When a changeset is required
 
-- **Required:** Pull requests that modify `format/**`, `quant/**`, `runtime/**`, `eval/**`, `python/**`, `Cargo.toml`, `Cargo.lock`, `pyproject.toml`, `uv.lock`, `rust-toolchain.toml`, or `deny.toml`.
-- **Automatically exempt:** Pull requests touching only `website/**`, `docs/**`, `.github/**`, `scripts/**`, root `*.md` files, or opened by `dependabot[bot]`.
+- **Required (normal code PRs):** Pull requests that modify `format/**`, `quant/**`, `runtime/**`, `eval/**`, `python/**`, `Cargo.toml`, `Cargo.lock`, `pyproject.toml`, `uv.lock`, `rust-toolchain.toml`, or `deny.toml`.
+- **Automatically exempt (docs/infra PRs):** Pull requests touching only `website/**`, `docs/**`, `.github/**`, `scripts/**`, root `*.md` files, or opened by `dependabot[bot]`.
+- **Automatically exempt (valid release-prep PRs):** A PR produced by `python3 scripts/release.py prepare` that consumes the exact full set of base `.changesets/*.md` fragments, updates version/CHANGELOG/lockfiles/managed surfaces to the exact computed target, and edits only allowed release-prep paths passes `scripts/release.py check-pr` without `skip-changelog`. Any extra code edit or partial fragment deletion fails the gate.
 - **Manual exemption:** Maintainers may add the `skip-changelog` label to internal refactor or test-only code PRs that have no user-visible effect.
 
 ## Adding a changeset
@@ -34,12 +35,6 @@ breaking: false # optional; true bumps 0.(MINOR+1).0 during 0.x (MAJOR+1.0.0 aft
 One to three concise sentences describing the user-visible change.
 ```
 
-## Cutting a release (maintainers)
+## Cutting a release
 
-```bash
-python3 scripts/release.py status
-python3 scripts/release.py prepare --dry-run
-python3 scripts/release.py prepare
-```
-
-`prepare` updates all lockstep manifests, folds pending `.changesets/*.md` entries into `CHANGELOG.md`, deletes consumed fragments, refreshes `Cargo.lock` and `uv.lock`, and re-verifies consistency via `scripts/release.py check`.
+Follow [docs/release_workflows/README.md](../docs/release_workflows/README.md) (Branch 1) for the full release-prep, tagging, registry publish, and live-surface verification sequence.

@@ -7,6 +7,60 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from _release_pr_selftest import test_surface_and_atomic_and_pr_prep
+
+
+def _seed_surface_files(
+    ver: str = "0.1.0", series: str = "0.1.x", upper: str = "0.2.0"
+) -> dict[str, str]:
+    return {
+        "README.md": (
+            f'<p align="center"><sub>v{ver} · <a href="https://crates.io/crates/erallm">crates.io</a> · '
+            f'<a href="https://pypi.org/project/erallm/">PyPI</a> · '
+            f'<a href="https://github.com/erallm/erallm/releases/tag/v{ver}">prebuilt binaries</a></sub></p>\n'
+            f"cargo install --locked erallm  # macOS, Metal on by default (or download v{ver} binaries)\n"
+            f"Use `--backend cuda` on Linux (prebuilt `v{ver}` tarballs on "
+            f"[Releases](https://github.com/erallm/erallm/releases/tag/v{ver}) ship macOS).\n"
+            f"| Public launch v0.1.0: GitHub | Done |\n"
+            f"| `crates.io` / `PyPI` packages & `v{ver}` prebuilt binaries | Done |\n"
+        ),
+        "website/src/data/metrics.ts": f'export const VERSION = "v{ver}";\n',
+        "website/public/llms.txt": (
+            f"> EraLLM runtime. v{ver} is live on GitHub Releases.\n"
+            f"## What's new in v{ver}\n"
+            f"Install v{ver} (prebuilt binaries and SHA256SUMS.txt: "
+            f"https://github.com/erallm/erallm/releases/tag/v{ver}):\n"
+            f"- [Releases (v{ver})](https://github.com/erallm/erallm/releases/tag/v{ver}): binaries\n"
+        ),
+        "docs/quickstart.md": (
+            "Install from [GitHub Releases](https://github.com/erallm/erallm/releases).\n"
+            f"```text\nerallm {ver}\n```\n"
+        ),
+        "RELEASES.md": (
+            f"- Cargo's default caret requirement (`^{ver}`) enforces this automatically (`>={ver}, <{upper}`).\n"
+            f"- Internal Python dependencies pin `erallm-format>={ver},<{upper}` "
+            f"(the current lockstep `{series}` release); downstream Python users on `0.x` "
+            f"should pin `~={ver}` or `<{upper}`.\n"
+            "## Supported versions\n\n"
+            "| Line | Status | Fixes | Supported until |\n"
+            "|---|---|---|---|\n"
+            f"| `{series}` | current | all (bugs and security) | superseded by `{upper}` |\n"
+            f"| `< {ver}` | unsupported | none | ended at `{ver}` |\n\n"
+            f"### Active `{series}` Deprecations\n"
+            f"Items remain deprecated on the `{series}` line (removal occurs no earlier than 90 days "
+            f"and one full `0.MINOR` cycle after deprecation warnings landed, i.e., `>={upper}`):\n"
+        ),
+        "CONTRIBUTING.md": "See [GitHub Releases](https://github.com/erallm/erallm/releases).\n",
+        "ROADMAP.md": (
+            "| Package releases | Done | Live on [crates.io](https://crates.io/crates/erallm) |\n"
+            "| Prebuilt binaries | In progress | [GitHub Releases](https://github.com/erallm/erallm/releases) ships tarballs. |\n"
+        ),
+        "docs/hf_model_cards/Demo-EraLLM-4.2bpw.md": (
+            "Install `erallm` from [crates.io](https://crates.io/crates/erallm) "
+            "(or [GitHub Releases](https://github.com/erallm/erallm/releases)):\n"
+        ),
+    }
+
 
 def _write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,6 +99,7 @@ def run_self_test(rel_mod: Any) -> int:
             "CITATION.cff": 'cff-version: 1.2.0\nversion: "0.1.0"\ndate-released: "2026-12-09"\n',
             "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-09\n\n### Added\n- Initial.\n",
             **{init_rel: '__version__ = "0.1.0"\n' for init_rel in rel_mod.INIT_VERSION_FILES},
+            **_seed_surface_files("0.1.0", "0.1.x", "0.2.0"),
         }
         for rel, body in seed_files.items():
             _write_text(root / rel, body)
@@ -377,6 +432,16 @@ def run_self_test(rel_mod: Any) -> int:
         assert rel_mod.check_repo(root)[1], "commented 0.1.1 decoy must fail check_repo"
         assert rel_mod.check_repo(root, expect_tag="v0.1.1")[1], "decoy must fail tag check"
         prep_help = rel_mod.build_parser().format_help()
-        assert "Atomically" not in prep_help and "Preflight" in prep_help
-    print("[release-self-test] ok: lockstep, optional-deps, PR gate, and prepare verified")
+        assert "Atomically" in prep_help and "verify-live" in prep_help
+        test_surface_and_atomic_and_pr_prep(rel_mod, seed_files)
+    print(
+        "[release-self-test] ok: lockstep, surfaces, atomic prepare, release-prep PR gate, "
+        "and verify-live verified"
+    )
     return 0
+
+
+if __name__ == "__main__":
+    import release as _release_mod
+
+    raise SystemExit(run_self_test(_release_mod))

@@ -1,0 +1,505 @@
+"""Surface, atomic rollback, strict release-prep PR, lockfile, and verify-live selftests."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from _release_pr_prep import LOCK_UV_PACKAGES, _check_lockfile_versions
+from _release_surfaces import LIVE_CRATES, LIVE_PYPI_PACKAGES, verify_live_release
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _git(cwd: Path, *args: str) -> None:
+    proc = subprocess.run(
+        ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False
+    )
+    assert proc.returncode == 0, f"git {' '.join(args)} failed: {proc.stderr}"
+
+
+def _make_cargo_lock(ws_ver: str, serde_ver: str = "1.0.228") -> str:
+    blocks = ["version = 4\n"]
+    blocks.append(
+        f'[[package]]\nname = "serde"\nversion = "{serde_ver}"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+        'checksum = "deadbeef"\n'
+    )
+    for crate in LIVE_CRATES:
+        blocks.append(f'[[package]]\nname = "{crate}"\nversion = "{ws_ver}"\n')
+    return "\n".join(blocks)
+
+
+def _make_uv_lock(ws_ver: str, numpy_ver: str = "2.4.6") -> str:
+    blocks = ['version = 1\nrevision = 2\nrequires-python = ">=3.11"\n']
+    blocks.append(
+        f'[[package]]\nname = "numpy"\nversion = "{numpy_ver}"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+    )
+    for pkg in LOCK_UV_PACKAGES:
+        src = '{ virtual = "." }' if pkg == "erallm-workspace" else f'{{ editable = "{pkg}" }}'
+        blocks.append(f'[[package]]\nname = "{pkg}"\nversion = "{ws_ver}"\nsource = {src}\n')
+    return "\n".join(blocks)
+
+
+def _fake_lock_runner(target_ver: str) -> Any:
+    def _runner(cmd: list[str], cwd: Path) -> tuple[int, str]:
+        if cmd[0] == "cargo":
+            (cwd / "Cargo.lock").write_text(_make_cargo_lock(target_ver), encoding="utf-8")
+        elif cmd[0] == "uv":
+            (cwd / "uv.lock").write_text(_make_uv_lock(target_ver), encoding="utf-8")
+        return 0, ""
+
+    return _runner
+
+
+def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str]) -> None:
+    # 1. Stale managed surfaces & forbidden unversioned tag links must fail check_repo.
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / ".changesets").mkdir(parents=True)
+        for rel, body in base_seed.items():
+            _write_text(root / rel, body)
+        assert not rel_mod.check_repo(root)[1]
+        surface_muts = (
+            ("README.md", "<sub>v0.1.0", "<sub>v0.0.9"),
+            ("website/src/data/metrics.ts", 'VERSION = "v0.1.0"', 'VERSION = "v0.0.9"'),
+            ("website/public/llms.txt", "## What's new in v0.1.0", "## What's new in v0.0.9"),
+            ("docs/quickstart.md", "erallm 0.1.0", "erallm 0.0.9"),
+            ("RELEASES.md", "### Active `0.1.x` Deprecations", "### Planned `v0.1.0` Deprecations"),
+            ("CONTRIBUTING.md", "/releases)", "/releases/tag/v0.1.0)"),
+            ("ROADMAP.md", "Live on [crates.io]", "Live at `v0.1.0` on [crates.io]"),
+            ("docs/hf_model_cards/Demo-EraLLM-4.2bpw.md", "/releases)", "/releases/tag/v0.1.0)"),
+        )
+        for rel, old, new in surface_muts:
+            p = root / rel
+            orig = p.read_text(encoding="utf-8")
+            assert old in orig, f"{rel} missing `{old}`"
+            p.write_text(orig.replace(old, new, 1), encoding="utf-8")
+            assert rel_mod.check_repo(root)[1], f"expected surface drift failure for {rel}"
+            p.write_text(orig, encoding="utf-8")
+        for missing_rel in ("README.md", "website/src/data/metrics.ts", "website/public/llms.txt"):
+            p = root / missing_rel
+            orig = p.read_text(encoding="utf-8")
+            p.unlink()
+            assert rel_mod.check_repo(root)[1], f"expected missing-file failure for {missing_rel}"
+            p.write_text(orig, encoding="utf-8")
+
+        # 2. prepare --dry-run enumerates __init__.py, lockfiles, and managed public surfaces;
+        #    lock failure AND mid-transaction write-back/unlink failures roll back atomically.
+        cs_file = root / ".changesets/bump-minor.md"
+        _write_text(
+            cs_file, "---\nbump: minor\ncategory: added\nscopes: [runtime]\n---\n\nAdd feature.\n"
+        )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_dry = rel_mod.main(
+                ["prepare", "--repo", str(root), "--date", "2026-12-10", "--dry-run"]
+            )
+        assert rc_dry == 0
+        dry_out = buf.getvalue()
+        for expected_path in (
+            "python/erallm/src/erallm/__init__.py",
+            "Cargo.lock",
+            "uv.lock",
+            "README.md",
+            "RELEASES.md",
+            "docs/quickstart.md",
+            "website/public/llms.txt",
+            "website/src/data/metrics.ts",
+        ):
+            assert expected_path in dry_out, f"dry-run output missing `{expected_path}`:\n{dry_out}"
+
+        # Pre-existing fixed dotfile sentinel must NOT be clobbered by unique mkstemp paths.
+        sentinel = root / ".Cargo.toml.release-staging"
+        sentinel.write_text("do-not-clobber\n", encoding="utf-8")
+        _write_text(root / "Cargo.lock", _make_cargo_lock("0.1.0"))
+        _write_text(root / "uv.lock", _make_uv_lock("0.1.0"))
+
+        snap = {
+            rel: (root / rel).read_bytes()
+            for rel in (*base_seed, "Cargo.lock", "uv.lock", ".changesets/bump-minor.md")
+        }
+        orig_runner = rel_mod._LOCK_RUNNER
+        rel_mod._LOCK_RUNNER = lambda cmd, _cwd: (1, f"simulated failure in {cmd[0]}")
+        try:
+            rc_fail = rel_mod.main(["prepare", "--repo", str(root), "--date", "2026-12-10"])
+        finally:
+            rel_mod._LOCK_RUNNER = orig_runner
+        assert rc_fail == 1
+        for rel, raw in snap.items():
+            assert (root / rel).read_bytes() == raw, f"atomic rollback failed for {rel}"
+
+        # Lockfile verification inside `prepare`: tampered third-party dep OR deleted uv.lock
+        # must fail cleanly and leave all files & fragments untouched.
+        def _tampered_lock_runner(cmd: list[str], cwd: Path) -> tuple[int, str]:
+            if cmd[0] == "cargo":
+                (cwd / "Cargo.lock").write_text(
+                    _make_cargo_lock("0.2.0", serde_ver="9.9.9"), encoding="utf-8"
+                )
+            elif cmd[0] == "uv":
+                (cwd / "uv.lock").write_text(_make_uv_lock("0.2.0"), encoding="utf-8")
+            return 0, ""
+
+        def _missing_uv_runner(cmd: list[str], cwd: Path) -> tuple[int, str]:
+            if cmd[0] == "cargo":
+                (cwd / "Cargo.lock").write_text(_make_cargo_lock("0.2.0"), encoding="utf-8")
+            elif cmd[0] == "uv":
+                (cwd / "uv.lock").unlink(missing_ok=True)
+            return 0, ""
+
+        for bad_lock_runner in (_tampered_lock_runner, _missing_uv_runner):
+            rel_mod._LOCK_RUNNER = bad_lock_runner
+            try:
+                assert rel_mod.main(["prepare", "--repo", str(root), "--date", "2026-12-10"]) == 1
+            finally:
+                rel_mod._LOCK_RUNNER = orig_runner
+            for rel, raw in snap.items():
+                assert (root / rel).read_bytes() == raw, f"lock rollback failed for {rel}"
+
+        # Mid-transaction Phase C os.replace failure must restore all files & fragments via
+        # metadata-only rename backups and leave zero .tmp/.bak files behind.
+        real_replace = os.replace
+        phase_c_hits = {"n": 0}
+
+        def _flaky_commit_replace(src: Any, dst: Any) -> None:
+            if str(src).endswith(".tmp"):
+                phase_c_hits["n"] += 1
+                if phase_c_hits["n"] == 3:
+                    raise OSError("simulated disk error on 3rd commit replace")
+            real_replace(src, dst)
+
+        os.replace = _flaky_commit_replace  # type: ignore[assignment]
+        try:
+            rc_mid = rel_mod.main(
+                ["prepare", "--repo", str(root), "--date", "2026-12-10", "--no-lock"]
+            )
+        finally:
+            os.replace = real_replace
+        assert rc_mid == 1
+        for rel, raw in snap.items():
+            assert (root / rel).read_bytes() == raw, f"mid-replace rollback failed for {rel}"
+        assert sentinel.read_text(encoding="utf-8") == "do-not-clobber\n"
+        assert not list(root.rglob("*.tmp")) and not list(root.rglob("*.bak"))
+
+        # Rollback resilience: if restoring ONE file fails during rollback, ALL OTHER target files
+        # and ALL .changesets/*.md fragments must STILL be restored cleanly.
+        phase_c_hits["n"] = 0
+        failed_restore = {"done": False}
+
+        def _flaky_commit_and_one_restore(src: Any, dst: Any) -> None:
+            if str(src).endswith(".tmp"):
+                phase_c_hits["n"] += 1
+                if phase_c_hits["n"] == 4:
+                    raise OSError("simulated commit failure")
+            elif (
+                str(src).endswith(".bak")
+                and Path(dst).name == "README.md"
+                and not failed_restore["done"]
+            ):
+                failed_restore["done"] = True
+                raise OSError("simulated single-file restore failure")
+            real_replace(src, dst)
+
+        os.replace = _flaky_commit_and_one_restore  # type: ignore[assignment]
+        try:
+            rc_res = rel_mod.main(
+                ["prepare", "--repo", str(root), "--date", "2026-12-10", "--no-lock"]
+            )
+        finally:
+            os.replace = real_replace
+        assert rc_res == 1 and failed_restore["done"]
+        for rel, raw in snap.items():
+            if rel == "README.md":
+                continue
+            assert (root / rel).read_bytes() == raw, f"resilient rollback skipped {rel}"
+        # Restore the intentionally failed README.md backup cleanly.
+        for leftover in root.rglob("*.bak"):
+            if leftover.name.startswith(".README.md."):
+                real_replace(leftover, root / "README.md")
+        assert (root / "README.md").read_bytes() == snap["README.md"]
+
+    # 3. Direct lockfile checker must fail closed when lockfiles are missing.
+    assert _check_lockfile_versions(None, None, None, None, "0.2.0")
+
+    # 4. Git-backed strict release-prep PR checks: valid auto-exempt, patch 0.2.1 RELEASES.md pin
+    #    agreement, and rejections for injected code, unrelated surface edits, and lockfile tampering.
+    with tempfile.TemporaryDirectory() as td:
+        repo = Path(td)
+        _git(repo, "init", "-b", "main")
+        _git(repo, "config", "user.name", "Test")
+        _git(repo, "config", "user.email", "test@example.invalid")
+        (repo / ".changesets").mkdir(parents=True)
+        for rel, body in base_seed.items():
+            _write_text(repo / rel, body)
+        _write_text(repo / "Cargo.lock", _make_cargo_lock("0.1.0"))
+        _write_text(repo / "uv.lock", _make_uv_lock("0.1.0"))
+        _write_text(
+            repo / ".changesets/fix-a.md",
+            "---\nbump: patch\ncategory: fixed\nscopes: [format]\n---\n\nFix A.\n",
+        )
+        _write_text(
+            repo / ".changesets/feat-b.md",
+            "---\nbump: minor\ncategory: added\nscopes: [runtime]\n---\n\nFeat B.\n",
+        )
+        _write_text(repo / "runtime/crates/erallm/src/main.rs", "fn main() {}\n")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "chore: seed base 0.1.0")
+
+        def _run_check_pr() -> int:
+            return int(
+                rel_mod.main(
+                    [
+                        "check-pr",
+                        "--repo",
+                        str(repo),
+                        "--base",
+                        "main",
+                        "--head",
+                        "HEAD",
+                        "--author",
+                        "alice",
+                    ]
+                )
+            )
+
+        # Valid release-prep PR (0.1.0 -> 0.2.0) with synchronized lockfiles -> auto-exempt!
+        _git(repo, "checkout", "-b", "release/v0.2.0")
+        orig_runner = rel_mod._LOCK_RUNNER
+        rel_mod._LOCK_RUNNER = _fake_lock_runner("0.2.0")
+        try:
+            assert rel_mod.main(["prepare", "--repo", str(repo), "--date", "2026-12-10"]) == 0
+        finally:
+            rel_mod._LOCK_RUNNER = orig_runner
+        assert "| `0.2.x` | current | all (bugs and security) | superseded by `0.3.0` |" in (
+            repo / "RELEASES.md"
+        ).read_text(encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "chore(release): prepare v0.2.0")
+        assert _run_check_pr() == 0
+
+        # Patch bump 0.2.0 -> 0.2.1: RELEASES.md and pyproject.toml MUST agree on >=0.2.1,<0.3.0.
+        _git(repo, "checkout", "-b", "release/v0.2.1", "release/v0.2.0")
+        _write_text(
+            repo / ".changesets/patch-c.md",
+            "---\nbump: patch\ncategory: fixed\nscopes: [runtime]\n---\n\nFix C.\n",
+        )
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "chore: seed patch changeset")
+        rel_mod._LOCK_RUNNER = _fake_lock_runner("0.2.1")
+        try:
+            assert rel_mod.main(["prepare", "--repo", str(repo), "--date", "2026-12-11"]) == 0
+        finally:
+            rel_mod._LOCK_RUNNER = orig_runner
+        assert "erallm-format>=0.2.1,<0.3.0" in (repo / "RELEASES.md").read_text(encoding="utf-8")
+        assert "erallm-format>=0.2.1,<0.3.0" in (repo / "eval/pyproject.toml").read_text(
+            encoding="utf-8"
+        )
+        assert not rel_mod.check_repo(repo, expect_tag="v0.2.1")[1]
+
+        # Spoof #1: extra code edit outside allowed paths -> MUST FAIL.
+        _git(repo, "checkout", "-b", "spoof-extra-code", "release/v0.2.0")
+        _write_text(repo / "runtime/crates/erallm/src/main.rs", "fn main() { /* sneaked */ }\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "chore(release): prepare v0.2.0")
+        assert _run_check_pr() == 1
+
+        # Spoof #2: executable Python injected into allowed __init__.py -> MUST FAIL.
+        _git(repo, "checkout", "-b", "spoof-init-code", "release/v0.2.0")
+        init_p = repo / "python/erallm/src/erallm/__init__.py"
+        init_p.write_text(init_p.read_text("utf-8") + 'print("sneaked")\n', encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "chore(release): init injection")
+        assert _run_check_pr() == 1
+
+        # Spoof #3: unrelated prose edit inside allowed README.md -> MUST FAIL.
+        _git(repo, "checkout", "-b", "spoof-readme-edit", "release/v0.2.0")
+        rm_p = repo / "README.md"
+        rm_p.write_text(rm_p.read_text("utf-8") + "Sneaked note.\n", encoding="utf-8")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "chore(release): readme injection")
+        assert _run_check_pr() == 1
+
+        # Spoof #4: partial fragment deletion -> MUST FAIL.
+        _git(repo, "checkout", "-b", "spoof-partial-cs", "release/v0.2.0")
+        _write_text(
+            repo / ".changesets/fix-a.md",
+            "---\nbump: patch\ncategory: fixed\nscopes: [format]\n---\n\nFix A.\n",
+        )
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "chore(release): partial")
+        assert _run_check_pr() == 1
+
+        # Spoof #5: tampered CHANGELOG.md -> MUST FAIL.
+        _git(repo, "checkout", "-b", "spoof-changelog", "release/v0.2.0")
+        cl_p = repo / "CHANGELOG.md"
+        cl_p.write_text(
+            cl_p.read_text(encoding="utf-8").replace("Feat B.", "Tampered."), encoding="utf-8"
+        )
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "chore(release): tampered changelog")
+        assert _run_check_pr() == 1
+
+        # Spoof #6: third-party dependency mutation in Cargo.lock -> MUST FAIL.
+        _git(repo, "checkout", "-b", "spoof-cargo-lock", "release/v0.2.0")
+        _write_text(repo / "Cargo.lock", _make_cargo_lock("0.2.0", serde_ver="1.0.999"))
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "chore(release): sneaked cargo dep")
+        assert _run_check_pr() == 1
+
+        # Spoof #7: third-party dependency mutation in uv.lock -> MUST FAIL.
+        _git(repo, "checkout", "-b", "spoof-uv-lock", "release/v0.2.0")
+        _write_text(repo / "uv.lock", _make_uv_lock("0.2.0", numpy_ver="9.9.9"))
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "chore(release): sneaked uv dep")
+        assert _run_check_pr() == 1
+
+        # Spoof #8: deleted Cargo.lock -> MUST FAIL.
+        _git(repo, "checkout", "-b", "spoof-missing-lock", "release/v0.2.0")
+        (repo / "Cargo.lock").unlink()
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "chore(release): deleted lockfile")
+        assert _run_check_pr() == 1
+
+        # Spoof #9: CRLF line-ending diff in allowed file -> MUST FAIL byte-for-byte comparison.
+        _git(repo, "checkout", "-b", "spoof-crlf", "release/v0.2.0")
+        rm_p = repo / "README.md"
+        rm_p.write_bytes(rm_p.read_bytes().replace(b"\n", b"\r\n"))
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-m", "chore(release): crlf line endings")
+        assert _run_check_pr() == 1
+
+    # 5. Mocked verify_live_release: green receipt, stale surface, yanked PyPI, boundary check.
+    def _mock_ok(ver: str) -> Any:
+        tag = f"v{ver}"
+
+        def _fetch(url: str, _timeout: float) -> tuple[int, str]:
+            if "api.github.com" in url:
+                assets = [
+                    {"name": f"erallm-{tag}-aarch64-apple-darwin.tar.gz"},
+                    {"name": f"erallm-{tag}-x86_64-unknown-linux-gnu-nocuda.tar.gz"},
+                    {"name": f"erallm-{tag}-aarch64-unknown-linux-gnu-nocuda.tar.gz"},
+                    {"name": "SHA256SUMS.txt"},
+                ]
+                return 200, json.dumps({"tag_name": tag, "assets": assets})
+            if "crates.io" in url:
+                return 200, json.dumps({"version": {"num": ver, "yanked": False}})
+            if "pypi.org" in url:
+                return 200, json.dumps(
+                    {
+                        "info": {"version": ver, "yanked": False},
+                        "urls": [
+                            {
+                                "filename": f"pkg-{ver}.whl",
+                                "url": f"https://files.pythonhosted.org/pkg-{ver}.whl",
+                                "yanked": False,
+                            }
+                        ],
+                    }
+                )
+            if "sitemap.xml" in url:
+                return 200, "<url><loc>https://erallm.dev/</loc></url>"
+            return 200, f"{tag} https://github.com/erallm/erallm/releases/tag/{tag}"
+
+        return _fetch
+
+    ok_f = _mock_ok("0.2.0")
+    ok_rec = verify_live_release("0.2.0", fetch_fn=ok_f)
+    assert (
+        ok_rec["ok"] is True
+        and len(ok_rec["checks"]) == 1 + len(LIVE_CRATES) + len(LIVE_PYPI_PACKAGES) + 4
+    )
+
+    # Stale llms.txt fails.
+    bad_rec = verify_live_release(
+        "0.2.0",
+        fetch_fn=lambda u, t: (200, "stale v0.1.4") if "llms.txt" in u else ok_f(u, t),
+    )
+    assert bad_rec["ok"] is False and any(
+        c["surface"] == "site:llms.txt" and not c["ok"] for c in bad_rec["checks"]
+    )
+
+    # Yanked PyPI, missing `yanked` flag, empty `urls: [{}]`, or missing url/filename MUST fail.
+    for yanked_body in (
+        json.dumps(
+            {
+                "info": {"version": "0.2.0", "yanked": True},
+                "urls": [
+                    {
+                        "filename": "erallm-0.2.0.whl",
+                        "url": "https://files.pythonhosted.org/erallm-0.2.0.whl",
+                        "yanked": False,
+                    }
+                ],
+            }
+        ),
+        json.dumps(
+            {
+                "info": {"version": "0.2.0"},
+                "urls": [
+                    {
+                        "filename": "erallm-0.2.0.whl",
+                        "url": "https://files.pythonhosted.org/erallm-0.2.0.whl",
+                        "yanked": False,
+                    }
+                ],
+            }
+        ),
+        json.dumps(
+            {
+                "info": {"version": "0.2.0", "yanked": False},
+                "urls": [
+                    {
+                        "filename": "erallm-0.2.0.whl",
+                        "url": "https://files.pythonhosted.org/erallm-0.2.0.whl",
+                        "yanked": True,
+                    }
+                ],
+            }
+        ),
+        json.dumps({"info": {"version": "0.2.0", "yanked": False}, "urls": [{}]}),
+        json.dumps(
+            {
+                "info": {"version": "0.2.0", "yanked": False},
+                "urls": [
+                    {
+                        "filename": "erallm-0.2.0.whl",
+                        "url": "https://files.pythonhosted.org/erallm-0.2.0.whl",
+                    }
+                ],
+            }
+        ),
+        json.dumps({"info": {"version": "0.2.0", "yanked": False}, "urls": []}),
+    ):
+        y_rec = verify_live_release(
+            "0.2.0",
+            fetch_fn=lambda u, t, b=yanked_body: (
+                (200, b) if "pypi.org/pypi/erallm/" in u else ok_f(u, t)
+            ),
+        )
+        assert y_rec["ok"] is False and any(
+            c["surface"] == "pypi:erallm" and not c["ok"] for c in y_rec["checks"]
+        )
+
+    # Strict version boundaries: `v0.2.10` must NOT match `v0.2.1`.
+    ok_021 = _mock_ok("0.2.1")
+    b_rec = verify_live_release(
+        "0.2.1",
+        fetch_fn=lambda u, t: (
+            (200, "v0.2.10 https://github.com/erallm/erallm/releases/tag/v0.2.10")
+            if ("erallm.dev" in u and "sitemap.xml" not in u) or "raw.githubusercontent.com" in u
+            else ok_021(u, t)
+        ),
+    )
+    assert b_rec["ok"] is False
+    for surf in ("site:home", "site:llms.txt", "org:profile-readme"):
+        assert any(c["surface"] == surf and not c["ok"] for c in b_rec["checks"]), b_rec["checks"]

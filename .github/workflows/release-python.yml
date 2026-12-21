@@ -56,6 +56,9 @@ jobs:
           else
             uv run --no-project python scripts/release.py check .
           fi
+          uv run --no-project python scripts/surface_checks.py commands --check .
+          uv run --no-project python scripts/surface_checks.py terms .
+          uv run --no-project python scripts/metrics_checks.py check .
       - name: Build sdists and wheels in dependency order
         run: |
           mkdir -p dist/format dist/quant dist/eval dist/meta

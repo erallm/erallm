@@ -56,11 +56,13 @@ python3 -m http.server 8765 --bind 127.0.0.1
 
 ## Deploy
 
-Deploys run in CI only, from [`.github/workflows/site.yml`](../.github/workflows/site.yml); never deploy from a laptop. Every push or pull request that touches `website/**` runs `npm ci`, typecheck, build, and a gate that fails on inline `style` attributes or inline scripts other than JSON-LD in any `dist/client` HTML file, or host paths anywhere in `dist/client`. Then:
+Deploys run in CI only, from [`.github/workflows/site.yml`](../.github/workflows/site.yml); never deploy from a laptop. Every push or pull request touching `website/**`, `eval/published/**`, `docs/hf_model_cards/**`, `Cargo.toml`, or the release/surface check scripts runs `npm ci`, typecheck, build, `surface_checks.py site-commands` and `site-content`, and a gate that fails on inline `style` attributes, inline scripts other than JSON-LD, or host paths in `dist/client`. Then:
 
 - Pull request from this repository: preview at `https://pr-<number>.erallm-site.pages.dev`, linked from the run summary and the `site-preview` environment.
-- Push to `main`: production deploy to `erallm.dev` through the `site-production` environment (add required reviewers there to gate releases).
-- Pull request from a fork, or secrets missing: build and verify only.
+- Push to `main`: production deploy to `erallm.dev` through the `site-production` environment; fails closed if `CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_ACCOUNT_ID` is missing.
+- Pull request from an external fork: build and verify only.
+
+For end-to-end release, metrics refresh, and post-deploy live verification (`python3 scripts/release.py verify-live`), follow [docs/release_workflows/README.md](../docs/release_workflows/README.md).
 
 One-time setup, by an owner of the Cloudflare account that holds the `erallm.dev` zone:
 
@@ -83,8 +85,9 @@ Do not also connect the Pages project to Git: the workflow is the single deploy 
 
 ## Editing rules
 
-- Every number comes from `src/data/metrics.ts` and must match `README.md` and the evidence it cites. The hero, footer, page metadata and charts read it directly. Prose that repeats numbers is written by hand: the FAQ and roadmap in `src/components/sections.tsx`, `public/llms.txt` and the baked-in `public/og.png` (source `og-src/og.html`). When a number changes, update `metrics.ts`, that prose, `public/llms.txt`, `README.md`, `docs/hf_model_cards/Qwen4-35B-A3B-EraLLM-4.2bpw.md` and `docs/hf_model_cards/Qwen4-35B-A3B-EraLLM-3.3bpw.md` in the same commit.
-- Never add a number that is not in the evidence. Pending results stay "pending".
+- Canonical data sources: benchmark numbers and exported checkpoints come from `eval/published/metrics.json`; `VERSION` in `src/data/metrics.ts` comes from `Cargo.toml` (`workspace.package.version`) via `scripts/release.py prepare`.
+- Within `website/`, numbers live in `src/data/metrics.ts` (read directly by hero, footer, metadata, and charts). Hand-written prose that repeats numbers lives in `src/components/sections.tsx`, `public/llms.txt`, and `og-src/og.html` (rendered to `public/og.png`). When numbers or exported checkpoints change, update `eval/published/metrics.json`, `src/data/metrics.ts`, that prose, `public/llms.txt`, `README.md`, and every exported checkpoint Model Card under `docs/hf_model_cards/` in the same PR, then run `python3 scripts/metrics_checks.py check .` plus `surface_checks.py site-commands` and `site-content` against `website/dist/client` (see [docs/release_workflows/README.md](../docs/release_workflows/README.md)).
+- Never add a number that is not in the evidence. Unmeasured device results stay explicitly marked (`pending` or `unsupported`).
 - Hashed files under `/assets/` are cached for a year as immutable. Figures under `/fig/` are cached for a day; give a changed figure a new filename.
 - The CSP allows same-origin scripts and styles plus Cloudflare's auto-injected Web Analytics beacon (`https://static.cloudflareinsights.com`); `connect-src` stays `'self'`. Do not use React `style` props in server-rendered markup (they become inline `style` attributes), inline `<script>` code, or third-party embeds. Size bars with SVG attributes instead. JSON data blocks (`application/ld+json`) are fine.
 - After `npm run build`, confirm `dist/client/index.html` has no `<script>` without `src` other than the JSON-LD block and no `style="` attribute.

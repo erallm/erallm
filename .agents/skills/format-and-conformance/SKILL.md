@@ -28,3 +28,4 @@ Follow this procedure whenever editing `format/`, `scripts/gen_format.py`, or cr
    ./scripts/check.sh full
    ```
    Confirm `gen-format`, `dag`, `py-imports`, `conformance-cli`, Python `format/python/tests`, and Rust `erallm-format` tests all pass. On macOS, also run `./runtime/crates/erallm-metal/shaders/verify_msl_manifest.sh` (see `device-release-gates`).
+6. **Release handoff (conditional)**: if the change alters published checkpoint identity, compatibility guarantees, or public format documentation, follow [docs/release_workflows/README.md](../../../docs/release_workflows/README.md) to sync public surfaces and release metadata.

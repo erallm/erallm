@@ -1,6 +1,6 @@
 # Contributing to EraLLM
 
-EraLLM is a volunteer-maintained open-source project (`v0.1.4`, Apache-2.0). We welcome code, tests, documentation, issue reproduction and triage, and independent hardware measurement reports. All participation is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).
+EraLLM is a volunteer-maintained open-source project (Apache-2.0; see [GitHub Releases](https://github.com/erallm/erallm/releases) for published versions). We welcome code, tests, documentation, issue reproduction and triage, and independent hardware measurement reports. All participation is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Quick conventions (read before creating a branch)
 
@@ -58,7 +58,7 @@ Optional git hooks: `git config core.hooksPath .githooks` (zero-dependency `comm
 ### Fork CI behavior
 
 - `.github/workflows/ci.yml` uses zero secrets and runs on fork pull requests. `changes`, `hygiene`, `secret-scan`, and `ci-summary` always run; `rust-*`, `python` / `python-torch`, `cxx-format`, and `conformance` run when their respective Rust, Python, or C++/CUDA path filters match (PRs touching only unrelated files skip unaffected language jobs).
-- `.github/workflows/site.yml` triggers on `website/**`, `docs/contract/commands.lock`, `scripts/surface_checks.py`, or `.github/workflows/site.yml` changes (plus `workflow_dispatch`); on fork pull requests it builds and verifies the static site and skips Cloudflare Pages deployment when secrets are absent.
+- `.github/workflows/site.yml` triggers on website, published metrics, model card, version, and surface-checker changes (plus `workflow_dispatch`); on fork pull requests it builds and verifies the static site and skips Cloudflare Pages deployment when secrets are absent.
 - `.github/workflows/rerun-unacquired.yml` re-runs a `ci.yml` or `release-binaries.yml` job only when GitHub cancelled it before any hosted runner picked it up (zero steps, typically the macOS arm64 job after 15 minutes in queue). It stops after 5 attempts and never retries a job that ran and failed, so you do not need to push an empty commit to recover from a runner outage.
 
 ## Finding work
