@@ -1,14 +1,29 @@
 {
-  "schema_version": 1,
-  "metrics_date": "2026-12-08",
+  "schema_version": 2,
+  "metrics_date": "2026-12-21",
   "base_model": "Qwen/Qwen4-35B-A3B",
   "total_params": 56376690595,
   "bpw_formula": "8 * (shard_bytes + ple_bytes) / total_params",
+  "checkpoints_lock": "eval/published/checkpoints.json",
+  "legacy_v1_archive": "eval/published/legacy_v1_metrics.json",
+  "protocol": {
+    "reference": "base_fp32 (FP32-evaluated BF16 teacher, TF32=off)",
+    "kl_reduction": "fp64_full_vocab",
+    "routing": "hard_top8",
+    "public_tokens": 530418,
+    "public_blocks": 1038,
+    "public_block_length": 512,
+    "public_ci_method": "ci95_c92 (92-chunk 95% stratified paired bootstrap)",
+    "chat_items": 152,
+    "chat_response_tokens": 330812,
+    "chat_metric": "equal-weighted macro average across S1024/S2048/S8192 strata"
+  },
   "tokens": {
     "total": "530k",
     "sequences": 1038,
     "length": 512,
-    "topk_reference": 256
+    "exact_tokens": 530418,
+    "kl_scope": "full_vocab_fp64"
   },
   "evalscope": {
     "version": "1.15.1",
@@ -20,221 +35,198 @@
     "non_ple_gib": 67.69,
     "ple_gib": 38.15,
     "kl": 0.0,
-    "top1_pct": 100.0
+    "chat_macro_kl": 0.0
   },
   "checkpoints": [
-    {
-      "id": "e42",
-      "variant": "4.2bpw",
-      "name": "EraLLM 4.2bpw",
-      "repo": "erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw",
-      "status": "exported",
-      "measured_bpw": 4.2401,
-      "manifest_sha256": "ce52126fcf1bcdfd3cbdb61c3cae96bd55b13e3338d755bfd7fc80478ed33b78",
-      "manifest_prefix": "ce52126f",
-      "disk_gib": 27.85,
-      "non_ple_gib": 18.14,
-      "ple_gib": 9.69,
-      "kl": 0.049016,
-      "top1_pct": 90.3,
-      "domain_kl": {
-        "wikitext2": 0.047759,
-        "flores7": 0.050609,
-        "flores_zh": 0.056433
-      },
-      "comparison": {
-        "versus": "udq4",
-        "kl_delta_pct": -5.38,
-        "disk_saved_gib": 7.77,
-        "domain_delta_pct": {
-          "wikitext2": -6.47,
-          "flores7": -4.03,
-          "flores_zh": -0.36
-        }
-      },
-      "rtx4090": {
-        "scope": "frozen exports, MTP off, mean of 2 warm runs, 128 generated tokens",
-        "text512_tps": 214.0,
-        "code512_tps": 214.5,
-        "text4k_tps": 204.8,
-        "peak_vram_512_gib": 18.62,
-        "peak_vram_4k_gib": 18.94
-      },
-      "mac_m4_max": {
-        "scope": "prior release checkpoints of the same size class",
-        "peak_rss_gib": 29.0
-      }
-    },
     {
       "id": "e33",
       "variant": "3.3bpw",
       "name": "EraLLM 3.3bpw",
       "repo": "erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw",
+      "hf_revision": "2cff3451d7cec23a403fd3dd6f8fcbba8e2cadf9",
       "status": "exported",
+      "norm_convention": "zero_centred",
+      "min_erallm_version": "0.1.5",
       "measured_bpw": 3.303,
-      "manifest_sha256": "6931dcaaf4c5810e9509010959d5991c52cfadffa9204444dbf2f7b87cbf543f",
-      "manifest_prefix": "6931dcaa",
+      "manifest_sha256": "efee59b2e902016b630251647fd443c28282872c0d60f8948639b3b542cd4d67",
+      "manifest_prefix": "efee59b2",
       "disk_gib": 21.7,
       "non_ple_gib": 14.38,
       "ple_gib": 7.3,
-      "kl": 0.079905,
-      "top1_pct": 87.84,
-      "domain_kl": {
-        "wikitext2": 0.078892,
-        "flores7": 0.081187,
-        "flores_zh": 0.105849
-      },
+      "kl": 0.082364,
+      "chat_macro_kl": 0.069777,
       "comparison": {
         "versus": "q4km",
-        "kl_delta_pct": -12.01,
-        "disk_saved_gib": 13.04
+        "kl_delta_pct": -12.0,
+        "ci95_ratio": [0.8649, 0.8971],
+        "chat_delta_pct": -18.7,
+        "chat_ci95_ratio": [0.7633, 0.8712],
+        "disk_saved_gib": 11.84,
+        "disk_saved_with_mtp_gib": 13.04
       },
       "rtx4090": {
-        "scope": "frozen exports, MTP off, mean of 2 warm runs, 128 generated tokens",
-        "text512_tps": 216.2,
-        "code512_tps": 217.5,
-        "text4k_tps": 207.2,
-        "peak_vram_512_gib": 15.16,
-        "peak_vram_4k_gib": 15.48
+        "status": "measured",
+        "runtime_version": "0.2.0",
+        "runtime_git": "3bac09656ab9",
+        "scope": "erallm v0.2.0 (3bac096) on RTX 4090, 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens (nvidia-smi total GPU peak VRAM)",
+        "prefill_tps": 11471.7,
+        "prefill_4k_tps": 12567.1,
+        "text512_tps": 216.0,
+        "code512_tps": 215.5,
+        "text4k_tps": 206.7,
+        "peak_vram_512_gib": 15.62,
+        "peak_vram_4k_gib": 15.94
       },
       "mac_m4_max": {
-        "scope": "prior release checkpoints of the same size class",
-        "peak_rss_gib": 23.1
-      }
-    }
-  ],
-  "sweep_points": [
-    {
-      "id": "e37",
-      "variant": "3.7bpw",
-      "name": "EraLLM 3.7bpw",
-      "status": "sweep",
-      "measured_bpw": 3.7101,
-      "disk_gib": 24.37,
-      "non_ple_gib": 17.05,
-      "kl": 0.058042,
-      "top1_pct": 89.51,
-      "comparison": {
-        "versus": "udq3",
-        "kl_delta_pct": -20.54,
-        "disk_saved_gib": 4.39
+        "status": "historical",
+        "peak_rss_gib": 23.1,
+        "scope": "prior v1 same-size-class Metal measurement; v2 Metal re-benchmark pending"
       }
     },
     {
-      "id": "e455",
-      "variant": "4.55bpw",
-      "name": "EraLLM 4.55bpw",
-      "status": "sweep",
-      "measured_bpw": 4.5496,
-      "disk_gib": 29.88,
-      "non_ple_gib": 20.17,
-      "kl": 0.044576,
-      "top1_pct": 90.69,
+      "id": "e42",
+      "variant": "4.2bpw",
+      "name": "EraLLM 4.2bpw",
+      "repo": "erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw",
+      "hf_revision": "3bf64b07a71e10bb85bf5cb981714ef3ff6f518b",
+      "status": "exported",
+      "norm_convention": "zero_centred",
+      "min_erallm_version": "0.1.5",
+      "measured_bpw": 4.2401,
+      "manifest_sha256": "fc16d853eb4b3a40182966b4c972c13e8833296c80d930fa9635eae81d98ab77",
+      "manifest_prefix": "fc16d853",
+      "disk_gib": 27.85,
+      "non_ple_gib": 18.14,
+      "ple_gib": 9.69,
+      "kl": 0.047462,
+      "chat_macro_kl": 0.035512,
       "comparison": {
         "versus": "udq4",
-        "kl_delta_pct": -13.95,
-        "ci95_pct": [-14.7, -13.17],
-        "disk_saved_gib": 5.74
+        "kl_delta_pct": -5.2,
+        "ci95_ratio": [0.9374, 0.9586],
+        "chat_delta_pct": 6.5,
+        "chat_ci95_ratio": [1.0233, 1.1116],
+        "disk_saved_gib": 5.91,
+        "secondary": {
+          "versus": "x417",
+          "kl_delta_pct": -16.0,
+          "ci95_ratio": [0.8282, 0.8524],
+          "chat_delta_pct": -7.6,
+          "chat_ci95_ratio": [0.8892, 0.96],
+          "disk_saved_gib": 10.43
+        }
+      },
+      "rtx4090": {
+        "status": "measured",
+        "runtime_version": "0.2.0",
+        "runtime_git": "3bac09656ab9",
+        "scope": "erallm v0.2.0 (3bac096) on RTX 4090, 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens (nvidia-smi total GPU peak VRAM)",
+        "prefill_tps": 11159.8,
+        "prefill_4k_tps": 12533.2,
+        "text512_tps": 213.7,
+        "code512_tps": 213.1,
+        "text4k_tps": 203.7,
+        "peak_vram_512_gib": 19.11,
+        "peak_vram_4k_gib": 19.43
+      },
+      "mac_m4_max": {
+        "status": "historical",
+        "peak_rss_gib": 29.0,
+        "scope": "prior v1 same-size-class Metal measurement; v2 Metal re-benchmark pending"
+      }
+    },
+    {
+      "id": "e61",
+      "variant": "6.1bpw",
+      "name": "EraLLM 6.1bpw",
+      "repo": "erallm-dev/Qwen4-35B-A3B-EraLLM-6.1bpw",
+      "hf_revision": "31b7ce5710a3450d7b7930a19fb78cff355cc0a1",
+      "status": "exported",
+      "norm_convention": "zero_centred",
+      "min_erallm_version": "0.1.5",
+      "measured_bpw": 6.143,
+      "manifest_sha256": "7835108765dbd6cc0ecaf301656ca192b1d3864c361f8fb7939670dee8875de1",
+      "manifest_prefix": "78351087",
+      "disk_gib": 40.33,
+      "non_ple_gib": 25.86,
+      "ple_gib": 14.45,
+      "kl": 0.026333,
+      "chat_macro_kl": 0.017965,
+      "comparison": {
+        "versus": "x608",
+        "kl_delta_pct": -5.4,
+        "ci95_ratio": [0.9358, 0.9568],
+        "chat_delta_pct": -4.1,
+        "chat_ci95_ratio": [0.9112, 1.0055],
+        "chat_tie_within_ci95": true,
+        "disk_saved_gib": 5.72,
+        "secondary": {
+          "versus": "q8_0",
+          "kl_delta_pct": -3.2,
+          "ci95_ratio": [0.959, 0.9779],
+          "chat_delta_pct": 0.7,
+          "chat_ci95_ratio": [0.9667, 1.0497],
+          "chat_tie_within_ci95": true,
+          "disk_saved_gib": 15.54
+        }
+      },
+      "rtx4090": {
+        "status": "unsupported",
+        "scope": "erallm v0.2.0 check ok; 25.86 GiB non-PLE shards exceed single 24 GiB RTX 4090 VRAM (requires >=32 GB GPU or >=64 GB Mac)"
+      },
+      "mac_m4_max": {
+        "status": "pending",
+        "scope": "requires >=64 GB Apple Silicon; v2 Metal benchmark pending"
       }
     }
   ],
+  "sweep_points": [],
   "baselines": [
     {
-      "id": "udq2",
-      "name": "Unsloth UD-Q2_K_XL",
-      "family": "ud",
-      "disk_gib": 25.78,
-      "non_ple_gib": 15.05,
-      "kl": 0.116524,
-      "top1_pct": 84.66
-    },
-    {
-      "id": "udq3",
-      "name": "Unsloth UD-Q3_K_XL",
-      "family": "ud",
-      "disk_gib": 28.76,
-      "non_ple_gib": 18.03,
-      "kl": 0.073044,
-      "top1_pct": 87.73
+      "id": "q4km",
+      "name": "GGUF Q4_K_M",
+      "family": "ggml",
+      "disk_gib": 33.54,
+      "disk_with_mtp_gib": 34.74,
+      "non_ple_gib": null,
+      "kl": 0.093589,
+      "chat_macro_kl": 0.085815
     },
     {
       "id": "udq4",
       "name": "Unsloth UD-Q4_K_XL",
       "family": "ud",
-      "disk_gib": 35.62,
-      "non_ple_gib": 23.02,
-      "kl": 0.051801,
-      "top1_pct": 89.78,
-      "domain_kl": {
-        "wikitext2": 0.051065,
-        "flores7": 0.052732,
-        "flores_zh": 0.056638
-      },
-      "rtx4090": {
-        "name": "llama.cpp UD-Q4_K_XL",
-        "text512_tps": 126.2,
-        "code512_tps": null,
-        "text4k_tps": null,
-        "peak_vram_512_gib": 21.88,
-        "flag": "-ncmoe 4"
-      }
-    },
-    {
-      "id": "udq5",
-      "name": "Unsloth UD-Q5_K_XL",
-      "family": "ud",
-      "disk_gib": 40.23,
-      "non_ple_gib": 25.93,
-      "kl": 0.041363,
-      "top1_pct": 90.87
+      "disk_gib": 33.75,
+      "non_ple_gib": null,
+      "kl": 0.050064,
+      "chat_macro_kl": 0.033355
     },
     {
       "id": "x417",
       "name": "ExLlamaV3 4.17bpw",
       "family": "exl3",
       "disk_gib": 38.28,
-      "non_ple_gib": 19.2,
-      "kl": 0.057604,
-      "top1_pct": 89.05,
-      "domain_kl": {
-        "wikitext2": 0.057362,
-        "flores7": 0.057911,
-        "flores_zh": 0.062704
-      },
-      "rtx4090": {
-        "name": "ExLlamaV3 4.17bpw",
-        "text512_tps": 172.1,
-        "code512_tps": 172.0,
-        "text4k_tps": 167.0,
-        "peak_vram_512_gib": 20.79
-      }
+      "non_ple_gib": 17.85,
+      "kl": 0.056493,
+      "chat_macro_kl": 0.038452
     },
     {
       "id": "x608",
       "name": "ExLlamaV3 6.08bpw",
       "family": "exl3",
-      "disk_gib": 46.05,
-      "non_ple_gib": null,
-      "kl": 0.035567,
-      "top1_pct": 91.47
+      "disk_gib": 46.06,
+      "non_ple_gib": 25.42,
+      "kl": 0.027825,
+      "chat_macro_kl": 0.018724
     },
     {
-      "id": "q4km",
-      "name": "ggml Q4_K_M",
+      "id": "q8_0",
+      "name": "GGUF Q8_0",
       "family": "ggml",
-      "disk_gib": 34.74,
-      "non_ple_gib": 22.8,
-      "kl": 0.090807,
-      "top1_pct": 86.53
-    },
-    {
-      "id": "ista",
-      "name": "ISTA IQ3_XXS",
-      "family": "ista",
-      "disk_gib": 52.61,
-      "non_ple_gib": 14.46,
-      "kl": 0.157924,
-      "top1_pct": 82.73
+      "disk_gib": 55.87,
+      "non_ple_gib": null,
+      "kl": 0.02719,
+      "chat_macro_kl": 0.01784
     }
   ],
   "m4_max_prior_ratios": [
