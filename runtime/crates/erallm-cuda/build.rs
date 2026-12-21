@@ -44,28 +44,55 @@ fn main() {
     }
     let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    let roots: Vec<PathBuf> = ["CUDA_HOME", "CUDA_PATH"]
+    let mut roots: Vec<PathBuf> = ["CUDA_HOME", "CUDA_PATH"]
         .iter()
         .filter_map(|name| setting(name).map(PathBuf::from))
         .collect();
+    let nvcc_opt = find_compiler(&roots, msvc);
+    if let Some(nvcc_root) = nvcc_opt
+        .as_deref()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+    {
+        let root_buf = nvcc_root.to_path_buf();
+        if !roots.contains(&root_buf) {
+            roots.push(root_buf);
+        }
+    }
     let dir = if let Some(prebuilt) = setting("ERALLM_CUDA_LIB_DIR") {
         PathBuf::from(prebuilt)
     } else {
+        let nvcc = nvcc_opt.expect("nvcc not found, set CUDA_HOME, CUDA_PATH or NVCC");
         let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("erallm_cuda_build");
-        compile(&dir, &roots, msvc).expect("build CUDA archive");
+        compile(&dir, &nvcc, msvc).expect("build CUDA archive");
         dir
     };
     println!("cargo:rustc-link-search=native={}", dir.display());
-    for root in roots.iter().chain(default_roots(msvc).iter()) {
+    let search_roots: Vec<PathBuf> = roots
+        .iter()
+        .chain(default_roots(msvc).iter())
+        .cloned()
+        .collect();
+    let mut existing_lib_dirs = Vec::new();
+    for root in &search_roots {
         for lib in build_support::lib_dirs(root, &arch, msvc) {
             if lib.is_dir() {
                 println!("cargo:rustc-link-search=native={}", lib.display());
+                existing_lib_dirs.push(lib);
             }
         }
     }
     println!("cargo:rustc-link-lib=static=erallm_cuda");
-    println!("cargo:rustc-link-lib=dylib=cudart");
+    let (cudart_kind, cudart_name) = build_support::cudart_link_lib(&existing_lib_dirs, msvc);
+    println!("cargo:rustc-link-lib={cudart_kind}={cudart_name}");
     println!("cargo:rustc-link-lib=dylib=cublas");
+    if msvc {
+        if let Some(cublas_dll) = build_support::find_cublas_dll(&search_roots) {
+            println!("cargo:cublas_dll={cublas_dll}");
+            println!("cargo:rustc-link-lib=dylib=delayimp");
+            println!("cargo:rustc-link-arg-tests=/DELAYLOAD:{cublas_dll}");
+        }
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         for lib in ["stdc++", "pthread", "dl", "m"] {
             println!("cargo:rustc-link-lib=dylib={lib}");
@@ -81,9 +108,9 @@ fn default_roots(msvc: bool) -> Vec<PathBuf> {
     }
 }
 
-fn compiler(roots: &[PathBuf], msvc: bool) -> PathBuf {
+fn find_compiler(roots: &[PathBuf], msvc: bool) -> Option<PathBuf> {
     if let Some(path) = setting("NVCC") {
-        return path.into();
+        return Some(path.into());
     }
     let name = if msvc { "nvcc.exe" } else { "nvcc" };
     roots
@@ -93,11 +120,9 @@ fn compiler(roots: &[PathBuf], msvc: bool) -> PathBuf {
         .chain(default_roots(msvc).iter().map(|p| p.join("bin")))
         .map(|dir| dir.join(name))
         .find(|path| path.is_file())
-        .expect("nvcc not found, set CUDA_HOME, CUDA_PATH or NVCC")
 }
 
-fn compile(dir: &Path, roots: &[PathBuf], msvc: bool) -> io::Result<()> {
-    let nvcc = compiler(roots, msvc);
+fn compile(dir: &Path, nvcc: &Path, msvc: bool) -> io::Result<()> {
     let host = setting("CUDAHOSTCXX")
         .or_else(|| setting("CXX"))
         .unwrap_or_else(|| if msvc { "cl" } else { "g++" }.into());
@@ -109,10 +134,26 @@ fn compile(dir: &Path, roots: &[PathBuf], msvc: bool) -> io::Result<()> {
         &arch,
         env::var("ERALLM_GDN_CHUNK_WY_MMA_ENABLED").ok().as_deref(),
     );
-    let flags = [
-        format!("-arch={arch}"),
-        format!("-DERALLM_GDN_CHUNK_WY_MMA_ENABLED={}", u8::from(mma)),
-    ];
+    let mut flags = build_support::arch_flags(&arch);
+    flags.push(format!(
+        "-DERALLM_GDN_CHUNK_WY_MMA_ENABLED={}",
+        u8::from(mma)
+    ));
+    if msvc {
+        flags.push("-D_CRT_SECURE_NO_WARNINGS".into());
+    }
+    let crt_static = env::var("CARGO_CFG_TARGET_FEATURE")
+        .unwrap_or_default()
+        .split(',')
+        .any(|f| f == "crt-static");
+    let xcompiler = if msvc {
+        format!(
+            "-Xcompiler={}",
+            build_support::msvc_host_compiler_flags(crt_static)
+        )
+    } else {
+        "-Xcompiler=-fPIC,-Wall,-Wextra,-fno-fast-math".into()
+    };
     let obj = dir.join("obj");
     fs::create_dir_all(&obj)?;
     let sources = build_support::units(Path::new("csrc/src"));
@@ -142,20 +183,15 @@ fn compile(dir: &Path, roots: &[PathBuf], msvc: bool) -> io::Result<()> {
                     let src = &sources[i];
                     let log = objects[i].with_extension("ptxas.log");
                     let file = File::create(&log).expect("create compiler log");
-                    let status = Command::new(&nvcc)
+                    let status = Command::new(nvcc)
                         .arg("-ccbin")
                         .arg(&host)
                         .args(&flags)
+                        .arg(&xcompiler)
                         .args([
                             "-std=c++17",
                             "-O3",
                             "--objdir-as-tempdir",
-                            "-Xcompiler",
-                            if msvc {
-                                "/EHsc /fp:precise"
-                            } else {
-                                "-fPIC -Wall -Wextra -fno-fast-math"
-                            },
                             "-Xptxas=-v,-warn-spills",
                             "-DERALLM_HAS_CUDA=1",
                             "-Icsrc/include",
@@ -193,21 +229,30 @@ fn compile(dir: &Path, roots: &[PathBuf], msvc: bool) -> io::Result<()> {
 }
 
 fn archive(dir: &Path, objects: &[PathBuf], msvc: bool) -> io::Result<()> {
-    let archive = dir.join(if msvc {
+    let archive_name = if msvc {
         "erallm_cuda.lib"
     } else {
         "liberallm_cuda.a"
-    });
-    if archive.exists() {
-        fs::remove_file(&archive)?;
+    };
+    let archive_path = dir.join(archive_name);
+    if archive_path.exists() {
+        fs::remove_file(&archive_path)?;
     }
+    let rel_objects: Vec<PathBuf> = objects
+        .iter()
+        .map(|p| p.strip_prefix(dir).unwrap_or(p).to_path_buf())
+        .collect();
     let mut ar =
         Command::new(setting("AR").unwrap_or_else(|| if msvc { "lib.exe" } else { "ar" }.into()));
+    ar.current_dir(dir);
     if msvc {
-        ar.arg("/NOLOGO").arg(format!("/OUT:{}", archive.display()));
+        ar.arg("/NOLOGO").arg(format!("/OUT:{archive_name}"));
     } else {
-        ar.arg("rcs").arg(archive);
+        ar.arg("rcs").arg(archive_name);
     }
-    assert!(ar.args(objects).status()?.success(), "CUDA archive failed");
+    assert!(
+        ar.args(&rel_objects).status()?.success(),
+        "CUDA archive failed"
+    );
     Ok(())
 }

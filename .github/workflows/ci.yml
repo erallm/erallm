@@ -63,6 +63,7 @@ jobs:
               - 'format/**'
               - 'runtime/crates/erallm-cuda/**'
               - 'quant/**'
+              - 'scripts/setup_windows_cuda.ps1'
               - '.github/workflows/ci.yml'
 
   hygiene:
@@ -380,6 +381,115 @@ jobs:
           cargo test --locked -p erallm-format --test conformance_vectors
           cargo run --locked --bin erallm -- check --checkpoint format/vectors/minimal_checkpoint --json
 
+  rust-windows:
+    name: rust-windows (windows-2022, nocuda clippy + test + CLI smoke, 0-GPU)
+    needs: [changes, hygiene]
+    if: always() && needs.hygiene.result == 'success' && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true')
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.98.1"
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-windows-2022
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: clippy -D warnings (Windows nocuda)
+        shell: pwsh
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Fetch locked dependencies
+        shell: pwsh
+        run: cargo fetch --locked
+      - name: cargo test --locked --workspace --release --offline
+        shell: pwsh
+        run: cargo test --locked --workspace --release --offline
+      - name: Verify erallm.exe 0-GPU CLI check
+        shell: pwsh
+        run: cargo run --locked --release --bin erallm -- check format/vectors/minimal_checkpoint --json
+
+  rust-windows-cuda:
+    name: rust-windows-cuda (windows-2022, CUDA 12.8.1 + MSVC build, C++ tests & DLL-free smoke, 0-GPU)
+    needs: [changes, hygiene]
+    if: always() && needs.hygiene.result == 'success' && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.cxx == 'true')
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.98.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-windows-cuda-2022
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cache minimal CUDA 12.8.1 Windows redist toolkit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:\cuda\v12.8
+          key: win-cuda-12.8.1-redist-v1
+      - name: Provision CUDA 12.8.1 redist toolkit and MSVC x64 environment
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_cuda.ps1 -InstallDir C:\cuda\v12.8
+      - name: Compile and run 0-GPU C++ CPU component tests with MSVC cl.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path target\ref_audit | Out-Null
+          & cl.exe /nologo /std:c++17 /O2 /EHsc /MD /utf-8 /bigobj /D_CRT_SECURE_NO_WARNINGS `
+            /Iruntime/crates/erallm-cuda/csrc/include `
+            /Iruntime/crates/erallm-cuda/csrc/src `
+            /Iruntime/crates/erallm-cuda/csrc/tests `
+            /Fotarget\ref_audit\test_cpu_components.obj `
+            /Fetarget\ref_audit\test_cpu_components.exe `
+            runtime/crates/erallm-cuda/csrc/tests/test_cpu_components.cpp
+          if ($LASTEXITCODE -ne 0) { throw "MSVC cl.exe failed for test_cpu_components.cpp" }
+          & .\target\ref_audit\test_cpu_components.exe
+          if ($LASTEXITCODE -ne 0) { throw "test_cpu_components.exe failed" }
+      - name: Build erallm.exe with --features cuda (NVCC + MSVC, sm_89)
+        shell: pwsh
+        env:
+          CUDA_ARCH: sm_89
+          NVCC_JOBS: "4"
+        run: cargo build --locked --release -p erallm --features cuda --bin erallm
+      - name: Verify PE imports (static cudart, delay-loaded cublas) and stripped-PATH 0-GPU smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $deps = (& dumpbin.exe /dependents target\release\erallm.exe) | Out-String
+          Write-Host $deps
+          if ($deps -match "cudart64_") {
+            throw "unexpected hard dependency on cudart64_*.dll (expected cudart_static.lib)"
+          }
+          if ($deps -notmatch "cublas64_12\.dll") {
+            throw "expected cublas64_12.dll in PE delay-load imports"
+          }
+          $StrippedPath = ($env:PATH -split ';' | Where-Object { $_ -and ($_ -notlike "$env:CUDA_PATH*") }) -join ';'
+          $SavedPath = $env:PATH
+          try {
+            $env:PATH = $StrippedPath
+            & .\target\release\erallm.exe --version
+            if ($LASTEXITCODE -ne 0) { throw "erallm.exe --version failed without CUDA_PATH on PATH" }
+            & .\target\release\erallm.exe check format\vectors\minimal_checkpoint --json
+            if ($LASTEXITCODE -ne 0) { throw "erallm.exe check failed without CUDA_PATH on PATH" }
+            & .\target\release\erallm.exe bench --backend mock --prompt-len 8 --gen-len 4 --reps 1 --json
+            if ($LASTEXITCODE -ne 0) { throw "erallm.exe bench --backend mock failed without CUDA_PATH on PATH" }
+          } finally {
+            $env:PATH = $SavedPath
+          }
+      - name: Run 0-GPU erallm-cuda unit tests linked against erallm_cuda.lib
+        shell: pwsh
+        env:
+          CUDA_ARCH: sm_89
+          NVCC_JOBS: "4"
+        run: cargo test --locked --release -p erallm-cuda --features cuda --lib
+
   ci-summary:
     name: ci-summary
     if: always()
@@ -392,6 +502,8 @@ jobs:
       - rust-deny
       - rust-test
       - rust-macos
+      - rust-windows
+      - rust-windows-cuda
       - python
       - python-torch
       - cxx-format
@@ -409,6 +521,8 @@ jobs:
           RES_RUST_DENY: ${{ needs.rust-deny.result }}
           RES_RUST_TEST: ${{ needs.rust-test.result }}
           RES_RUST_MACOS: ${{ needs.rust-macos.result }}
+          RES_RUST_WINDOWS: ${{ needs.rust-windows.result }}
+          RES_RUST_WINDOWS_CUDA: ${{ needs.rust-windows-cuda.result }}
           RES_PYTHON: ${{ needs.python.result }}
           RES_PYTHON_TORCH: ${{ needs.python-torch.result }}
           RES_CXX_FMT: ${{ needs.cxx-format.result }}
@@ -435,7 +549,7 @@ jobs:
             fi
           done
           if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
-            NEED_RUST="true"; NEED_PYTHON="true"; NEED_CXX="true"; NEED_CONF="true"
+            NEED_RUST="true"; NEED_PYTHON="true"; NEED_CXX="true"; NEED_CONF="true"; NEED_WIN_CUDA="true"
           else
             [ "${CHG_RUST:-}" = "false" ] && NEED_RUST="false" || NEED_RUST="true"
             [ "${CHG_PYTHON:-}" = "false" ] && NEED_PYTHON="false" || NEED_PYTHON="true"
@@ -445,12 +559,19 @@ jobs:
             else
               NEED_CONF="false"
             fi
+            if [ "$NEED_RUST" = "true" ] || [ "$NEED_CXX" = "true" ]; then
+              NEED_WIN_CUDA="true"
+            else
+              NEED_WIN_CUDA="false"
+            fi
           fi
           require_job rust-lint "$RES_RUST_LINT" "$NEED_RUST"
           require_job rust-msrv "$RES_RUST_MSRV" "$NEED_RUST"
           require_job rust-deny "$RES_RUST_DENY" "$NEED_RUST"
           require_job rust-test "$RES_RUST_TEST" "$NEED_RUST"
           require_job rust-macos "$RES_RUST_MACOS" "$NEED_RUST"
+          require_job rust-windows "$RES_RUST_WINDOWS" "$NEED_RUST"
+          require_job rust-windows-cuda "$RES_RUST_WINDOWS_CUDA" "$NEED_WIN_CUDA"
           require_job python "$RES_PYTHON" "$NEED_PYTHON"
           require_job python-torch "$RES_PYTHON_TORCH" "$NEED_PYTHON"
           require_job cxx-format "$RES_CXX_FMT" "$NEED_CXX"

@@ -53,3 +53,80 @@ fn discovers_sorted_translation_units_including_router() {
         assert!(units.iter().any(|p| p.ends_with(name)));
     }
 }
+
+#[test]
+fn arch_flags_supports_single_and_multi_arch_fatbins() {
+    assert_eq!(build_support::arch_flags("sm_89"), ["-arch=sm_89"]);
+    assert_eq!(build_support::arch_flags("native"), ["-arch=native"]);
+    assert_eq!(
+        build_support::arch_flags("sm_80,sm_86,sm_89,sm_90,sm_120,compute_120"),
+        [
+            "-gencode=arch=compute_80,code=sm_80",
+            "-gencode=arch=compute_86,code=sm_86",
+            "-gencode=arch=compute_89,code=sm_89",
+            "-gencode=arch=compute_90,code=sm_90",
+            "-gencode=arch=compute_120,code=sm_120",
+            "-gencode=arch=compute_120,code=compute_120",
+        ]
+    );
+    assert_eq!(
+        build_support::arch_flags("sm_75; sm_90a"),
+        [
+            "-gencode=arch=compute_75,code=sm_75",
+            "-gencode=arch=compute_90a,code=sm_90a",
+        ]
+    );
+    assert!(build_support::mma("sm_75,sm_80,sm_89", None));
+    assert!(!build_support::mma("sm_75,compute_75", None));
+}
+
+#[test]
+#[should_panic(expected = "unsupported multi-arch")]
+fn invalid_multi_arch_token_fails_closed() {
+    let _ = build_support::arch_flags("sm_89,native");
+}
+
+#[test]
+fn msvc_crt_and_windows_runtime_discovery() {
+    assert_eq!(
+        build_support::msvc_host_compiler_flags(false),
+        "/MD,/EHsc,/fp:precise,/utf-8,/bigobj"
+    );
+    assert_eq!(
+        build_support::msvc_host_compiler_flags(true),
+        "/MT,/EHsc,/fp:precise,/utf-8,/bigobj"
+    );
+
+    let root = erallm_runtime::fixtures::scratch_dir("cuda_build_support_win");
+    let lib_x64 = root.join("lib").join("x64");
+    let bin_dir = root.join("bin");
+    std::fs::create_dir_all(&lib_x64).unwrap();
+    std::fs::create_dir_all(&bin_dir).unwrap();
+
+    assert_eq!(
+        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), true),
+        ("dylib", "cudart")
+    );
+    std::fs::write(lib_x64.join("cudart_static.lib"), b"").unwrap();
+    assert_eq!(
+        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), true),
+        ("static", "cudart_static")
+    );
+    assert_eq!(
+        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), false),
+        ("dylib", "cudart")
+    );
+
+    std::fs::write(bin_dir.join("cublasLt64_12.dll"), b"").unwrap();
+    assert_eq!(
+        build_support::find_cublas_dll(std::slice::from_ref(&root)),
+        None
+    );
+    std::fs::write(bin_dir.join("cublas64_12.dll"), b"").unwrap();
+    assert_eq!(
+        build_support::find_cublas_dll(std::slice::from_ref(&root)).as_deref(),
+        Some("cublas64_12.dll")
+    );
+
+    erallm_runtime::fixtures::cleanup(&root);
+}
