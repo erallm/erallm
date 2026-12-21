@@ -16,13 +16,12 @@ export const markerPath: Record<Family, string> = {
   ud: "M-5,-5H5V5H-5Z",
   exl3: "M0,-6.5L6,4.5H-6Z",
   ggml: "M5.5,0A5.5,5.5 0 1,1 -5.5,0A5.5,5.5 0 1,1 5.5,0Z",
-  ista: "M0,6.5L6,-4.5H-6Z",
 };
 
-export function Glyph({ family, hollow = false, className }: { family: Family; hollow?: boolean; className?: string }) {
+export function Glyph({ family, className }: { family: Family; className?: string }) {
   return (
     <svg className={className} viewBox="-10 -10 20 20" aria-hidden="true">
-      <g className={`pt pt--${family}${hollow ? " pt--sweep" : ""}`}>
+      <g className={`pt pt--${family}`}>
         <path className="mk" d={markerPath[family]} />
       </g>
     </svg>

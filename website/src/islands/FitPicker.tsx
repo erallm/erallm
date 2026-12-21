@@ -16,7 +16,7 @@ const MARGIN: Record<Platform, number> = { gpu: 1, mac: 4 };
 const LABEL: Record<Platform, string> = { gpu: "NVIDIA GPU", mac: "Apple Silicon" };
 const MEM: Record<Platform, string> = { gpu: "GPU memory", mac: "Unified memory" };
 
-type State = "fits" | "tight" | "no";
+type State = "fits" | "tight" | "no" | "pending";
 
 const rows = fitGroups.flatMap((g) => g.entries.map((e) => ({ ...e, base: g.base })));
 
@@ -25,7 +25,26 @@ function assess(peak: number, cap: number, margin: number): { state: State; free
   return { state: free >= margin ? "fits" : free >= 0 ? "tight" : "no", free };
 }
 
-const STATE_TEXT: Record<State, string> = { fits: "Fits", tight: "Tight", no: "Does not fit" };
+const STATE_TEXT: Record<State, string> = { fits: "Fits", tight: "Tight", no: "Does not fit", pending: "Not measured" };
+
+interface Scored { rate: string; base: string; kl: number; peak: number | null; state: State; free: number; detail: string }
+
+/** Measured peak when present; otherwise a capacity verdict from the stated floor, with no invented peak. */
+function score(r: (typeof rows)[number], platform: Platform, cap: number): Scored {
+  const peak = platform === "gpu" ? r.gpuPeak4k : r.macRss;
+  const base = { rate: r.rate, base: r.base, kl: r.kl };
+  if (peak != null) return { ...base, peak, ...assess(peak, cap, MARGIN[platform]), detail: `${peak.toFixed(1)} of ${cap} GiB` };
+  if (platform === "gpu") {
+    const floor = r.gpuFloor ?? Infinity;
+    return cap < floor
+      ? { ...base, peak: null, state: "no", free: -1, detail: cap <= 24 ? ">24 GiB VRAM, unsupported on 24 GB GPU" : `weights alone ${floor.toFixed(1)} GiB` }
+      : { ...base, peak: null, state: "pending", free: 0, detail: "≥32 GB GPU, not benchmarked" };
+  }
+  const floor = r.macFloor ?? Infinity;
+  return cap < floor
+    ? { ...base, peak: null, state: "no", free: -1, detail: `needs ≥${floor} GB Apple Silicon` }
+    : { ...base, peak: null, state: "pending", free: 0, detail: `≥${floor} GB Apple Silicon (pending)` };
+}
 
 export default function FitPicker() {
   const id = useId();
@@ -39,14 +58,13 @@ export default function FitPicker() {
     setCap(DEFAULT[p]);
   };
 
-  const scored = rows.map((r) => {
-    const peak = platform === "gpu" ? r.gpuPeak4k : r.macRss;
-    return { ...r, peak, ...assess(peak, cap, MARGIN[platform]) };
-  });
-  const fits = scored.filter((r) => r.state === "fits").sort((a, b) => a.kl - b.kl);
-  const tight = scored.filter((r) => r.state === "tight").sort((a, b) => a.kl - b.kl);
-  const smallest = [...scored].sort((a, b) => a.peak - b.peak)[0];
-  const roomy = fits.length === scored.length && scored.every((r) => r.free >= r.peak);
+  const scored = rows.map((r) => score(r, platform, cap));
+  const measured = scored.filter((r): r is Scored & { peak: number } => r.peak != null);
+  const fits = measured.filter((r) => r.state === "fits").sort((a, b) => a.kl - b.kl);
+  const tight = measured.filter((r) => r.state === "tight").sort((a, b) => a.kl - b.kl);
+  const pending = scored.filter((r) => r.state === "pending").sort((a, b) => a.kl - b.kl);
+  const smallest = [...measured].sort((a, b) => a.peak - b.peak)[0];
+  const roomy = fits.length === measured.length && measured.every((r) => r.free >= r.peak);
   const verdict = fits[0] ? (roomy ? "roomy" : "fits") : tight[0] ? "tight" : "none";
   const pickRate = fits[0]?.rate ?? "";
 
@@ -58,18 +76,20 @@ export default function FitPicker() {
     return () => window.clearTimeout(t);
   }, [platform, cap, verdict, pickRate]);
 
+  const better = pending[0] && fits[0] && pending[0].kl < fits[0].kl ? pending[0] : undefined;
   let rec;
   if (fits[0]) {
     rec = (
       <>
-        Pick <strong>{ckptName(fits[0].rate, fits[0].base)}</strong>, the lowest mean KL that fits, with {fits[0].free.toFixed(1)} GiB to spare.
-        {roomy ? <> Every published checkpoint uses under half of this memory. Larger base models are on the <a href={`${REPO}/blob/main/ROADMAP.md`}>roadmap</a>.</> : null}
+        Pick <strong>{ckptName(fits[0].rate, fits[0].base)}</strong>, the lowest Public KL with a measured fit, with {fits[0].free.toFixed(1)} GiB to spare.
+        {better ? <> {better.rate} has lower KL but is not benchmarked on this platform yet.</> : null}
+        {roomy && !better ? <> Every measured checkpoint uses under half of this memory. Larger base models are on the <a href={`${REPO}/blob/main/ROADMAP.md`}>roadmap</a>.</> : null}
       </>
     );
   } else if (tight[0]) {
     rec = <>Tight. <strong>{ckptName(tight[0].rate, tight[0].base)}</strong> leaves only {tight[0].free.toFixed(1)} GiB at its measured peak.</>;
   } else {
-    rec = <>Neither checkpoint fits. The smallest, {smallest?.rate}, peaks at {smallest?.peak.toFixed(2)} GiB.</>;
+    rec = <>No checkpoint fits. The smallest, {smallest?.rate}, peaks at {smallest?.peak.toFixed(2)} GiB.</>;
   }
 
   return (
@@ -108,12 +128,18 @@ export default function FitPicker() {
           <li key={r.base + r.rate} className={`fit__row is-${r.state}`}>
             <span className="fit__name"><b>{r.rate}</b><span>{r.base}-EraLLM</span></span>
             <svg viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
-              <rect className="fit__track" x="0" y="0" width="100" height="8" />
-              <rect className="fit__fill" x="0" y="0" width={Math.min(100, (r.peak / cap) * 100)} height="8" />
+              {r.peak == null ? (
+                <rect className="fit__slot" x="0.5" y="0.5" width="99" height="7" />
+              ) : (
+                <>
+                  <rect className="fit__track" x="0" y="0" width="100" height="8" />
+                  <rect className="fit__fill" x="0" y="0" width={Math.min(100, (r.peak / cap) * 100)} height="8" />
+                </>
+              )}
             </svg>
             <span className="fit__state">
               <b>{STATE_TEXT[r.state]}</b>
-              <span>{r.peak.toFixed(1)} of {cap} GiB</span>
+              <span>{r.detail}</span>
             </span>
           </li>
         ))}
@@ -123,8 +149,8 @@ export default function FitPicker() {
       {analyticsEnabled && verdict !== "fits" ? <Wish platform={platform} platformLabel={LABEL[platform]} memoryGb={cap} verdict={verdict} /> : null}
       <p className="fine fit__note">
         {platform === "gpu"
-          ? "Bars show RTX 4090 peak VRAM with a 4K prompt. Fits means at least 1 GiB left over."
-          : "Bars show M4 Max peak RSS of prior release checkpoints of the same size class. Fits means at least 4 GiB left for macOS."}{" "}
+          ? "Bars show RTX 4090 total peak VRAM with a 4K prompt, erallm v0.2.0. Fits means at least 1 GiB left over. 6.1bpw has no measured peak: its 25.86 GiB of non-PLE weights exceed 24 GiB."
+          : "Bars show historical M4 Max peak RSS of prior checkpoints of the same size class; the v2 Metal re-benchmark is pending. Fits means at least 4 GiB left for macOS. 6.1bpw needs ≥64 GB and is not measured yet."}{" "}
         Other GPUs and Macs are untested.
       </p>
     </div>

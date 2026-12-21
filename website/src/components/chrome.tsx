@@ -1,4 +1,4 @@
-import { BASE, CRATES_URL, EVALSCOPE, HEADLINE, MANIFESTS, METRICS_DATE, PAGE_DATE, PARAMS, PYPI_URL, RELEASE_URL, REPO, HF_COLLECTION, VERSION, SHOW_EVALSCOPE_PANEL, TOKENS, gib, points } from "../data/metrics";
+import { BASE, CRATES_URL, EVALSCOPE, HEADLINE, MANIFESTS, METRICS_DATE, PAGE_DATE, PARAMS, PROTOCOL, PYPI_URL, RATES, RELEASE_URL, REPO, HF_COLLECTION, VERSION, SHOW_EVALSCOPE_PANEL, TOKENS, gib, points } from "../data/metrics";
 import { Mark } from "./glyph";
 
 export function Header() {
@@ -82,7 +82,7 @@ export function Footer() {
           </span>
         </div>
         <p className="foot__prov">
-          evidence: native v1 manifests {MANIFESTS["4.2bpw"]}, {MANIFESTS["3.3bpw"]} · {TOKENS.total}-token KL set{SHOW_EVALSCOPE_PANEL ? ` · EvalScope ${EVALSCOPE.version} (BF16 reference)` : null}
+          evidence: manifests {RATES.map((r) => `${r} ${MANIFESTS[r]}`).join(", ")} · {PROTOCOL.label} · Public {TOKENS.total} + Chat {PROTOCOL.chatItems}i{SHOW_EVALSCOPE_PANEL ? ` · EvalScope ${EVALSCOPE.version} (BF16 reference)` : null}
         </p>
         <p className="fine foot__legal">
           EraLLM is an independent open-source project. It is not affiliated with or endorsed by Alibaba Cloud (Qwen), NVIDIA, Apple,

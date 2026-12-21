@@ -1,34 +1,46 @@
-import { EVALSCOPE, REPO, SHOW_EVALSCOPE_PANEL, VERSION, evalscope, evalscopeSystems, m4MaxRatios, rtx4090Rows } from "../data/metrics";
+import { EVALSCOPE, REPO, SHOW_EVALSCOPE_PANEL, VERSION, evalscope, evalscopeSystems, fitGroups, m4MaxRatios, rtx4090Rows, rtx4090Unsupported } from "../data/metrics";
 
-const fmt = (v: number | null) => (v == null ? "n/a" : v.toFixed(1));
+const thousands = (v: number) => `${(v / 1000).toFixed(1)}k`;
+const macRss = (rate: string) => fitGroups.flatMap((g) => g.entries).find((e) => e.rate === rate)?.macRss;
+const rssText = (["3.3bpw", "4.2bpw"] as const).map((r) => macRss(r)?.toFixed(1) ?? "n/a").join(" / ");
 
 export function Rtx4090() {
   return (
     <div className="panel">
       <div className="hw__head">
         <h3>NVIDIA RTX 4090 · 24 GiB</h3>
-        <span className="kicker">final exports</span>
+        <span className="kicker">erallm {VERSION} · exported checkpoints</span>
       </div>
       <div className="scroll">
         <table className="tbl">
-          <caption className="sr-only">RTX 4090 decode throughput by prompt and peak VRAM</caption>
+          <caption className="sr-only">RTX 4090 prefill and decode throughput in tokens per second, and total peak VRAM, erallm {VERSION}</caption>
           <thead>
-            <tr><th scope="col">Decode tok/s</th><th scope="col">512 text</th><th scope="col">512 code</th><th scope="col">4K text</th><th scope="col">Peak GiB, 512</th></tr>
+            <tr>
+              <th scope="col">tok/s</th><th scope="col">Prefill 512</th><th scope="col">Prefill 4K</th>
+              <th scope="col">Decode 512 text</th><th scope="col">512 code</th><th scope="col">4K text</th><th scope="col">Peak GiB, 512</th>
+            </tr>
           </thead>
           <tbody>
             {rtx4090Rows.map((r) => (
               <tr key={r.name}>
-                <td className={r.family === "era" ? "era" : undefined}>{r.name}{r.flag ? <sup>b</sup> : null}</td>
-                <td>{fmt(r.text512)}</td><td>{fmt(r.code512)}</td><td>{fmt(r.text4k)}</td><td>{r.vram.toFixed(2)}</td>
+                <td className={r.family === "era" ? "era" : undefined}>{r.name}</td>
+                <td>{thousands(r.prefill512)}</td><td>{thousands(r.prefill4k)}</td>
+                <td>{r.text512.toFixed(1)}</td><td>{r.code512.toFixed(1)}</td><td>{r.text4k.toFixed(1)}</td><td>{r.vram.toFixed(2)}</td>
+              </tr>
+            ))}
+            {rtx4090Unsupported.map((r) => (
+              <tr key={r.name} className="is-unsupported">
+                <td className="era">{r.name}</td>
+                <td colSpan={6} className="pending">unsupported on 24 GiB · {r.reason}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       <p className="fine hw__note">
-        Mean of 2 warm runs, 128 generated tokens; 128-token greedy output parity passes on text and code. Peak VRAM is with a 512-token prompt. <sup>b</sup> llama.cpp with 4
-        MoE layers on CPU (<code>-ncmoe 4</code>); full GPU offload runs out of memory at a 23.53 GiB peak. ExLlamaV3 4.17bpw is a
-        speed reference at a different fidelity, not an equal-quality match.
+        erallm {VERSION} (3bac096), all 40 layers on GPU, <code>--speculative off</code>, mean of 2 warm runs, 128 generated tokens.
+        Peak VRAM is the nvidia-smi total with a 512-token prompt; with a 4K prompt it is 15.94 GiB (3.3bpw) and 19.43 GiB (4.2bpw).
+        No baseline runtime was re-measured with {VERSION}, so this table carries no cross-runtime speed claim.
       </p>
     </div>
   );
@@ -39,7 +51,7 @@ export function M4Max() {
     <div className="panel">
       <div className="hw__head">
         <h3>Apple M4 Max</h3>
-        <span className="kicker">prior checkpoints</span>
+        <span className="kicker">historical · prior checkpoints</span>
       </div>
       <div className="ratios">
         {m4MaxRatios.map((r) => (
@@ -55,14 +67,14 @@ export function M4Max() {
         ))}
       </div>
       <dl className="facts">
-        <div><dt>Peak RSS, 3.3 / 4.2</dt><dd>23.1 / 29.0 GiB</dd></div>
-        <div><dt>Needle at 128K</dt><dd>12 / 12</dd></div>
-        <div><dt>mlx prefill lead</dt><dd>16–25%</dd></div>
+        <div><dt>Peak RSS, 3.3 / 4.2 (prior)</dt><dd>{rssText} GiB</dd></div>
+        <div><dt>6.1bpw</dt><dd>≥64 GB, pending</dd></div>
+        <div><dt>v2 Metal re-benchmark</dt><dd>pending</dd></div>
       </dl>
       <p className="fine hw__note">
-        Minimum unified memory: 32 GB for 3.3bpw, more than 32 GB (36, 48 or 64 GB) for 4.2bpw; 24 GB is too tight for either.
-        Prior release checkpoints of the same size class, interleaved 12-arm ABBA runs; the final-export re-benchmark is pending.
-        Bars run from 0 to 2×, the tick marks parity. MTP is multi-token prediction.
+        Historical reference: ratios and peak RSS come from prior release checkpoints of the same size class as 3.3bpw and
+        4.2bpw, measured with interleaved 12-arm ABBA runs, not from the v2 exports. 6.1bpw needs at least 64 GB of unified
+        memory and has no Mac measurement yet. Bars run from 0 to 2×, the tick marks parity. MTP is multi-token prediction.
       </p>
     </div>
   );
@@ -96,11 +108,11 @@ export function Layers() {
 
 type StepState = "done" | "active" | "planned";
 const steps: { s: string; state: StepState; label: string; t: string; d: string }[] = [
-  { s: "Format", state: "done", label: "done", t: "Format and exports", d: "Format contract, conformance vectors, GPU-free CI, frozen 4.2bpw and 3.3bpw exports." },
-  { s: "Phase 2", state: "done", label: "done", t: "Quantizer", d: "erallm-quant cutover, 0-diff against the frozen exports on both rates." },
+  { s: "Format", state: "done", label: "done", t: "Format and exports", d: "Format contract, conformance vectors, GPU-free CI, exported 3.3bpw, 4.2bpw and 6.1bpw checkpoints." },
+  { s: "Phase 2", state: "done", label: "done", t: "Quantizer", d: "erallm-quant cutover, 0-diff against the frozen 3.3bpw and 4.2bpw reference exports." },
   { s: "Phase 1", state: "done", label: "done", t: "Runtime", d: "erallm run, serve, bench and check on CUDA and Metal, reading native v1 checkpoints." },
-  { s: "Measure", state: "planned", label: "pending", t: "EvalScope and M4 Max", d: "EvalScope 1.15.1 on both exports and three baselines, M4 Max re-benchmark on the final checkpoints." },
-  { s: "Launch", state: "done", label: `${VERSION} live`, t: "Public release", d: "GitHub Releases (macOS Metal and Linux binaries), crates.io, PyPI and verified HuggingFace checkpoints (4.2bpw, 3.3bpw)." },
+  { s: "Measure", state: "planned", label: "pending", t: "EvalScope and M4 Max", d: "EvalScope 1.15.1 on the exports and baselines, v2 Metal re-benchmark on M4 Max (6.1bpw on a 64 GB+ Mac)." },
+  { s: "Launch", state: "done", label: `${VERSION} live`, t: "Public release", d: "GitHub Releases (macOS Metal and Linux binaries), crates.io, PyPI and verified HuggingFace checkpoints (3.3bpw, 4.2bpw, 6.1bpw)." },
 ];
 
 // One block per benchmark: BF16 measured, EraLLM rows reserved until the run lands. Same visual language as the M4 Max
@@ -193,11 +205,11 @@ export function NextSteps() {
 }
 
 const qa = [
-  ["What does mean KL divergence measure here?", "Each checkpoint scores the same 530k tokens (1,038 sequences of 512 tokens). At every position its next-token distribution is compared with the BF16 reference over the reference's top 256 tokens, and the KL divergence is averaged. Lower means closer to BF16. Domain splits are WikiText-2, FLORES 7-lang and FLORES zh."],
-  ["Which numbers come from the final checkpoints?", "Fidelity and RTX 4090 speed for 4.2bpw and 3.3bpw were measured on the frozen exports with zero overrides. The native v1 exports are their repackaging, manifests ce52126f and 6931dcaa: only headers were rewritten, and the tensor payload was verified byte-identical. The 3.7bpw and 4.55bpw points are exported-equivalent sweeps on a cached pool. Apple M4 Max ratios come from prior checkpoints of the same size class."],
-  ["Are the baseline comparisons fair?", "All KL points share one token set and one scoring rule. UD-Q4_K_XL and UD-Q5_K_XL needed partial CPU offload on 24 GiB for the KL run, which does not change their outputs. ExLlamaV3 4.17bpw is a speed reference at a different fidelity."],
-  ["Which differences are statistically significant?", "Against UD-Q4_K_XL, 4.2bpw is lower by 5.38% overall, 6.47% on WikiText-2 and 4.03% on FLORES 7-lang, all significant. On FLORES zh there is no statistically significant difference (−0.36%). The 4.55bpw sweep is 13.95% lower, 95% CI −14.70% to −13.17%."],
-  ["What is not measured yet?", "Task accuracy (EvalScope 1.15.1, pending full re-run with a wider reasoning cap on both exports and baselines), Apple M4 Max speed on the final exports, and any GPU other than RTX 4090 and M4 Max. Bits per weight are 8 × (shard bytes + PLE bytes) / 56,376,690,595 parameters: 4.2401 and 3.3030. Disk GiB counts the whole checkpoint directory: 27.85 and 21.70 GiB."],
+  ["What does KL divergence measure here?", "At every scored position, each checkpoint's next-token distribution is compared with base_fp32 (the BF16 weights evaluated in FP32 with TF32 off, hard top-8 routing) over the full vocabulary, reduced in FP64. Public 530k averages over 530,418 tokens (1,038 sequences of 512). Chat 152i scores 330,812 response tokens of 152 chat items and reports the equal-weighted macro average of the S1024, S2048 and S8192 strata. Lower means closer to the teacher."],
+  ["Which checkpoints and baselines are compared?", "Three exported checkpoints: 3.3bpw (manifest efee59b2), 4.2bpw (fc16d853) and 6.1bpw (78351087). Each is paired with matched baselines of similar size: GGUF Q4_K_M for 3.3bpw, Unsloth UD-Q4_K_XL and ExLlamaV3 4.17bpw for 4.2bpw, ExLlamaV3 6.08bpw and GGUF Q8_0 for 6.1bpw. All eight points use the same teacher, tokens and scoring rule."],
+  ["Where does EraLLM not win?", "On Chat 152i, 4.2bpw has 6.5% higher macro KL than UD-Q4_K_XL (0.035512 vs 0.033355, 95% CI ratio 1.023 to 1.112), while it is 5.2% lower on Public 530k (0.047462 vs 0.050064) and 5.91 GiB smaller (27.85 vs 33.75 GiB). On Chat 152i, 6.1bpw ties ExLlamaV3 6.08bpw and Q8_0 within the 95% CI."],
+  ["Which differences are statistically significant?", "Intervals are 95% paired bootstrap ratios (92 stratified chunks on Public 530k). Public KL: 3.3bpw vs Q4_K_M −12.0% (ratio 0.865 to 0.897), 4.2bpw vs UD-Q4_K_XL −5.2% (0.937 to 0.959), 6.1bpw vs ExLlamaV3 6.08bpw −5.4% (0.936 to 0.957). Chat 152i: 3.3bpw −18.7%, 4.2bpw +6.5%, 6.1bpw −4.1% (tie)."],
+  ["What is not measured yet?", "Task accuracy (EvalScope 1.15.1, pending a full re-run with a wider reasoning cap), Apple M4 Max speed on the v2 exports (the M4 Max figures are historical, from prior checkpoints of the same size class), 6.1bpw on any GPU larger than 24 GiB or any Mac, and every GPU other than RTX 4090. Bits per weight are 8 × (shard bytes + PLE bytes) / 56,376,690,595 parameters: 3.3030, 4.2401 and 6.1430. Disk GiB counts the whole checkpoint directory: 21.70, 27.85 and 40.33 GiB."],
 ] as const;
 
 export function Faq() {

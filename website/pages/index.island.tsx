@@ -62,16 +62,17 @@ export default function Home() {
         <Hero />
 
         <section className="sec" id="results" aria-labelledby="h-results">
-          <div className="sec__head"><h2 id="h-results">Footprint against fidelity</h2><span className="kicker">530k-token KL</span></div>
-          <p className="sec__lead">Qwen4-35B-A3B, every checkpoint scored on the same tokens. Lower and further left is better.</p>
+          <div className="sec__head"><h2 id="h-results">Footprint against fidelity</h2><span className="kicker">full-vocab FP64 KL</span></div>
+          <p className="sec__lead">Qwen4-35B-A3B: three EraLLM exports and five matched baselines, scored on the same tokens against the FP32-evaluated teacher. Lower and further left is better.</p>
           <ParetoChart />
         </section>
 
         <section className="sec" id="hardware" aria-labelledby="h-hw">
           <div className="sec__head"><h2 id="h-hw">One checkpoint, two platforms</h2><span className="kicker">runtime</span></div>
           <p className="sec__lead">
-            The same checkpoint directory loads on NVIDIA CUDA and Apple Metal. RTX 4090 numbers come from the final exports; Apple
-            M4 Max numbers come from prior release checkpoints of the same size class.
+            The same checkpoint directory loads on NVIDIA CUDA and Apple Metal. RTX 4090 numbers come from erallm {VERSION} on the
+            3.3bpw and 4.2bpw exports (11.2k to 12.6k tok/s prefill, 216.0 and 213.7 tok/s decode); 6.1bpw exceeds 24 GiB. Apple
+            M4 Max numbers are historical, from prior release checkpoints of the same size class.
           </p>
           <div className="hw">
             <Rtx4090 />
@@ -86,7 +87,7 @@ export default function Home() {
             {VERSION} is published on <a href={CRATES_URL}>crates.io</a>, <a href={PYPI_URL}>PyPI</a> and{" "}
             <a href={RELEASE_URL}>GitHub Releases</a> (prebuilt macOS arm64 Metal and Linux <code>-nocuda</code> binaries with{" "}
             <code>SHA256SUMS.txt</code>), alongside the verified <a href={HF_COLLECTION}>HuggingFace</a> checkpoints (
-            <a href={hfRepoUrl("4.2bpw")}>4.2bpw</a>, <a href={hfRepoUrl("3.3bpw")}>3.3bpw</a>). Building from source also works,
+            <a href={hfRepoUrl("3.3bpw")}>3.3bpw</a>, <a href={hfRepoUrl("4.2bpw")}>4.2bpw</a>, <a href={hfRepoUrl("6.1bpw")}>6.1bpw</a>). Building from source also works,
             and <code>erallm check</code> verifies the bundled minimal checkpoint with no GPU needed.
           </p>
           <div className="codes">
@@ -116,7 +117,7 @@ export default function Home() {
 
         <section className="sec" id="roadmap" aria-labelledby="h-road">
           <div className="sec__head"><h2 id="h-road">Next steps</h2><span className="kicker">roadmap</span></div>
-          <p className="sec__lead">The format, both exports, the quantizer and the runtime cutover are done. {VERSION} packages (crates.io, PyPI, GitHub Releases) and verified HuggingFace checkpoints are live. EvalScope results and the M4 Max re-benchmark come next.</p>
+          <p className="sec__lead">The format, three exports, the quantizer and the runtime cutover are done. {VERSION} packages (crates.io, PyPI, GitHub Releases) and verified HuggingFace checkpoints are live. EvalScope results and the v2 M4 Max re-benchmark come next.</p>
           <NextSteps />
         </section>
 
