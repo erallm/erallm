@@ -161,30 +161,52 @@ pub(crate) fn parse_v2_fused_floor(get: EnvGet<'_>) -> Result<bool> {
         .map_err(erallm_runtime::RuntimeError::Config)
 }
 
-/// Validated Wave 6B switches captured once at preflight (no post-load env re-read).
+/// Validated Wave 6B / prefill switches captured once at preflight (no post-load env re-read).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Wave6bEnvCfg {
     pub v2_fused_floor: bool,
     /// Wave 6B `ERALLM_METAL_WAVE6_LM_ARGMAX` (`Auto` default on eligible STQ-K6 `lm_head`, `Off`, `On`).
     pub lm_argmax: Tri,
-    /// Wave 6C `ERALLM_METAL_WAVE6_HC_PF=1` (model / env prerequisites checked at open by `w6c_open_check`).
-    pub hc_pf: bool,
-    /// Wave 6E-1 `ERALLM_METAL_WAVE6_QSA_MASKED=1` (env conflicts rejected here; shape / bounds at open).
-    pub qsa_masked: bool,
-    /// Wave 6G-1 `ERALLM_METAL_WAVE6_GDN_WY=1` (env conflicts rejected here; shape / bounds at open).
-    pub gdn_wy: bool,
+    /// Wave 2 `ERALLM_METAL_PREFILL_MOE_HALF` (`Auto` default on eligible STQ, `Off`, `On`).
+    pub moe_half: Tri,
+    /// Wave 6A `ERALLM_METAL_WAVE6_PF_MOE2048` (`Auto` default on eligible STQ, `Off`, `On`).
+    pub pf_moe2048: Tri,
+    /// Wave 6D `ERALLM_METAL_WAVE6_MOE_SMAT` (`Auto` default on eligible STQ, `Off`, `On`).
+    pub moe_smat: Tri,
+    /// Wave 6C `ERALLM_METAL_WAVE6_HC_PF` (`Auto` default on eligible STQ, `Off`, `On`).
+    pub hc_pf: Tri,
+    /// Wave 6E-1 `ERALLM_METAL_WAVE6_QSA_MASKED` (`Auto` default on eligible STQ, `Off`, `On`).
+    pub qsa_masked: Tri,
+    /// Wave 6G-1 `ERALLM_METAL_WAVE6_GDN_WY` (`Auto` default on eligible STQ, `Off`, `On`).
+    pub gdn_wy: Tri,
     /// Wave 6H `ERALLM_METAL_WAVE6_DECODE` (`Auto` default on eligible STQ, `Off`, `On`).
     pub decode: Tri,
     /// Wave 6L-2 `ERALLM_METAL_WAVE6_DECODE_MMA=1` (only with explicit `decode == Tri::On`; selects MMA8 K6 kernels).
     pub decode_mma: bool,
-    /// Wave 6I-1 `ERALLM_METAL_WAVE6_MPS_PF=1` (env conflicts rejected here; shape / bounds at open).
-    pub mps_pf: bool,
+    /// Wave 6I-1 `ERALLM_METAL_WAVE6_MPS_PF` (`Auto` default on eligible STQ, `Off`, `On`).
+    pub mps_pf: Tri,
 }
 
-/// Load-time validation of the Wave 6B toggles owned outside `SpecEnvConfig` (`ERALLM_METAL_V2_FUSED_FLOOR`, and on
-/// macOS `ERALLM_METAL_WAVE6_LM_ARGMAX`), plus the Wave 6C `ERALLM_METAL_WAVE6_HC_PF`: rejects malformed values and
-/// explicit `=1` conflicts before files/locks, while `Tri::Auto` demotes to `Tri::Off` on env overrides.
-pub(crate) fn preflight_wave6b_env(get: EnvGet<'_>) -> Result<Wave6bEnvCfg> {
+impl Wave6bEnvCfg {
+    /// Synchronize the 7 tri-state prefill fields from a resolved [`super::prefill_auto::PrefillTri`].
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn sync_prefill(&mut self, tri: super::prefill_auto::PrefillTri) {
+        self.moe_half = tri.moe_half;
+        self.pf_moe2048 = tri.pf_moe2048;
+        self.moe_smat = tri.moe_smat;
+        self.hc_pf = tri.hc_pf;
+        self.mps_pf = tri.mps_pf;
+        self.gdn_wy = tri.gdn_wy;
+        self.qsa_masked = tri.qsa_masked;
+    }
+}
+
+/// Load-time validation of Wave 6B/6H/prefill toggles using an already-validated `PrefillTri`
+/// (zero duplicate reads of the 7 prefill env vars).
+pub(crate) fn preflight_wave6b_env_with_prefill(
+    get: EnvGet<'_>,
+    pf: super::prefill_auto::PrefillTri,
+) -> Result<Wave6bEnvCfg> {
     let v2_fused_floor = parse_v2_fused_floor(get)?;
     #[cfg(target_os = "macos")]
     let lm_argmax = {
@@ -206,20 +228,6 @@ pub(crate) fn preflight_wave6b_env(get: EnvGet<'_>) -> Result<Wave6bEnvCfg> {
     };
     #[cfg(not(target_os = "macos"))]
     let lm_argmax = Tri::Off;
-    let hc_pf = parse_strict_flag(ENV_WAVE6_HC_PF, get(ENV_WAVE6_HC_PF))
-        .map_err(erallm_runtime::RuntimeError::Config)?;
-    #[cfg(target_os = "macos")]
-    let qsa_masked = crate::qsa::wave6e::preflight_env(get, crate::prefill::prefill_pf_latched())
-        .map_err(erallm_runtime::RuntimeError::Config)?;
-    #[cfg(not(target_os = "macos"))]
-    let qsa_masked = parse_strict_flag(ENV_WAVE6_QSA_MASKED, get(ENV_WAVE6_QSA_MASKED))
-        .map_err(erallm_runtime::RuntimeError::Config)?;
-    #[cfg(target_os = "macos")]
-    let gdn_wy = crate::gdn_wy::preflight_env(get, crate::prefill::prefill_pf_latched())
-        .map_err(erallm_runtime::RuntimeError::Config)?;
-    #[cfg(not(target_os = "macos"))]
-    let gdn_wy = parse_strict_flag(ENV_WAVE6_GDN_WY, get(ENV_WAVE6_GDN_WY))
-        .map_err(erallm_runtime::RuntimeError::Config)?;
     #[cfg(target_os = "macos")]
     let (decode, decode_mma) = {
         let w6h = crate::stq_kern::wave6h_cfg::preflight(get)?;
@@ -260,22 +268,35 @@ pub(crate) fn preflight_wave6b_env(get: EnvGet<'_>) -> Result<Wave6bEnvCfg> {
             }
         }
     };
-    #[cfg(target_os = "macos")]
-    let mps_pf = crate::mps_pf::preflight_env(get, hc_pf, crate::prefill::prefill_pf_latched())
-        .map_err(erallm_runtime::RuntimeError::Config)?;
-    #[cfg(not(target_os = "macos"))]
-    let mps_pf = parse_strict_flag(ENV_WAVE6_MPS_PF, get(ENV_WAVE6_MPS_PF))
-        .map_err(erallm_runtime::RuntimeError::Config)?;
     Ok(Wave6bEnvCfg {
         decode,
         decode_mma,
         v2_fused_floor,
         lm_argmax,
-        hc_pf,
-        qsa_masked,
-        gdn_wy,
-        mps_pf,
+        moe_half: pf.moe_half,
+        pf_moe2048: pf.pf_moe2048,
+        moe_smat: pf.moe_smat,
+        hc_pf: pf.hc_pf,
+        qsa_masked: pf.qsa_masked,
+        gdn_wy: pf.gdn_wy,
+        mps_pf: pf.mps_pf,
     })
+}
+
+/// Load-time validation of the Wave 6B toggles owned outside `SpecEnvConfig` plus the 7 tri-state
+/// Metal batched prefill switches: rejects malformed values and explicit `=1` conflicts before
+/// files/locks, while `Tri::Auto` demotes cleanly to `Tri::Off` on incompatible env overrides.
+#[cfg(test)]
+pub(crate) fn preflight_wave6b_env(get: EnvGet<'_>) -> Result<Wave6bEnvCfg> {
+    #[cfg(target_os = "macos")]
+    let (latched_pf, mps_ok) = (
+        crate::prefill::prefill_pf_latched(),
+        crate::mps_pf::ffi::mps_classes_available(),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (latched_pf, mps_ok) = (None, true);
+    let pf = super::prefill_auto::preflight_tri_from_env(get, latched_pf, mps_ok)?;
+    preflight_wave6b_env_with_prefill(get, pf)
 }
 
 #[cfg(target_os = "macos")]
@@ -394,12 +415,6 @@ pub(crate) fn query_gdn_prefill_pipeline(model: &crate::run::Model) -> bool {
         e.end_encoding();
         ok
     })
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn metal_env_from_env() -> Result<(MetalSpecEnvConfig, Wave6bEnvCfg)> {
-    let w6b = preflight_wave6b_env(&|k| std::env::var(k))?;
-    Ok((MetalSpecEnvConfig::from_env(&METAL_SPEC_ENV_NAMES)?, w6b))
 }
 
 /// Metal `Auto` width strategy for `mtp_max_drafts` (`ERALLM_METAL_MTP_MAX_DRAFTS`): `<= 2` or heads without

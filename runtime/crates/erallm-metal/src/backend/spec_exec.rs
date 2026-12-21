@@ -370,26 +370,25 @@ pub(crate) fn w6_batch_gate(
 
 /// Loaded-model Wave 6A/6C/6D/6E/6G gate run inside `verify_loaded_model_and_ple` (before `Ready`).
 pub(crate) fn w6_open_gate(
-    model: &crate::run::Model,
+    model: &mut crate::run::Model,
     has_gdn_prefill_pipeline: bool,
+    tri: &mut super::prefill_auto::PrefillTri,
 ) -> Result<()> {
-    w6_batch_gate(model, crate::prefill::prefill_m(), has_gdn_prefill_pipeline)?;
     let unmet = batch_prefill_unmet(model, crate::prefill::prefill_m(), has_gdn_prefill_pipeline);
-    crate::hc2m16::w6c_open_gate(model, unmet).map_err(RuntimeError::Config)?;
-    crate::qsa::wave6e::w6e_open_gate(model, unmet).map_err(RuntimeError::Config)?;
-    crate::gdn_wy::w6g_open_gate(model, unmet).map_err(RuntimeError::Config)
+    super::prefill_auto::apply_loaded_gates_tri(model, unmet, tri)
 }
 
-/// Non-STQ checkpoint preflight from store metadata (pinned `w6d` + `hc_pf`) before profile inspection.
+/// Store-metadata preflight for tri-state and opt-in prefill switches before profile inspection.
 pub(crate) fn w6_preflight_store(
     store: &crate::st::Store,
-    w6d: crate::stq_kern::wave6d_cfg::Wave6dCfg,
-    hc_pf: bool,
+    cfg: &crate::model_cfg::ModelCfg,
+    layer_is_linear: &[bool],
+    check_mtp: bool,
+    pf_snap: &mut super::prefill_auto::PrefillEnvSnapshot,
 ) -> Result<()> {
-    let stq = crate::eng::is_stq_store(store);
-    let get = crate::stq_kern::wave6d_cfg::pinned_env(w6d);
-    crate::wave2::w6_preflight_stq(get, stq).map_err(RuntimeError::Config)?;
-    crate::hc2m16::w6c_preflight_stq(hc_pf, stq).map_err(RuntimeError::Config)
+    let facts =
+        super::prefill_auto::inspect_store_prefill_facts(store, cfg, layer_is_linear, check_mtp);
+    super::prefill_auto::apply_store_gate(pf_snap, facts)
 }
 
 fn prefill_batched_range(

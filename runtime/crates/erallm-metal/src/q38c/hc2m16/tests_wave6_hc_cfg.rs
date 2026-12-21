@@ -6,7 +6,7 @@ use super::wave6_hc::{validate_shape, DOWN, KERNELS, TG_SMEM_BYTES, UP, WR_NORM}
 use super::wave6_hc_cfg::{
     check_capacity, index_bounds, loaded_gate, open_check_at, HcPfLayout, HcPfLoaded, HcPfScrBytes,
 };
-use crate::backend::spec_runtime::{preflight_wave6b_env, ENV_WAVE6_HC_PF};
+use crate::backend::spec_runtime::{preflight_wave6b_env, Tri, ENV_WAVE6_HC_PF};
 
 fn lookup(kv: &[(&str, &str)]) -> impl Fn(&str) -> Result<String, std::env::VarError> {
     let m: std::collections::HashMap<String, String> = kv
@@ -25,10 +25,11 @@ fn wave6c_toggle_is_strict_and_parsed_in_the_pre_lock_preflight() {
         let kv: Vec<(&str, &str)> = v.map(|v| vec![(ENV_WAVE6_HC_PF, v)]).unwrap_or_default();
         preflight_wave6b_env(&lookup(&kv))
     };
-    for off in [None, Some(""), Some("0")] {
-        assert!(!get(off).unwrap().hc_pf, "{off:?}");
+    for auto in [None, Some("")] {
+        assert_eq!(get(auto).unwrap().hc_pf, Tri::Auto, "{auto:?}");
     }
-    assert!(get(Some("1")).unwrap().hc_pf);
+    assert_eq!(get(Some("0")).unwrap().hc_pf, Tri::Off);
+    assert_eq!(get(Some("1")).unwrap().hc_pf, Tri::On);
     for bad in [" 1 ", " 1", "1 ", "true", "01", "2", "on", "yes", "0 "] {
         match get(Some(bad)) {
             Err(erallm_runtime::RuntimeError::Config(m)) => {
@@ -48,22 +49,22 @@ fn wave6c_toggle_is_strict_and_parsed_in_the_pre_lock_preflight() {
         }
     });
     assert!(matches!(nu, Err(erallm_runtime::RuntimeError::Config(_))));
-    // Parsed by `metal_env_from_env` before the quarantine reap and before `METAL_OPEN_LOCK` /
+    // Parsed by `preflight_metal_open` before the quarantine reap and before `METAL_OPEN_LOCK` /
     // `LOCKED_PROCESS_PROFILE` (taken inside `load_model_under_lock`); passed down, never re-read.
     let step = include_str!("../../backend/step_support.rs");
     let lb = &step[step
         .find("pub(crate) fn load_metal_bundle_locked(")
         .unwrap()..];
     let (pre, reap, call) = (
-        lb.find("let (env_cfg, w6b) = metal_env_from_env()?;")
+        lb.find("let (env_cfg, mut w6b, mut pf_snap) = preflight_metal_open(spec.prefill_m)?;")
             .unwrap(),
         lb.find("reap_quarantined_devices();").unwrap(),
         lb.find("load_model_under_lock(").unwrap(),
     );
     assert!(pre < reap && reap < call);
     assert!(lb[call..].contains("w6b,\n"));
-    let rt = include_str!("../../backend/spec_runtime.rs");
-    assert!(rt.contains("parse_strict_flag(ENV_WAVE6_HC_PF, get(ENV_WAVE6_HC_PF))"));
+    let pa = include_str!("../../backend/prefill_auto.rs");
+    assert!(pa.contains("hc_pf: parse(ENV_WAVE6_HC_PF)?,"));
 }
 
 #[test]
@@ -75,18 +76,22 @@ fn wave6c_open_check_runs_under_the_lock_before_load_and_ready() {
     assert!(!lu.contains("std::env::var(crate::backend::spec_runtime::ENV_WAVE6_HC_PF"));
     let (lock, chk, mark, load, ready) = (
         lu.find("METAL_OPEN_LOCK").unwrap(),
-        lu.find("crate::hc2m16::w6c_open_check(").unwrap(),
+        lu.find("let pf = resolve_prefill_open(").unwrap(),
         lu.find("locked.profile.mark_entering_load(").unwrap(),
-        lu.find(".with_wave6c(hc_pf)").unwrap(),
+        lu.find("try_bind_prefill_waves_tri(&mut pf_tri)?;")
+            .unwrap(),
         lu.find("locked.profile.promote_ready(verified_profile);")
             .unwrap(),
     );
     assert!(lock < chk && chk < mark && mark < load && load < ready);
-    // Loaded-model gate inside `w6_open_gate` (rolled back by `verify_loaded_model_and_ple` before Ready).
+    let pao = include_str!("../../backend/prefill_auto_open.rs");
+    assert!(pao.contains("crate::hc2m16::wave6_hc_cfg::open_check_cfg_bmax("));
+    // Loaded-model gate inside `w6_open_gate` -> `apply_loaded_gates_tri` (rolled back before Ready).
     let ex = include_str!("../../backend/spec_exec.rs");
     let g = &ex[ex.find("pub(crate) fn w6_open_gate(").unwrap()..];
     let g = &g[..g.find("\n}\n").unwrap()];
-    assert!(g.contains("crate::hc2m16::w6c_open_gate(model, unmet).map_err(RuntimeError::Config)"));
+    assert!(g.contains("super::prefill_auto::apply_loaded_gates_tri(model, unmet, tri)"));
+    assert!(pao.contains("crate::hc2m16::w6c_open_gate(model, unmet)"));
 }
 
 #[test]

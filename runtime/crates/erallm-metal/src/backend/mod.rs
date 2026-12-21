@@ -16,6 +16,7 @@ mod ple_preflight;
 mod ple_preflight_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod ple_schedule_tests;
+pub(crate) mod prefill_auto;
 pub(crate) mod prefix;
 #[cfg(target_os = "macos")]
 mod prefix_io;

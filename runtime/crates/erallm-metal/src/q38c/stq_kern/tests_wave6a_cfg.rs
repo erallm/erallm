@@ -109,11 +109,13 @@ fn wave6a_cfg_propagates_from_open_and_diag_load_is_off() {
         run.contains("w6: crate::wave2::Wave6aCfg,")
             && run.contains("Scr::with_waves(&dev, w2, w3, w6)")
     );
-    // Open path: the `Wave6aCfg` validated by `open_cfg_w6_model` is the one passed to `load_model_with_lm_argmax`.
+    // Open path: the `Wave6aCfg` validated by `open_cfg_w6_model_at` via `resolve_prefill_open` is passed to `load_model_with_lm_argmax`.
+    let pao = include_str!("../../backend/prefill_auto_open.rs");
+    assert!(pao.contains("crate::wave2::open_cfg_w6_model_at("));
     let step = include_str!("../../backend/step_support.rs");
-    assert!(step.contains("let (w2, w6, chunk_m) = crate::wave2::open_cfg_w6_model("));
+    assert!(step.contains("let pf = resolve_prefill_open("));
     assert!(
-        step.contains("crate::run::load_model_with_lm_argmax(")
+        step.contains("crate::run::load_model_with_prefill_tri(")
             && step.contains("lm_argmax_mode")
             && step.contains("w6b.decode")
     );

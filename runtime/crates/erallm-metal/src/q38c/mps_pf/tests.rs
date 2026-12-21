@@ -18,7 +18,7 @@ use super::{
     K_HC_SILU, K_HC_UNPACK, K_HC_UP_MIX, K_K6_POST, K_K6_PRE, K_K6_SMAT, K_K6_UNPACK,
     MPS_PF_KERNELS, MPS_PF_MAX_ALLOC_M, MPS_PF_MIN_M,
 };
-use crate::backend::spec_runtime::{preflight_wave6b_env, ENV_WAVE6_HC_PF};
+use crate::backend::spec_runtime::{preflight_wave6b_env, Tri, ENV_WAVE6_HC_PF};
 use crate::model_cfg::ModelCfg;
 use crate::stq_kern::wave6d_cfg::{Wave6dCfg, ENV_W6D_K6_SMAT};
 use crate::wave2::{Wave2Cfg, Wave6aCfg, ENV_UNPACK_K6, ENV_W6_DENSE_SMEM, WAVE2_OFF, WAVE6A_OFF};
@@ -73,13 +73,16 @@ fn wave6i_preflight_enforces_hc_pf_and_rejects_conflicts() {
     )
     .unwrap());
 
-    // Valid on: HC_PF=1 + MPS_PF=1 + default M2 PF.
+    // Valid on: HC_PF=1 + MPS_PF=1 (and HC_PF unset=Auto + MPS_PF=1) + default M2 PF.
     let cfg =
         preflight_wave6b_env(&lookup(&[(ENV_WAVE6_HC_PF, "1"), (ENV_WAVE6_MPS_PF, "1")])).unwrap();
-    assert!(cfg.hc_pf && cfg.mps_pf);
+    assert_eq!((cfg.hc_pf, cfg.mps_pf), (Tri::On, Tri::On));
+    let auto_hc = preflight_wave6b_env(&lookup(&[(ENV_WAVE6_MPS_PF, "1")])).unwrap();
+    assert_eq!((auto_hc.hc_pf, auto_hc.mps_pf), (Tri::Auto, Tri::On));
 
-    // Missing HC_PF=1 must fail with Config.
-    let err = preflight_wave6b_env(&lookup(&[(ENV_WAVE6_MPS_PF, "1")])).unwrap_err();
+    // Explicit HC_PF=0 + MPS_PF=1 must fail closed with Config.
+    let err = preflight_wave6b_env(&lookup(&[(ENV_WAVE6_HC_PF, "0"), (ENV_WAVE6_MPS_PF, "1")]))
+        .unwrap_err();
     match err {
         RuntimeError::Config(msg) => {
             assert!(
@@ -481,19 +484,19 @@ fn wave6i_msl_structure_offline_compile_and_wiring_invariants() {
     }
 
     // Wiring anchors across backend & q38c.
-    let rt = include_str!("../../backend/spec_runtime.rs");
-    assert!(rt.contains(
-        "crate::mps_pf::preflight_env(get, hc_pf, crate::prefill::prefill_pf_latched())"
-    ));
+    let pa = include_str!("../../backend/prefill_auto.rs");
+    let pao = include_str!("../../backend/prefill_auto_open.rs");
+    assert!(
+        pa.contains("crate::mps_pf::preflight_env(")
+            && pao.contains("crate::mps_pf::open_check_at(")
+    );
     let step = include_str!("../../backend/step_support.rs");
     let lu = &step[step.find("fn load_model_under_lock(").unwrap()
         ..step.find("pub(crate) fn preflight_qsa_env(").unwrap()];
     let at = |s: &str| lu.find(s).unwrap_or_else(|| panic!("missing {s}"));
     assert!(
-        at("METAL_OPEN_LOCK")
-            < at("crate::mps_pf::w6i_open(w6b.mps_pf, hc_pf, &incoming_mcfg, rows, &w2, w6)?;")
-            && at("crate::mps_pf::w6i_open(w6b.mps_pf, hc_pf, &incoming_mcfg, rows, &w2, w6)?;")
-                < at("locked.profile.mark_entering_load(")
+        at("METAL_OPEN_LOCK") < at("resolve_prefill_open(")
+            && at("resolve_prefill_open(") < at("locked.profile.mark_entering_load(")
             && at("let pf_pin = crate::prefill::PrefillMGuard::pin(chunk_m);")
                 < at("verify_loaded_model_and_ple(")
             && at("verify_loaded_model_and_ple(")

@@ -272,7 +272,7 @@ fn wave6e_k6_smat_mtile64_grid_layout_and_bounds() {
     assert_eq!(run.matches("threadgroup_barrier").count(), 2);
     let enc = include_str!("../eng/enc_wave6d.rs");
     assert!(enc.contains("MTLSize::new(W6D_K6_THREADS, 1, 1),"));
-    assert!(enc.contains("p.max_total_threads_per_threadgroup() >= need,"));
+    assert!(enc.contains("p.max_total_threads_per_threadgroup() < need"));
 }
 
 #[test]

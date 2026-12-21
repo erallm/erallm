@@ -26,37 +26,55 @@ pub struct W6Moe {
     pub sc: Buffer,
 }
 
+std::thread_local! {
+    static PREBOUND_W6A: std::cell::RefCell<Option<W6Scr>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Thread-local RAII guard passing a pre-compiled `W6Scr` into `Scr::with_waves` without recompiling.
+pub(crate) struct PreboundW6aGuard;
+
+impl PreboundW6aGuard {
+    pub(crate) fn install(scr: W6Scr) -> Self {
+        PREBOUND_W6A.with(|slot| *slot.borrow_mut() = Some(scr));
+        Self
+    }
+}
+
+impl Drop for PreboundW6aGuard {
+    fn drop(&mut self) {
+        PREBOUND_W6A.with(|slot| {
+            slot.borrow_mut().take();
+        });
+    }
+}
+
 impl W6Scr {
-    /// Compile `wave6a.metal` and allocate the planner for `mo` MoE rows. Panics with an explicit message on an
-    /// unsupported model shape or a non-STQ session (the open path already rejected malformed toggles with `Err`).
-    pub fn new(dev: &Device, w6: &Wave6aCfg, mo: usize) -> W6Scr {
+    /// Fallible `wave6a.metal` compilation and planner allocation for `mo` MoE rows.
+    pub fn try_new(dev: &Device, w6: &Wave6aCfg, mo: usize) -> std::result::Result<W6Scr, String> {
         if !w6.pf_moe2048 && !w6.dense_smem {
-            return W6Scr::default();
+            return Ok(W6Scr::default());
         }
         let cfg = crate::model_cfg::global_cfg();
-        assert!(
-            stq_on(),
-            "ADR-0003 Wave 6A toggles require an STQ (trellis-w15) session"
-        );
-        w6k::w6_validate_shape(cfg).unwrap_or_else(|e| panic!("{e}"));
-        // Last-line guard for the cached `Q38_PREFILL_PF` (`open_cfg_w6` already rejected `=0` with `Err`).
-        assert!(
-            !w6.pf_moe2048 || crate::prefill::prefill_pf_on(),
-            "{ENV_W6_PF_MOE2048}=1 requires the M2 `*_pf` prefill (Q38_PREFILL_PF=0)"
-        );
+        if !stq_on() {
+            return Err("ADR-0003 Wave 6A toggles require an STQ (trellis-w15) session".into());
+        }
+        w6k::w6_validate_shape(cfg)?;
+        if w6.pf_moe2048 && !crate::prefill::prefill_pf_on() {
+            return Err(format!(
+                "{ENV_W6_PF_MOE2048}=1 requires the M2 `*_pf` prefill (Q38_PREFILL_PF=0)"
+            ));
+        }
         let opts = CompileOptions::new();
         opts.set_fast_math_enabled(false);
         let lib = dev
             .new_library_with_source(&crate::stq_kern::wave6a_library_src(cfg), &opts)
-            .unwrap_or_else(|e| panic!("Wave 6A MSL: {e}"));
+            .map_err(|e| format!("Wave 6A MSL: {e}"))?;
         let mut ps = HashMap::new();
         for n in crate::stq_kern::WAVE6A_KERNELS {
-            let f = lib
-                .get_function(n, None)
-                .unwrap_or_else(|e| panic!("{n}: {e}"));
+            let f = lib.get_function(n, None).map_err(|e| format!("{n}: {e}"))?;
             let p = dev
                 .new_compute_pipeline_state_with_function(&f)
-                .unwrap_or_else(|e| panic!("{n}: {e}"));
+                .map_err(|e| format!("{n}: {e}"))?;
             ps.insert(n.to_string(), p);
         }
         let moe = w6.pf_moe2048.then(|| {
@@ -72,7 +90,16 @@ impl W6Scr {
                 sc: zbuf(dev, plan.sc_bytes),
             }
         });
-        W6Scr { moe, ps }
+        Ok(W6Scr { moe, ps })
+    }
+
+    /// Compile `wave6a.metal` and allocate the planner for `mo` MoE rows (reusing any thread-local
+    /// prebound `W6Scr` installed by the tri-state open path).
+    pub fn new(dev: &Device, w6: &Wave6aCfg, mo: usize) -> W6Scr {
+        if let Some(pre) = PREBOUND_W6A.with(|slot| slot.borrow_mut().take()) {
+            return pre;
+        }
+        Self::try_new(dev, w6, mo).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// A compiled Wave 6A pipeline (panics if the library was not compiled for this session).

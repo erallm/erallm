@@ -68,33 +68,45 @@ impl W6gGdnScr {
 }
 
 impl Kern {
-    /// Compile `wave6g_gdn_wy.metal` and bind both kernels when `on`; no-op when off.
-    /// Any compile / shape failure panics inside the loader's `catch_unwind` (never a fallback).
-    pub fn bind_wave6g_gdn(&mut self, dev: &Device, on: bool) {
+    /// Fallible `wave6g_gdn_wy.metal` compilation + TG-limit check (atomic: inserts all pipelines or none).
+    pub fn try_bind_wave6g_gdn(
+        &mut self,
+        dev: &Device,
+        on: bool,
+    ) -> std::result::Result<(), String> {
         if !on {
-            return;
+            return Ok(());
         }
         let cfg = crate::model_cfg::global_cfg();
-        w6g::validate_shape(cfg).unwrap_or_else(|e| panic!("{}=1: {e}", w6g::ENV_W6G_GDN_WY));
+        w6g::validate_shape(cfg).map_err(|e| format!("{}=1: {e}", w6g::ENV_W6G_GDN_WY))?;
         let opts = CompileOptions::new();
         opts.set_fast_math_enabled(false);
         let src = w6g::wave6g_gdn_wy_library_src(cfg);
         let lib = dev
             .new_library_with_source(&src, &opts)
-            .unwrap_or_else(|e| panic!("Wave 6G-1 GDN WY MSL: {e}"));
+            .map_err(|e| format!("Wave 6G-1 GDN WY MSL: {e}"))?;
+        let mut built = Vec::with_capacity(W6G_KERNELS.len());
         for n in W6G_KERNELS {
-            let f = lib
-                .get_function(n, None)
-                .unwrap_or_else(|e| panic!("{n}: {e}"));
+            let f = lib.get_function(n, None).map_err(|e| format!("{n}: {e}"))?;
             let p = dev
                 .new_compute_pipeline_state_with_function(&f)
-                .unwrap_or_else(|e| panic!("{n}: {e}"));
+                .map_err(|e| format!("{n}: {e}"))?;
             let max = p.max_total_threads_per_threadgroup() as usize;
-            assert!(
-                max >= W6G_THREADS,
-                "{n}: max {max} threads/TG < {W6G_THREADS}"
-            );
-            self.ps.insert(n.to_string(), p);
+            if max < W6G_THREADS {
+                return Err(format!("{n}: max {max} threads/TG < {W6G_THREADS}"));
+            }
+            built.push((n.to_string(), p));
         }
+        for (n, p) in built {
+            self.ps.insert(n, p);
+        }
+        Ok(())
+    }
+
+    /// Compile `wave6g_gdn_wy.metal` and bind both kernels when `on`; no-op when off.
+    /// Any compile / shape failure panics inside the loader's `catch_unwind` (never a fallback).
+    pub fn bind_wave6g_gdn(&mut self, dev: &Device, on: bool) {
+        self.try_bind_wave6g_gdn(dev, on)
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 }

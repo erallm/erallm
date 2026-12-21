@@ -45,11 +45,10 @@ impl W6eScr {
 }
 
 impl Kern {
-    /// Compile `wave6e_qsa.metal` and bind both kernels (plus the `_kb` attention copy under `kvb_mtp`); no-op when
-    /// off. A compile / shape failure panics inside the loader's `catch_unwind` (an open `Err`, never a fallback).
-    pub fn bind_wave6e(&mut self, dev: &Device, on: bool) {
+    /// Fallible `wave6e_qsa.metal` compilation + TG-limit check (atomic: inserts all pipelines or none).
+    pub fn try_bind_wave6e(&mut self, dev: &Device, on: bool) -> std::result::Result<(), String> {
         if !on {
-            return;
+            return Ok(());
         }
         let cfg = crate::model_cfg::global_cfg();
         let topk = crate::qsa::topk();
@@ -59,33 +58,46 @@ impl Kern {
             topk,
         )
         .and_then(|()| w6e::validate_ix_shape(cfg))
-        .unwrap_or_else(|e| panic!("{}=1: {e}", w6e::ENV_W6E_QSA_MASKED));
+        .map_err(|e| format!("{}=1: {e}", w6e::ENV_W6E_QSA_MASKED))?;
         let kb = kvb_mtp();
         let opts = CompileOptions::new();
         opts.set_fast_math_enabled(false);
         let src = crate::qsa::wave6e_msl::wave6e_library_src(cfg, topk, kb);
         let lib = dev
             .new_library_with_source(&src, &opts)
-            .unwrap_or_else(|e| panic!("Wave 6E MSL: {e}"));
+            .map_err(|e| format!("Wave 6E MSL: {e}"))?;
         let mut names: Vec<String> = W6E_KERNELS.iter().map(|n| n.to_string()).collect();
         if kb {
             names.push(format!("{W6E_ATTN_KERNEL}_kb"));
         }
+        let mut built = Vec::with_capacity(names.len());
         for n in names {
             let f = lib
                 .get_function(&n, None)
-                .unwrap_or_else(|e| panic!("{n}: {e}"));
+                .map_err(|e| format!("{n}: {e}"))?;
             let p = dev
                 .new_compute_pipeline_state_with_function(&f)
-                .unwrap_or_else(|e| panic!("{n}: {e}"));
+                .map_err(|e| format!("{n}: {e}"))?;
             let need = w6e::required_threads(&n);
-            assert!(
-                p.max_total_threads_per_threadgroup() >= need,
-                "{n}: max {} threads/TG < {need}",
-                p.max_total_threads_per_threadgroup()
-            );
+            if p.max_total_threads_per_threadgroup() < need {
+                return Err(format!(
+                    "{n}: max {} threads/TG < {need}",
+                    p.max_total_threads_per_threadgroup()
+                ));
+            }
+            built.push((n, p));
+        }
+        for (n, p) in built {
             self.ps.insert(n, p);
         }
+        Ok(())
+    }
+
+    /// Compile `wave6e_qsa.metal` and bind both kernels (plus the `_kb` attention copy under `kvb_mtp`); no-op when
+    /// off. A compile / shape failure panics inside the loader's `catch_unwind` (an open `Err`, never a fallback).
+    pub fn bind_wave6e(&mut self, dev: &Device, on: bool) {
+        self.try_bind_wave6e(dev, on)
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 }
 
