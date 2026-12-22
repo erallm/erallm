@@ -123,6 +123,11 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           cargo build --release --locked --bin erallm
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          $deps = (& $dumpbin.FullName /dependents target\release\erallm.exe) | Out-String
+          Write-Host $deps
+          if ($deps -match "(?i)vcruntime140|msvcp140") { throw "unexpected VC++ Redistributable dependency" }
           & .\target\release\erallm.exe --version
           if ($LASTEXITCODE -ne 0) { throw "erallm.exe --version failed" }
           & .\target\release\erallm.exe check format\vectors\minimal_checkpoint --json
@@ -180,9 +185,19 @@ jobs:
         env:
           CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_100,sm_120,compute_120
           NVCC_JOBS: "4"
+          PTXAS_LOG: ${{ github.workspace }}\target\ptxas.log
         run: |
           $ErrorActionPreference = "Stop"
           cargo build --release --locked -p erallm --features cuda --bin erallm
+          if ($LASTEXITCODE -ne 0) { throw "cargo build --features cuda failed" }
+          Select-String -Path $env:PTXAS_LOG -Pattern '^\[erallm-cuda build\] (.+): ([0-9.]+) s$' |
+            Sort-Object { [double]$_.Matches[0].Groups[2].Value } -Descending |
+            Select-Object -First 5 | ForEach-Object { Write-Host $_.Line }
+          $deps = (& dumpbin.exe /dependents target\release\erallm.exe) | Out-String
+          Write-Host $deps
+          if ($deps -match "cudart64_") { throw "unexpected cudart64_*.dll dependency" }
+          if ($deps -match "(?i)vcruntime140|msvcp140") { throw "unexpected VC++ Redistributable dependency" }
+          if ($deps -notmatch "cublas64_12\.dll") { throw "expected delay-loaded cublas64_12.dll" }
           $StrippedPath = ($env:PATH -split ';' | Where-Object { $_ -and ($_ -notlike "$env:CUDA_PATH*") }) -join ';'
           $SavedPath = $env:PATH
           try {
