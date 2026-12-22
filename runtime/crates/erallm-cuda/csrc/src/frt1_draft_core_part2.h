@@ -236,6 +236,8 @@ inline void load_or_build_stq_frt1(const std::string& cache_path, const uint8_t*
       return;
     }
   }
+#else
+  if (path_ok) dir_errno = ENOSYS;
 #endif
 
   build_stq_frt1_cpu_parallel(tr_bytes, suh_f16, svh_f16, d, v, out_p4, out_sc);

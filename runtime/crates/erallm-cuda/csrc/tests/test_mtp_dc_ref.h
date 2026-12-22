@@ -171,7 +171,7 @@ inline bool test_dc_gdn_exact_rollback() {
     }
     const float q_inv = (1.0f / std::sqrt(q2 + 1e-6f)) * (1.0f / std::sqrt(static_cast<float>(DK)));
     const float k_inv = 1.0f / std::sqrt(k2 + 1e-6f);
-    float q[DK], k[DK];
+    std::vector<float> q(DK), k(DK);
     for (uint32_t i = 0u; i < DK; ++i) {
       q[i] = co[i] * q_inv;
       k[i] = co[DK + i] * k_inv;
@@ -289,7 +289,7 @@ inline bool test_dc_gdn_exact_rollback() {
           const float q_inv =
               (1.0f / std::sqrt(q2s + 1e-6f)) * (1.0f / std::sqrt(static_cast<float>(DK)));
           const float k_inv = 1.0f / std::sqrt(k2s + 1e-6f);
-          float q[DK], k[DK];
+          std::vector<float> q(DK), k(DK);
           for (uint32_t i = 0u; i < DK; ++i) {
             q[i] = co[t][i] * q_inv;
             k[i] = co[t][DK + i] * k_inv;

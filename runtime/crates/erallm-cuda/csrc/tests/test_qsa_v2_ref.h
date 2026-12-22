@@ -118,32 +118,29 @@ inline bool emu_radix_select(const float* s, uint32_t n, uint32_t pick,
       const uint32_t k = (idx < n) ? qsa_score_to_ordered_u32(s[idx]) : 0u;
       if (idx < n && k == thresh) eq_ball[t >> 5u] |= 1u << (t & 31u);
     }
+    auto popcnt = [](uint32_t x) noexcept -> uint32_t {
+      x -= (x >> 1u) & 0x55555555u;
+      x = (x & 0x33333333u) + ((x >> 2u) & 0x33333333u);
+      return (((x + (x >> 4u)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24u;
+    };
     uint32_t eq_tot = 0u, take_tot = 0u;
-    for (uint32_t w = 0u; w < 8u; ++w)
-      eq_tot += static_cast<uint32_t>(__builtin_popcount(eq_ball[w]));
+    for (uint32_t w = 0u; w < 8u; ++w) eq_tot += popcnt(eq_ball[w]);
     for (uint32_t t = 0u; t < 256u; ++t) {
       const uint32_t w = t >> 5u, lane = t & 31u, idx = base + t;
       const uint32_t k = (idx < n) ? qsa_score_to_ordered_u32(s[idx]) : 0u;
       uint32_t eq_before = 0u;
-      for (uint32_t v = 0u; v < w; ++v)
-        eq_before += static_cast<uint32_t>(__builtin_popcount(eq_ball[v]));
-      const uint32_t rank =
-          eq_seen + eq_before +
-          static_cast<uint32_t>(__builtin_popcount(eq_ball[w] & ((1u << lane) - 1u)));
+      for (uint32_t v = 0u; v < w; ++v) eq_before += popcnt(eq_ball[v]);
+      const uint32_t rank = eq_seen + eq_before + popcnt(eq_ball[w] & ((1u << lane) - 1u));
       take[t] = (idx < n) && (k > thresh || (k == thresh && rank < eq_quota));
       if (take[t]) take_ball[w] |= 1u << lane;
     }
-    for (uint32_t w = 0u; w < 8u; ++w)
-      take_tot += static_cast<uint32_t>(__builtin_popcount(take_ball[w]));
+    for (uint32_t w = 0u; w < 8u; ++w) take_tot += popcnt(take_ball[w]);
     for (uint32_t t = 0u; t < 256u; ++t) {
       if (!take[t]) continue;
       const uint32_t w = t >> 5u, lane = t & 31u;
       uint32_t before = 0u;
-      for (uint32_t v = 0u; v < w; ++v)
-        before += static_cast<uint32_t>(__builtin_popcount(take_ball[v]));
-      const uint32_t slot =
-          out_cnt + before +
-          static_cast<uint32_t>(__builtin_popcount(take_ball[w] & ((1u << lane) - 1u)));
+      for (uint32_t v = 0u; v < w; ++v) before += popcnt(take_ball[v]);
+      const uint32_t slot = out_cnt + before + popcnt(take_ball[w] & ((1u << lane) - 1u));
       V2_CHECK(slot < pick && out[slot] == 0xFFFFFFFFu);
       out[slot] = base + t;
     }

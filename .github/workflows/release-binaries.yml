@@ -1,6 +1,6 @@
-# Build and attach verified prebuilt `erallm` CLI tarballs + SHA-256 checksums to GitHub Releases.
+# Build and attach verified prebuilt `erallm` CLI archives + SHA-256 checksums to GitHub Releases.
 # Uses 100% GitHub-hosted 0-GPU runners (ADR-0005).
-# - Tag push `vX.Y.Z`: validates lockstep version, builds 3 targets, uploads tarballs + SHA256SUMS.txt.
+# - Tag push `vX.Y.Z`: validates lockstep version, builds Unix tarballs + Windows zips, uploads archives + SHA256SUMS.txt.
 # - workflow_dispatch: runs preflight and target builds without creating a GitHub Release.
 name: Release Binaries
 
@@ -106,9 +106,141 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  build-windows-nocuda:
+    name: build (x86_64-pc-windows-msvc-nocuda)
+    needs: [preflight]
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.98.1"
+      - name: Build release erallm.exe (nocuda) and run 0-GPU smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --locked --bin erallm
+          & .\target\release\erallm.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "erallm.exe --version failed" }
+          & .\target\release\erallm.exe check format\vectors\minimal_checkpoint --json
+          if ($LASTEXITCODE -ne 0) { throw "erallm.exe check failed" }
+      - name: Package zip and SHA-256 checksum
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkg = "erallm-v$($env:VERSION)-x86_64-pc-windows-msvc-nocuda"
+          $stage = "target\release-pkg\$pkg"
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage, "dist" | Out-Null
+          Copy-Item target\release\erallm.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md -Destination $stage
+          $zip = "dist\$pkg.zip"
+          if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+          Push-Location target\release-pkg
+          & 7z a -tzip "..\..\$zip" $pkg | Out-Null
+          $rc = $LASTEXITCODE
+          Pop-Location
+          if ($rc -ne 0) { throw "7z failed creating $zip (exit=$rc)" }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          $line = "$hash  $pkg.zip`n"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "$zip.sha256"), $line, [System.Text.UTF8Encoding]::new($false))
+          Write-Host $line.TrimEnd()
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-x86_64-pc-windows-msvc-nocuda
+          path: dist/*
+          if-no-files-found: error
+
+  build-windows-cuda:
+    name: build (x86_64-pc-windows-msvc-cuda12)
+    needs: [preflight]
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.98.1"
+      - name: Cache minimal CUDA 12.8.1 Windows redist toolkit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:\cuda\v12.8
+          key: win-cuda-12.8.1-redist-v2
+      - name: Provision CUDA 12.8.1 redist toolkit and MSVC x64 environment
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_cuda.ps1 -InstallDir C:\cuda\v12.8
+      - name: Build multi-arch CUDA 12.8 erallm.exe and run stripped-PATH smoke test
+        shell: pwsh
+        env:
+          CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_100,sm_120,compute_120
+          NVCC_JOBS: "4"
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --locked -p erallm --features cuda --bin erallm
+          $StrippedPath = ($env:PATH -split ';' | Where-Object { $_ -and ($_ -notlike "$env:CUDA_PATH*") }) -join ';'
+          $SavedPath = $env:PATH
+          try {
+            $env:PATH = $StrippedPath
+            & .\target\release\erallm.exe --version
+            if ($LASTEXITCODE -ne 0) { throw "erallm.exe --version failed without CUDA_PATH on PATH" }
+            & .\target\release\erallm.exe check format\vectors\minimal_checkpoint --json
+            if ($LASTEXITCODE -ne 0) { throw "erallm.exe check failed without CUDA_PATH on PATH" }
+          } finally {
+            $env:PATH = $SavedPath
+          }
+      - name: Package Windows CUDA binary zip and companion CUDA 12 runtime DLL zip
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkg = "erallm-v$($env:VERSION)-x86_64-pc-windows-msvc-cuda12"
+          $rtPkg = "$pkg-runtime"
+          $stage = "target\release-pkg\$pkg"
+          $rtStage = "target\release-pkg\$rtPkg"
+          foreach ($d in @($stage, $rtStage)) {
+            if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force }
+          }
+          New-Item -ItemType Directory -Force -Path $stage, $rtStage, "dist" | Out-Null
+          Copy-Item target\release\erallm.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md -Destination $stage
+          Copy-Item (Join-Path $env:CUDA_PATH "bin\cublas64_12.dll"), (Join-Path $env:CUDA_PATH "bin\cublasLt64_12.dll") -Destination $rtStage
+          $eula = Join-Path $env:CUDA_PATH "NVIDIA_CUDA_EULA.txt"
+          if (-not (Test-Path -LiteralPath $eula)) {
+            throw "Required NVIDIA_CUDA_EULA.txt missing at $eula"
+          }
+          Copy-Item -LiteralPath $eula -Destination $rtStage
+          foreach ($name in @($pkg, $rtPkg)) {
+            $zip = "dist\$name.zip"
+            if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+            Push-Location target\release-pkg
+            if ($name -eq $rtPkg) {
+              & 7z a -tzip "..\..\$zip" ".\$name\*" | Out-Null
+            } else {
+              & 7z a -tzip "..\..\$zip" $name | Out-Null
+            }
+            $rc = $LASTEXITCODE
+            Pop-Location
+            if ($rc -ne 0) { throw "7z failed creating $zip (exit=$rc)" }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+            $line = "$hash  $name.zip`n"
+            [System.IO.File]::WriteAllText((Join-Path (Get-Location) "$zip.sha256"), $line, [System.Text.UTF8Encoding]::new($false))
+            Write-Host $line.TrimEnd()
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-x86_64-pc-windows-msvc-cuda12
+          path: dist/*
+          if-no-files-found: error
+
   publish:
     name: publish GitHub Release assets
-    needs: [preflight, build]
+    needs: [preflight, build, build-windows-nocuda, build-windows-cuda]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -132,8 +264,8 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
-          (cd dist && sha256sum -c erallm-*.tar.gz.sha256)
-          (cd dist && sha256sum erallm-*.tar.gz > SHA256SUMS.txt)
+          (cd dist && sha256sum -c erallm-*.tar.gz.sha256 erallm-*.zip.sha256)
+          (cd dist && sha256sum erallm-*.tar.gz erallm-*.zip > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
           cat > dist/RELEASE_NOTES.md <<EOF
           ## Prebuilt binaries
@@ -143,6 +275,9 @@ jobs:
           | \`erallm-v${VERSION}-aarch64-apple-darwin.tar.gz\` | macOS Apple Silicon (arm64) | Metal, mock |
           | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-nocuda.tar.gz\` | Linux x86_64 (0-GPU / check only) | mock (no CUDA) |
           | \`erallm-v${VERSION}-aarch64-unknown-linux-gnu-nocuda.tar.gz\` | Linux aarch64 (0-GPU / check only) | mock (no CUDA) |
+          | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-nocuda.zip\` | Windows x64 (0-GPU / check only) | mock (no CUDA) |
+          | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12.zip\` | Windows x64 NVIDIA CUDA 12.8 (\`sm_80/86/89/90/100/120\` + \`compute_120\` PTX) | CUDA, mock |
+          | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12-runtime.zip\` | Companion NVIDIA cuBLAS 12.8 DLLs (for systems without CUDA 12 Toolkit) | \`cublas64_12.dll\`, \`cublasLt64_12.dll\` |
 
           ### Install on Apple Silicon (Metal)
 
@@ -153,9 +288,22 @@ jobs:
           ./erallm-v${VERSION}-aarch64-apple-darwin/erallm --version
           \`\`\`
 
+          ### Install on Windows x64 (NVIDIA CUDA 12)
+
+          Requires an NVIDIA GPU and an up-to-date NVIDIA Display Driver (CUDA 12.8 compatible). \`cudart_static\` is linked into \`erallm.exe\` and \`cublas64_12.dll\` is delay-loaded; if you do not have the CUDA 12 Toolkit installed, extract the companion \`-cuda12-runtime.zip\` into the same directory as \`erallm.exe\`:
+
+          \`\`\`powershell
+          Invoke-WebRequest "https://github.com/erallm/erallm/releases/download/${TAG}/erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12.zip" -OutFile erallm-win-cuda12.zip
+          Expand-Archive erallm-win-cuda12.zip -DestinationPath .
+          # Optional if CUDA 12 Toolkit is not installed:
+          Invoke-WebRequest "https://github.com/erallm/erallm/releases/download/${TAG}/erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12-runtime.zip" -OutFile erallm-win-cuda12-runtime.zip
+          Expand-Archive erallm-win-cuda12-runtime.zip -DestinationPath "erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12" -Force
+          .\erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12\erallm.exe --version
+          \`\`\`
+
           ### Install on Linux NVIDIA CUDA
 
-          Prebuilt Linux tarballs in this release are 0-GPU (\`-nocuda\`). For NVIDIA CUDA inference, install with \`--features cuda\` (set \`CUDA_ARCH=sm_XX\` for GPUs other than RTX 4090 / \`sm_89\`):
+          Prebuilt Linux tarballs in this release are 0-GPU (\`-nocuda\`). For NVIDIA CUDA inference, install with \`--features cuda\` (set \`CUDA_ARCH=sm_XX\` or comma-separated \`sm_80,sm_86,sm_89,sm_90,sm_100,sm_120,compute_120\` for GPUs other than RTX 4090 / \`sm_89\`):
 
           \`\`\`bash
           cargo install --locked erallm --features cuda
@@ -165,9 +313,9 @@ jobs:
           Before promoting this tag out of pre-release, attach or link the archived RTX 4090 (CUDA) and Apple Silicon (Metal, 0-ULP shader manifest) device gate receipts verified via \`.agents/skills/device-release-gates/SKILL.md\`.
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/erallm-*.tar.gz dist/SHA256SUMS.txt --clobber
+            gh release upload "$TAG" dist/erallm-*.tar.gz dist/erallm-*.zip dist/SHA256SUMS.txt --clobber
           else
-            gh release create "$TAG" dist/erallm-*.tar.gz dist/SHA256SUMS.txt \
+            gh release create "$TAG" dist/erallm-*.tar.gz dist/erallm-*.zip dist/SHA256SUMS.txt \
               --title "$TAG" \
               --notes-file dist/RELEASE_NOTES.md \
               --generate-notes

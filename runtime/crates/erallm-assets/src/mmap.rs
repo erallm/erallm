@@ -1,7 +1,8 @@
-//! Isolated `unsafe` memory-mapping wrapper and OS page-cache hints (`POSIX_FADV_DONTNEED` on Linux).
+//! Isolated `unsafe` memory-mapping wrapper and OS page-cache hints (`POSIX_FADV_DONTNEED` on
+//! Linux, `FILE_FLAG_RANDOM_ACCESS` on Windows NTFS for large random-access PLE tables).
 #![allow(unsafe_code)]
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::ops::Deref;
 use std::path::Path;
@@ -9,6 +10,11 @@ use std::path::Path;
 #[cfg(unix)]
 use memmap2::Advice;
 use memmap2::Mmap;
+
+/// Win32 `FILE_FLAG_RANDOM_ACCESS` (`0x1000_0000`) suppresses speculative Cache Manager read-ahead
+/// on multi-gigabyte NTFS `ple_table.bin` mappings.
+#[cfg(windows)]
+const WIN32_FILE_FLAG_RANDOM_ACCESS: u32 = 0x1000_0000;
 
 /// Read-only memory-mapped file with explicit OS page-cache advisory helpers.
 #[derive(Debug)]
@@ -35,6 +41,25 @@ impl MmapFile {
         // SAFETY: forwarded to the caller by this function's `# Safety` contract.
         let mmap = unsafe { Mmap::map(&file)? };
         Ok(Self { mmap, file })
+    }
+
+    /// Open and read-only memory-map `path` optimized for random page lookups.
+    ///
+    /// On Windows NTFS, sets `FILE_FLAG_RANDOM_ACCESS` at open time to suppress sequential
+    /// Cache Manager read-ahead on multi-gigabyte `ple_table.bin` tables. On Unix, maps the file
+    /// and applies `MADV_RANDOM`.
+    ///
+    /// # Safety
+    ///
+    /// Identical to [`Self::open`]: no process may truncate or mutate the mapped file while this
+    /// mapping (or any slice borrowed from it) remains alive.
+    pub unsafe fn open_random(path: &Path) -> io::Result<Self> {
+        let file = open_file_random(path)?;
+        // SAFETY: forwarded to the caller by this function's `# Safety` contract.
+        let mmap = unsafe { Mmap::map(&file)? };
+        let mapped = Self { mmap, file };
+        let _ = mapped.advise_random();
+        Ok(mapped)
     }
 
     /// Borrow the underlying mapped byte slice.
@@ -117,8 +142,62 @@ pub fn advise_dontneed(file: &File, offset: u64, len: u64) -> io::Result<()> {
     }
 }
 
-/// Portable no-op on non-Linux targets (macOS uses unified memory / `F_NOCACHE`).
+/// Portable no-op on non-Linux targets (macOS uses unified memory / `F_NOCACHE`; Windows
+/// releases section views when [`MmapFile`] drops).
 #[cfg(not(target_os = "linux"))]
 pub fn advise_dontneed(_file: &File, _offset: u64, _len: u64) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(windows)]
+fn open_file_random(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(WIN32_FILE_FLAG_RANDOM_ACCESS)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_file_random(path: &Path) -> io::Result<File> {
+    OpenOptions::new().read(true).open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn scratch_file(tag: &str) -> std::path::PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../target/ref_audit/mmap_tests");
+        fs::create_dir_all(&dir).expect("create mmap test dir");
+        dir.join(format!(
+            "{tag}_{}_{}.bin",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[test]
+    fn open_and_open_random_map_multi_page_file() {
+        let path = scratch_file("random_hint");
+        let payload: Vec<u8> = (0..(16 * 4096)).map(|i| (i % 251) as u8).collect();
+        fs::write(&path, &payload).expect("write test payload");
+
+        {
+            // SAFETY: file is immutable for the lifetime of both mappings below.
+            let regular = unsafe { MmapFile::open(&path) }.expect("open mmap");
+            assert_eq!(regular.as_bytes(), payload.as_slice());
+            let random = unsafe { MmapFile::open_random(&path) }.expect("open_random mmap");
+            assert_eq!(random.as_bytes(), payload.as_slice());
+            random.warm_random_access();
+            random.release();
+        }
+
+        let _ = fs::remove_file(&path);
+    }
 }

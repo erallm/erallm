@@ -21,16 +21,76 @@ pub fn compile_order(sources: &[PathBuf]) -> Vec<usize> {
     order
 }
 
+fn valid_arch_suffix(suffix: &str) -> bool {
+    let n_digits = suffix.chars().take_while(char::is_ascii_digit).count();
+    let tail = &suffix[n_digits..];
+    n_digits >= 2 && (tail.is_empty() || matches!(tail, "a" | "f"))
+}
+
+/// Convert `CUDA_ARCH` into `nvcc` architecture flags.
+///
+/// A single target (e.g. `sm_89`, `sm_75`, `native`) emits `-arch=<target>` verbatim.
+/// A comma- or semicolon-separated list (e.g. `sm_80,sm_86,sm_89,sm_90,sm_120,compute_120`)
+/// emits explicit `-gencode=arch=compute_XX,code=...` fatbin flags.
+pub fn arch_flags(arch: &str) -> Vec<String> {
+    let trimmed = arch.trim();
+    assert!(!trimmed.is_empty(), "CUDA_ARCH must not be empty");
+    if !trimmed.contains([',', ';']) {
+        return vec![format!("-arch={trimmed}")];
+    }
+    let mut flags = Vec::new();
+    for raw in trimmed.split([',', ';']) {
+        let tok = raw.trim();
+        assert!(
+            !tok.is_empty(),
+            "CUDA_ARCH `{arch}` contains an empty entry"
+        );
+        if let Some(suffix) = tok.strip_prefix("sm_") {
+            assert!(
+                valid_arch_suffix(suffix),
+                "invalid CUDA_ARCH target `{tok}` (expected `sm_XX[a|f]`)"
+            );
+            flags.push(format!("-gencode=arch=compute_{suffix},code={tok}"));
+        } else if let Some(suffix) = tok.strip_prefix("compute_") {
+            assert!(
+                valid_arch_suffix(suffix),
+                "invalid CUDA_ARCH target `{tok}` (expected `compute_XX[a|f]`)"
+            );
+            flags.push(format!("-gencode=arch={tok},code={tok}"));
+        } else {
+            panic!(
+                "unsupported multi-arch CUDA_ARCH entry `{tok}` (expected `sm_XX` or `compute_XX`)"
+            );
+        }
+    }
+    assert!(!flags.is_empty(), "CUDA_ARCH must list at least one target");
+    flags
+}
+
 // Digitless targets rely on the device-pass guards and runtime capability probes.
+// For multi-arch fatbins, enable SM80+ MMA if any listed target is digitless or >= sm_80.
 pub fn mma(arch: &str, requested: Option<&str>) -> bool {
     match requested {
         Some("0") => false,
         Some("1") => true,
-        Some("") | None => {
-            let digits: String = arch.chars().filter(char::is_ascii_digit).collect();
-            !matches!(digits.parse::<u32>(), Ok(sm) if sm < 80)
-        }
+        Some("") | None => arch
+            .split([',', ';'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .any(|tok| {
+                let digits: String = tok.chars().filter(char::is_ascii_digit).collect();
+                !matches!(digits.parse::<u32>(), Ok(sm) if sm < 80)
+            }),
         _ => panic!("ERALLM_GDN_CHUNK_WY_MMA_ENABLED must be 0 or 1"),
+    }
+}
+
+/// Host C++ flags passed to `cl.exe` via `nvcc -Xcompiler=...` matching Rust's selected CRT.
+pub fn msvc_host_compiler_flags(crt_static: bool) -> &'static str {
+    if crt_static {
+        "/MT,/EHsc,/fp:precise,/utf-8,/bigobj"
+    } else {
+        "/MD,/EHsc,/fp:precise,/utf-8,/bigobj"
     }
 }
 
@@ -43,4 +103,73 @@ pub fn lib_dirs(root: &Path, arch: &str, msvc: bool) -> Vec<PathBuf> {
         root.join("lib64"),
         root.join(format!("targets/{target}-linux/lib")),
     ]
+}
+
+/// Prefer `cudart_static.lib` on MSVC so `erallm.exe` needs no `cudart64_*.dll` at startup.
+pub fn cudart_link_lib(search_lib_dirs: &[PathBuf], msvc: bool) -> (&'static str, &'static str) {
+    if msvc
+        && search_lib_dirs
+            .iter()
+            .any(|dir| dir.join("cudart_static.lib").is_file())
+    {
+        ("static", "cudart_static")
+    } else {
+        ("dylib", "cudart")
+    }
+}
+
+fn find_cublas_dll_in_root(root: &Path) -> Option<String> {
+    let mut matches = Vec::new();
+    for rel in ["bin", "bin/x64"] {
+        let dir = root.join(rel);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.path().is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            if let Some(rest) = lower
+                .strip_prefix("cublas64_")
+                .and_then(|s| s.strip_suffix(".dll"))
+            {
+                if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                    matches.push(name);
+                }
+            }
+        }
+    }
+    matches.sort();
+    matches.pop()
+}
+
+/// Extract the major version from a `cublas64_<major>.dll` filename.
+pub fn cublas_dll_major(dll_name: &str) -> Option<u32> {
+    let lower = dll_name.to_ascii_lowercase();
+    let digits = lower
+        .strip_prefix("cublas64_")
+        .and_then(|s| s.strip_suffix(".dll"))?;
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+/// Discover the runtime `cublas64_<major>.dll` matching the first Toolkit root that supplies
+/// `cublas.lib` in linker search order (falls back to the first root containing `cublas64_*.dll`).
+pub fn find_cublas_dll(roots: &[PathBuf], arch: &str, msvc: bool) -> Option<String> {
+    if msvc {
+        if let Some(selected) = roots.iter().find(|root| {
+            lib_dirs(root, arch, true)
+                .iter()
+                .any(|dir| dir.join("cublas.lib").is_file())
+        }) {
+            return find_cublas_dll_in_root(selected);
+        }
+    }
+    roots.iter().find_map(|root| find_cublas_dll_in_root(root))
 }

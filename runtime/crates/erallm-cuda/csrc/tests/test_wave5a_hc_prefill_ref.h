@@ -359,7 +359,11 @@ inline bool test_swizzle_banks() {
           }
         }
       }
-      W5_CHECK(__builtin_popcount(mask) == 16);
+      uint32_t m = mask;
+      m -= (m >> 1u) & 0x55555555u;
+      m = (m & 0x33333333u) + ((m >> 2u) & 0x33333333u);
+      const uint32_t bits = (((m + (m >> 4u)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24u;
+      W5_CHECK(bits == 16u);
       W5_CHECK((pair_mask & mask) == 0u);
       pair_mask |= mask;
     }

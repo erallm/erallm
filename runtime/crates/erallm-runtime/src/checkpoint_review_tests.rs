@@ -5,9 +5,9 @@
 use std::fs;
 use std::sync::Arc;
 
-use crate::checkpoint::{
-    open_manifest, read_root_file, reconcile_ple_weight_scale, CheckpointConfig,
-};
+#[cfg(unix)]
+use crate::checkpoint::read_root_file;
+use crate::checkpoint::{open_manifest, reconcile_ple_weight_scale, CheckpointConfig};
 use crate::fixtures::{
     cleanup, minimal_checkpoint, qwen4_checkpoint, read_manifest, write_manifest,
 };
