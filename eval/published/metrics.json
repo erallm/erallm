@@ -16,7 +16,7 @@
     "public_ci_method": "ci95_c92 (92-chunk 95% stratified paired bootstrap)",
     "chat_items": 152,
     "chat_response_tokens": 330812,
-    "chat_metric": "equal-weighted macro average across S1024/S2048/S8192 strata",
+    "chat_metric": "equal-weighted macro average across four task strata (think_long, think_short, cot_nothink, ifeval)",
     "cross_gpu_parity_anchors": {
       "udq4_t4_vs_rtx4090": {
         "pub_kl_diff": 3.36e-05,

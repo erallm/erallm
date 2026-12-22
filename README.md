@@ -90,14 +90,14 @@ erallm run erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw   # native built-in Hub downlo
 <details>
 <summary><b>Full measured tables</b></summary>
 
-Base model `Qwen/Qwen4-35B-A3B`, 56,376,690,595 parameters. Every row below uses the same matched full-vocabulary FP64 KL protocol against `base_fp32` (`TF32=off`, Hard Top-8) on Public 530k (`1,038` blocks, `530,418` tokens, `ci95_c92` 92-chunk 95% bootstrap CIs) and Chat 152i macro (`330,812` response tokens across `S1024/S2048/S8192`).
+Base model `Qwen/Qwen4-35B-A3B`, 56,376,690,595 parameters. Every row below uses the same matched full-vocabulary FP64 KL protocol against `base_fp32` (`TF32=off`, Hard Top-8) on Public 530k (`1,038` blocks, `530,418` tokens, `ci95_c92` 92-chunk 95% bootstrap CIs) and Chat 152i macro (`330,812` response tokens across four task strata: `think_long`, `think_short`, `cot_nothink`, `ifeval`).
 
 | Checkpoint | Rate (measured) | Disk GiB | Non-PLE GiB | Public 530k KL | Chat 152i macro KL | Relative comparison |
 |---|---:|---:|---:|---:|---:|---|
 | **EraLLM 3.3bpw** | 3.3030 | **21.70** | 14.38 | **0.082364** | **0.069777** | vs GGUF Q4_K_M: -12.0% Public KL, -18.7% Chat macro, -11.84 GiB (-13.04 GiB w/ MTP) |
 | **EraLLM 4.2bpw** | 4.2401 | **27.85** | 18.14 | **0.047462** | **0.035512** | vs UD-Q3_K_XL: -35.8% Public, -34.7% Chat, -0.91 GiB; vs UD-Q4_K_XL: -5.2% Public, +6.5% Chat, -5.91 GiB; vs EXL3 4.17: -16.0% Public, -7.6% Chat, -10.43 GiB |
 | **EraLLM 5.1bpw** | 5.0988 | **33.48** | 21.39 | **0.033720** | **0.024894** | vs UD-Q4_K_XL: -32.6% Public KL, -25.4% Chat macro, -0.27 GiB; vs EXL3 4.17: -40.3% Public, -35.3% Chat, -4.80 GiB |
-| **EraLLM 6.1bpw** | 6.1430 | **40.33** | 25.86 | **0.026333** | **0.017965** | vs UD-Q6_K_XL: -10.9% Public, -12.7% Chat, -8.30 GiB; vs EXL3 6.08: -5.4% Public, Chat tie, -5.72 GiB; vs GGUF Q8_0: -3.2% Public, Chat tie, -15.54 GiB |
+| **EraLLM 6.1bpw** | 6.1430 | **40.33** | 25.86 | **0.026333** | **0.017965** | vs UD-Q6_K_XL: -10.9% Public, -12.7% Chat, -8.29 GiB; vs EXL3 6.08: -5.4% Public, Chat tie, -5.72 GiB; vs GGUF Q8_0: -3.2% Public, Chat tie, -15.54 GiB |
 | GGUF Q2_K | | 25.95 | | 0.240409 | 0.183022 | |
 | GGUF Q4_K_M | | 33.54 | | 0.093589 | 0.085815 | 34.74 GiB w/ MTP sidecar |
 | GGUF Q8_0 | | 55.87 | | 0.027190 | 0.017840 | |
@@ -135,7 +135,7 @@ RTX 4090: `erallm v0.2.0` (`3bac096`, driver 610.57.04), 40-layer zero-offload n
 <details>
 <summary><b>Methodology and reproduction boundaries</b></summary>
 
-- **Fidelity:** full-vocabulary FP64 KL divergence against the FP32-evaluated BF16 teacher (`base_fp32`, `TF32=off`) under Hard Top-8 routing on Public 530k (`1,038` blocks / `530,418` tokens, `ci95_c92`) and Chat 152i macro (`330,812` response tokens across `S1024/S2048/S8192`). Historical v1 top-256 measurements (`ce52126f`, `6931dcaa`) are archived separately in [eval/published/legacy_v1_metrics.json](eval/published/legacy_v1_metrics.json) and never mixed with v2 full-vocab numbers.
+- **Fidelity:** full-vocabulary FP64 KL divergence against the FP32-evaluated BF16 teacher (`base_fp32`, `TF32=off`) under Hard Top-8 routing on Public 530k (`1,038` blocks / `530,418` tokens, `ci95_c92`) and Chat 152i macro (`330,812` response tokens across four task strata: `think_long`, `think_short`, `cot_nothink`, `ifeval`). Historical v1 top-256 measurements (`ce52126f`, `6931dcaa`) are archived separately in [eval/published/legacy_v1_metrics.json](eval/published/legacy_v1_metrics.json) and never mixed with v2 full-vocab numbers.
 - **Rate and disk:** `<X.Y>bpw` = `8 * (shard bytes + PLE bytes) / 56,376,690,595`. Disk GiB counts the full directory including manifest and tokenizer assets. Non-PLE GiB excludes the PLE table.
 - **Published v2 checkpoints:** `3.3bpw` (`efee59b2`), `4.2bpw` (`fc16d853`), `5.1bpw` (`a7cb3b23`), and `6.1bpw` (`78351087`) are locked with verified Hugging Face revisions and full 64-hex manifest SHA-256s in [eval/published/checkpoints.json](eval/published/checkpoints.json). All four use `norm_convention = "zero_centred"` and require `erallm >= v0.1.5`.
 - **Not measured yet:** full-suite task accuracy (`EvalScope 1.15.1`), Apple Silicon Metal timing and RSS on v2 exports, and any GPU other than RTX 4090 and M4 Max.

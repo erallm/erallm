@@ -52,10 +52,12 @@ const P = {
   q8_0: { name: "GGUF Q8_0", short: "Q8_0", fam: "ggml", disk: 55.87, nonple: null, kl: 0.02719, chat: 0.01784 },
 };
 const BF16 = { disk: 105.84, nonple: 67.69, ple: 38.15 };
+// nvidia-smi capacity the RTX 4090 reports (tkt002_rtx4090_v020_5p1_bench_receipt.json).
+const RTX_CAP_MIB = 24564;
 const RTX = {
   e33: { pre512: 11471.7, pre4k: 12567.1, text512: 216.0, code512: 215.5, text4k: 206.7, vram512: 15.62, vram4k: 15.94 },
   e42: { pre512: 11159.8, pre4k: 12533.2, text512: 213.7, code512: 213.1, text4k: 203.7, vram512: 19.11, vram4k: 19.43 },
-  e51: { pre512: 8284.5, pre4k: 9984.0, text512: 146.0, code512: 146.7, text4k: 142.5, vram512: 22.61, vram4k: 22.94 },
+  e51: { pre512: 8284.5, pre4k: 9984.0, text512: 146.0, code512: 146.7, text4k: 142.5, vram512: 22.61, vram4k: 22.94, vram4kMib: 23488 },
 };
 const M4 = [["Decode vs llama.cpp, MTP on", 1.82], ["Decode vs mlx, MTP on", 1.68], ["4K end-to-end vs llama.cpp", 1.27], ["Decode vs llama.cpp, MTP off", 1.19], ["4K end-to-end vs mlx", 1.08]];
 const FAMS = ["era", "ud", "exl3", "ista", "ggml"];
@@ -234,11 +236,11 @@ function pareto() {
   const W = 1600, H = 900;
   let s = legend(56, 826);
   s += paretoPanel(56, 148, 735, 650, "kl", "Public 530k · token mean", "530,418 tokens", { lead: "All 17 baselines dominated", rest: "5.1bpw −32.6% vs UD-Q4_K_XL at iso-disk", tone: "ink" });
-  s += paretoPanel(809, 148, 735, 650, "chat", "Chat 152i · macro KL", "152 items · S1024/S2048/S8192", { lead: "4.2bpw +6.5% vs UD-Q4_K_XL", rest: "UD-Q5_K_XL and Q8_0 stay on the frontier", tone: "warn" });
+  s += paretoPanel(809, 148, 735, 650, "chat", "Chat 152i · macro KL", "152 items · 4 task strata", { lead: "4.2bpw +6.5% vs UD-Q4_K_XL", rest: "UD-Q5_K_XL and Q8_0 stay on the frontier", tone: "warn" });
   return { svg: `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="position:absolute;left:0;top:0">${s}</svg>`,
     eb: "EraLLM · Qwen4-35B-A3B · v2 metrics", h1: "EraLLM holds the whole Public 530k frontier against 17 matched baselines",
     sub: "Disk footprint vs full-vocab FP64 KL to base_fp32 (TF32=off, hard top-8). Four EraLLM v2 exports, 17 baselines from four families. Lower-left is better.",
-    foot: `Teacher base_fp32: BF16 weights evaluated in FP32. Public 530k: 1,038 × 512 tokens, token mean. Chat 152i: 330,812 response tokens, equal-weighted macro over S1024/S2048/S8192. On Chat 152i, UD-Q5_K_XL and Q8_0 stay on the frontier; 6.1bpw ties Q8_0 and ExLlamaV3 6.08bpw within the 95% CI. Cross-GPU parity: T4 and L4 re-scores within 3.96e-5 of RTX 4090. Metrics ${DATE}.` };
+    foot: `Teacher base_fp32: BF16 weights evaluated in FP32. Public 530k: 1,038 × 512 tokens, token mean. Chat 152i: 330,812 response tokens, equal-weighted macro over 4 task strata (think_long, think_short, cot_nothink, ifeval). On Chat 152i, UD-Q5_K_XL and Q8_0 stay on the frontier; 6.1bpw ties Q8_0 and ExLlamaV3 6.08bpw within the 95% CI. Cross-GPU parity: T4 and L4 re-scores within 3.96e-5 of RTX 4090. Metrics ${DATE}.` };
 }
 
 // ---------- Speed and hardware ----------
@@ -312,7 +314,7 @@ function speed() {
   s += t(vx - 14, uy + 17, "6.1bpw", { size: 14.5, fill: "#1F2937", anchor: "end" });
   s += `<rect x="${vx}" y="${uy}" width="${(wx - vx - 6).toFixed(1)}" height="24" rx="4" fill="none" stroke="#D4D2CB" stroke-dasharray="4 3"/>`;
   s += t(vx + 12, uy + 17, "unsupported on 24 GiB · not benchmarked", { size: 13.5, fill: "#6B7280" });
-  s += t(cx + 24, cy + ch - 46, `5.1bpw leaves ${(24 - RTX.e51.vram4k).toFixed(2)} GiB at its 4K peak. 6.1bpw: ${P.e61.nonple.toFixed(2)} GiB of non-PLE shards exceed the card; needs a 32 GB+ GPU or a 64 GB+ Mac.`, { size: 13.5, fill: "#6B7280" });
+  s += t(cx + 24, cy + ch - 46, `5.1bpw leaves ${((RTX_CAP_MIB - RTX.e51.vram4kMib) / 1024).toFixed(2)} GiB at its 4K peak. 6.1bpw: ${P.e61.nonple.toFixed(2)} GiB of non-PLE shards exceed the card; needs a 32 GB+ GPU or a 64 GB+ Mac.`, { size: 13.5, fill: "#6B7280" });
   s += t(cx + 24, cy + ch - 24, "No baseline runtime was re-measured on v0.2.0, so this panel makes no cross-runtime speed claim.", { size: 13.5, fill: "#6B7280" });
   // M4 card
   const mx = 976, my = 260, mw = 568, mh = 560;
@@ -338,7 +340,7 @@ function speed() {
   });
   return { svg: `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="position:absolute;left:0;top:0">${s}</svg>`,
     eb: "EraLLM runtime v0.2.0 · one checkpoint, two platforms", h1: `${RTX.e33.text512.toFixed(1)} / ${RTX.e42.text512.toFixed(1)} / ${RTX.e51.text512.toFixed(1)} tok/s decode on one RTX 4090`, sub: "",
-    foot: `RTX 4090: erallm v0.2.0 (3bac096) on the exported 3.3bpw, 4.2bpw and 5.1bpw checkpoints; VRAM is the nvidia-smi total peak with a 512 / 4K prompt. Apple M4 Max ratios and RSS are historical, from prior checkpoints of the same size class (interleaved 12-arm ABBA runs); the v2 Metal re-benchmark is pending. Metrics ${DATE}.` };
+    foot: `RTX 4090: erallm v0.2.0 (3bac096) on the exported 3.3bpw, 4.2bpw and 5.1bpw checkpoints; VRAM is the nvidia-smi total peak with a 512 / 4K prompt. Apple M4 Max ratios and RSS are historical, from prior checkpoints of the same size class (interleaved 12-arm ABBA runs); the v2 Metal re-benchmark is pending. 5.1bpw headroom = ${RTX_CAP_MIB.toLocaleString("en-US")} MiB reported capacity − ${RTX.e51.vram4kMib.toLocaleString("en-US")} MiB 4K peak. Metrics ${DATE}.` };
 }
 
 // ---------- Footprint and fidelity ----------

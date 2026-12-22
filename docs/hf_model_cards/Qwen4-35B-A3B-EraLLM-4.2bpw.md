@@ -83,19 +83,19 @@ erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 
 ### Fidelity (Hard Top-8 vs `base_fp32`)
 
-Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) with FP64 full-vocabulary KL reduction. Public 530k covers `1,038` blocks (`530,418` tokens) with 92-chunk 95% bootstrap CIs (`ci95_c92`). Chat 152i macro is the equal-weighted average of four within-stratum token-weighted mean KLs across `330,812` response tokens (`S1024/S2048/S8192`).
+Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) with FP64 full-vocabulary KL reduction. Public 530k covers `1,038` blocks (`530,418` tokens) with 92-chunk 95% bootstrap CIs (`ci95_c92`). Chat 152i macro is the equal-weighted average of four within-stratum token-weighted mean KLs across `330,812` response tokens (`think_long`, `think_short`, `cot_nothink`, `ifeval`).
 
 | Checkpoint | Disk GiB | Public 530k KL | Chat 152i macro KL | Relative comparison (`4.2bpw` vs baseline) |
 |---|---:|---:|---:|---|
 | EraLLM 3.3bpw | 21.70 | 0.082364 | 0.069777 | Smaller sibling (`-6.15 GiB`) |
 | **EraLLM 4.2bpw** | **27.85** | **0.047462** | **0.035512** | Reference row |
-| EraLLM 5.1bpw | 33.48 | 0.033720 | 0.024894 | Larger sibling (`+5.63 GiB`) |
+| EraLLM 5.1bpw | 33.48 | 0.033720 | 0.024894 | Larger sibling (`+5.64 GiB`) |
 | EraLLM 6.1bpw | 40.33 | 0.026333 | 0.017965 | Larger sibling (`+12.49 GiB`) |
-| Unsloth UD-Q3_K_XL | 28.76 | 0.073906 | 0.054353 | Public `-35.8%`; Chat `-34.7%`; `0.91 GiB` smaller |
+| Unsloth UD-Q3_K_XL | 28.76 | 0.073906 | 0.054353 | Public `-35.8%`; Chat `-34.7%`; `0.92 GiB` smaller |
 | Unsloth UD-Q4_K_XL | 33.75 | 0.050064 | 0.033355 | Public `-5.2%` (`0.9480x`, CI `[0.9374, 0.9586]`); Chat `+6.5%` trailing (`1.0647x`, CI `[1.0233, 1.1116]`); `5.91 GiB` smaller |
-| ExLlamaV3 3.65bpw | 36.06 | 0.078193 | 0.053100 | Public `-39.3%`; Chat `-33.1%`; `8.21 GiB` smaller |
+| ExLlamaV3 3.65bpw | 36.06 | 0.078193 | 0.053100 | Public `-39.3%`; Chat `-33.1%`; `8.22 GiB` smaller |
 | ExLlamaV3 4.17bpw | 38.28 | 0.056493 | 0.038452 | Public `-16.0%` (`0.8401x`, CI `[0.8282, 0.8524]`); Chat `-7.6%` (`0.9236x`, CI `[0.8892, 0.9600]`); `10.43 GiB` smaller |
-| ISTA GSQ-RCO Q4_K_S | 39.75 | 0.063830 | 0.044202 | Public `-25.6%`; Chat `-19.7%`; `11.90 GiB` smaller |
+| ISTA GSQ-RCO Q4_K_S | 39.75 | 0.063830 | 0.044202 | Public `-25.6%`; Chat `-19.7%`; `11.91 GiB` smaller |
 | GGUF Q4_K_M | 33.54 (34.74 w/ MTP) | 0.093589 | 0.085815 | `5.69 GiB` smaller than main (`6.89 GiB` smaller w/ MTP) |
 
 ### Native CUDA Throughput (`erallm v0.2.0`, RTX 4090, 40L zero-offload, `--speculative off`)

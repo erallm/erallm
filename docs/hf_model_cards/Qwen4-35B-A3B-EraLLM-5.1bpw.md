@@ -82,12 +82,12 @@ erallm serve Qwen4-35B-A3B-EraLLM-5.1bpw --backend metal --port 8080
 
 ### Fidelity (Hard Top-8 vs `base_fp32`)
 
-Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) with FP64 full-vocabulary KL reduction. Public 530k covers `1,038` blocks (`530,418` tokens) with 92-chunk 95% bootstrap CIs (`ci95_c92`). Chat 152i macro is the equal-weighted average of four within-stratum token-weighted mean KLs across `330,812` response tokens (`S1024/S2048/S8192`).
+Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) with FP64 full-vocabulary KL reduction. Public 530k covers `1,038` blocks (`530,418` tokens) with 92-chunk 95% bootstrap CIs (`ci95_c92`). Chat 152i macro is the equal-weighted average of four within-stratum token-weighted mean KLs across `330,812` response tokens (`think_long`, `think_short`, `cot_nothink`, `ifeval`).
 
 | Checkpoint | Disk GiB | Public 530k KL | Chat 152i macro KL | Relative comparison (`5.1bpw` vs baseline) |
 |---|---:|---:|---:|---|
-| EraLLM 3.3bpw | 21.70 | 0.082364 | 0.069777 | Smaller sibling (`-11.78 GiB`) |
-| EraLLM 4.2bpw | 27.85 | 0.047462 | 0.035512 | Smaller sibling (`-5.63 GiB`) |
+| EraLLM 3.3bpw | 21.70 | 0.082364 | 0.069777 | Smaller sibling (`-11.79 GiB`) |
+| EraLLM 4.2bpw | 27.85 | 0.047462 | 0.035512 | Smaller sibling (`-5.64 GiB`) |
 | **EraLLM 5.1bpw** | **33.48** | **0.033720** | **0.024894** | Reference row |
 | EraLLM 6.1bpw | 40.33 | 0.026333 | 0.017965 | Larger sibling (`+6.85 GiB`) |
 | Unsloth UD-Q4_K_XL | 33.75 | 0.050064 | 0.033355 | Public `-32.6%` (`0.6735x`, CI `[0.6652, 0.6815]`); Chat `-25.4%` (`0.7463x`, CI `[0.7101, 0.7813]`); `0.27 GiB` smaller |

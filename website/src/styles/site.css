@@ -118,8 +118,8 @@ button { font: inherit; color: inherit; }
 .dom-label text { font: italic 11.5px var(--font); fill: var(--muted); }
 .dom-label .dom-label__sub { font-size: 10.5px; fill: var(--faint); }
 .legend .legend__line { width: 18px; height: 12px; }
-.pt { cursor: pointer; outline: none; }
-.pt .hit { fill: transparent; }
+.pt { outline: none; pointer-events: none; }
+.is-over { cursor: pointer; }
 .pt .ring { fill: none; stroke: none; }
 .pt.is-sel .ring, .pt:focus-visible .ring { stroke: var(--ink); stroke-width: 1.25; }
 .pt .mk { stroke: #fff; stroke-width: 1.25; }
@@ -142,7 +142,7 @@ button { font: inherit; color: inherit; }
 .legend svg { width: 12px; height: 12px; }
 
 .pareto { display: grid; grid-template-columns: minmax(0, 1fr) 296px; gap: 12px; align-items: stretch; }
-.pt:hover .ring { stroke: var(--line2); stroke-width: 1.25; }
+.pt.is-hot:not(.is-sel, :focus-visible) .ring { stroke: var(--line2); stroke-width: 1.25; }
 .pcard { display: flex; flex-direction: column; padding: 16px; }
 .pcard h3 { margin-top: 8px; font-size: 17px; letter-spacing: -.01em; }
 .pcard__top { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 22px; }

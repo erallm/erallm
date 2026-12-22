@@ -83,16 +83,16 @@ erallm serve Qwen4-35B-A3B-EraLLM-3.3bpw --backend metal --port 8080
 
 ### Fidelity (Hard Top-8 vs `base_fp32`)
 
-Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) with FP64 full-vocabulary KL reduction. Public 530k covers `1,038` blocks (`530,418` tokens) with 92-chunk 95% bootstrap CIs (`ci95_c92`). Chat 152i macro is the equal-weighted average of four within-stratum token-weighted mean KLs across `330,812` response tokens (`S1024/S2048/S8192`).
+Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) with FP64 full-vocabulary KL reduction. Public 530k covers `1,038` blocks (`530,418` tokens) with 92-chunk 95% bootstrap CIs (`ci95_c92`). Chat 152i macro is the equal-weighted average of four within-stratum token-weighted mean KLs across `330,812` response tokens (`think_long`, `think_short`, `cot_nothink`, `ifeval`).
 
 | Checkpoint | Disk GiB | Public 530k KL | Chat 152i macro KL | Relative comparison (`3.3bpw` vs baseline) |
 |---|---:|---:|---:|---|
 | **EraLLM 3.3bpw** | **21.70** | **0.082364** | **0.069777** | Reference row |
 | EraLLM 4.2bpw | 27.85 | 0.047462 | 0.035512 | Larger sibling (`+6.15 GiB`) |
-| EraLLM 5.1bpw | 33.48 | 0.033720 | 0.024894 | Larger sibling (`+11.78 GiB`) |
+| EraLLM 5.1bpw | 33.48 | 0.033720 | 0.024894 | Larger sibling (`+11.79 GiB`) |
 | EraLLM 6.1bpw | 40.33 | 0.026333 | 0.017965 | Larger sibling (`+18.64 GiB`) |
-| GGUF Q2_K | 25.95 | 0.240409 | 0.183022 | Public `-65.7%`, Chat `-61.9%`, `4.25 GiB` smaller |
-| Unsloth UD-Q2_K_XL | 25.78 | 0.121310 | 0.089428 | Public `-32.1%`, Chat `-22.0%`, `4.08 GiB` smaller |
+| GGUF Q2_K | 25.95 | 0.240409 | 0.183022 | Public `-65.7%`, Chat `-61.9%`, `4.26 GiB` smaller |
+| Unsloth UD-Q2_K_XL | 25.78 | 0.121310 | 0.089428 | Public `-32.1%`, Chat `-22.0%`, `4.09 GiB` smaller |
 | GGUF Q4_K_M | 33.54 (34.74 w/ MTP) | 0.093589 | 0.085815 | Public `-12.0%` (`0.8801x`, CI `[0.8649, 0.8971]`); Chat `-18.7%` (`0.8131x`, CI `[0.7633, 0.8712]`) |
 | ExLlamaV3 3.17bpw | 34.13 | 0.119544 | 0.083386 | Public `-31.1%`, Chat `-16.3%`, `12.43 GiB` smaller |
 | ISTA GSQ-RCO IQ3_XXS | 34.74 | 0.166718 | 0.117557 | Public `-50.6%`, Chat `-40.6%`, `13.04 GiB` smaller |

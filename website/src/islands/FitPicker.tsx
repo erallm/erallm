@@ -164,7 +164,7 @@ export default function FitPicker() {
       {analyticsEnabled && verdict !== "fits" ? <Wish platform={platform} platformLabel={LABEL[platform]} memoryGb={cap} verdict={verdict} /> : null}
       <p className="fine fit__note">
         {platform === "gpu"
-          ? "Bars show RTX 4090 total peak VRAM with a 4K prompt, erallm v0.2.0. Fits means at least 1 GiB left over; 5.1bpw peaks at 22.94 GiB, which leaves 1.06 GiB on a 24 GB card. 6.1bpw has no measured peak: its 25.86 GiB of non-PLE weights exceed 24 GiB."
+          ? "Bars show RTX 4090 total peak VRAM with a 4K prompt, erallm v0.2.0. Fits means at least 1 GiB left over; 5.1bpw peaks at 22.94 GiB (23,488 MiB), which leaves 1.05 GiB of the 24,564 MiB the RTX 4090 reports. 6.1bpw has no measured peak: its 25.86 GiB of non-PLE weights exceed 24 GiB."
           : "Bars show historical M4 Max peak RSS of prior checkpoints of the same size class; the v2 Metal re-benchmark is pending. Fits means at least 4 GiB left for macOS. 5.1bpw needs ≥48 GB and 6.1bpw ≥64 GB; neither is measured yet."}{" "}
         Other GPUs and Macs are untested.
       </p>

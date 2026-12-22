@@ -81,7 +81,7 @@ erallm serve Qwen4-35B-A3B-EraLLM-6.1bpw --backend cuda --port 8080
 
 ### Fidelity (Hard Top-8 vs `base_fp32`)
 
-Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) with FP64 full-vocabulary KL reduction. Public 530k covers `1,038` blocks (`530,418` tokens) with 92-chunk 95% bootstrap CIs (`ci95_c92`). Chat 152i macro is the equal-weighted average of four within-stratum token-weighted mean KLs across `330,812` response tokens (`S1024/S2048/S8192`).
+Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) with FP64 full-vocabulary KL reduction. Public 530k covers `1,038` blocks (`530,418` tokens) with 92-chunk 95% bootstrap CIs (`ci95_c92`). Chat 152i macro is the equal-weighted average of four within-stratum token-weighted mean KLs across `330,812` response tokens (`think_long`, `think_short`, `cot_nothink`, `ifeval`).
 
 | Checkpoint | Disk GiB | Public 530k KL | Chat 152i macro KL | Relative comparison (`6.1bpw` vs baseline) |
 |---|---:|---:|---:|---|
@@ -92,7 +92,7 @@ Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) wi
 | Unsloth UD-Q5_K_XL | 40.23 | 0.035162 | 0.024083 | Public `-25.1%`; Chat `-25.4%`; matched disk size |
 | ExLlamaV3 5.13bpw | 42.10 | 0.035115 | 0.023511 | Public `-25.0%`; Chat `-23.6%`; `1.77 GiB` smaller |
 | ExLlamaV3 6.08bpw | 46.06 | 0.027825 | 0.018724 | Public `-5.4%` (`0.9464x`, CI `[0.9358, 0.9568]`); Chat tie (`0.9595x`, CI `[0.9112, 1.0055]`); `5.72 GiB` smaller (`5.20 GiB` excl. vision) |
-| Unsloth UD-Q6_K_XL | 48.63 | 0.029554 | 0.020590 | Public `-10.9%`; Chat `-12.7%`; `8.30 GiB` smaller |
+| Unsloth UD-Q6_K_XL | 48.63 | 0.029554 | 0.020590 | Public `-10.9%`; Chat `-12.7%`; `8.29 GiB` smaller |
 | GGUF Q8_0 | 55.87 | 0.027190 | 0.017840 | Public `-3.2%` (`0.9685x`, CI `[0.9590, 0.9779]`); Chat tie (`1.0070x`, CI `[0.9667, 1.0497]`); `15.54 GiB` smaller |
 
 </details>

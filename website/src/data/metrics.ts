@@ -22,7 +22,7 @@ export interface Point {
   gpu: number | null;
   /** Public 530k: token-mean full-vocab FP64 KL vs base_fp32. */
   kl: number;
-  /** Chat 152i: equal-weighted macro KL across the S1024/S2048/S8192 strata. */
+  /** Chat 152i: equal-weighted macro KL across four task strata (think_long, think_short, cot_nothink, ifeval). */
   chatKl: number;
   note?: string;
 }
@@ -40,7 +40,9 @@ export const PROTOCOL = {
   publicTokens: "530,418",
   chatItems: 152,
   chatTokens: "330,812",
-  chatStrata: "S1024 / S2048 / S8192",
+  /** Equal-weighted Chat 152i task strata (eval/published/metrics.json `chat_metric`). */
+  chatStrata: "4 task strata",
+  chatStrataList: "think_long, think_short, cot_nothink, ifeval",
   /** Cross-GPU parity anchors: max |ΔKL| of a re-scored baseline on another GPU vs the RTX 4090 run. */
   parity: "T4 (UD-Q4_K_XL) and L4 (ExLlamaV3 4.17bpw) within 3.96e-5 of RTX 4090",
 } as const;

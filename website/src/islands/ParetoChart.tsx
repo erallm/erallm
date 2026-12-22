@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { comparisons, familyLabel, points, FAMILIES, METRICS_DATE, PROTOCOL, TOKENS, type Family, type Metric, type Point } from "../data/metrics";
 import { track } from "../lib/analytics";
 import { placeLabels, type Box, type Dir, type Segment } from "../lib/labels";
@@ -58,6 +58,28 @@ function Plot({ metric, narrow, sel, hot, onHover, onPick }: PlotArgs) {
   for (const s of [...series.map((ps) => ps.map(xy)), front]) {
     for (let i = 1; i < s.length; i++) segments.push([s[i - 1]![0], s[i - 1]![1], s[i]![0], s[i]![1]]);
   }
+  // Pointer hit testing picks the nearest marker within R, so overlapping hit areas never let a later-painted point intercept an earlier one.
+  const R = narrow ? 12 : 10;
+  const nearest = (e: MouseEvent<SVGSVGElement>): string | null => {
+    const ctm = e.currentTarget.getScreenCTM();
+    if (!ctm) return null;
+    const q = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse());
+    let best: string | null = null;
+    let bd = R * R;
+    for (const p of points) {
+      const [x, y] = xy(p);
+      const d = (x - q.x) ** 2 + (y - q.y) ** 2;
+      if (d <= bd) { bd = d; best = p.id; }
+    }
+    return best;
+  };
+  const onMove = (e: MouseEvent<SVGSVGElement>) => {
+    const id = nearest(e);
+    e.currentTarget.classList.toggle("is-over", id != null);
+    onHover(id);
+  };
+  const onLeave = (e: MouseEvent<SVGSVGElement>) => { e.currentTarget.classList.remove("is-over"); onHover(null); };
+  const onTap = (e: MouseEvent<SVGSVGElement>) => { const id = nearest(e); if (id) onPick(id); };
   const keepOut: Box[] = narrow ? [] : [{ x0: right - 150, y0: m.t, x1: right, y1: m.t + 40 }];
   const text = (p: Point) => (isEra(p) && !narrow ? `EraLLM ${p.short}` : p.short);
   const sub = (p: Point) => (isEra(p) && !narrow ? `${p.disk.toFixed(2)} GiB · ${p[metric].toFixed(4)}` : undefined);
@@ -70,10 +92,12 @@ function Plot({ metric, narrow, sel, hot, onHover, onPick }: PlotArgs) {
   );
 
   return (
+    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- pointer hit testing only; each point is a focusable role="button" with Enter/Space.
     <svg viewBox={`0 0 ${W} ${H}`} className={`${narrow ? "chart__narrow" : "chart__wide"}${hotFam ? ` has-hot hot--${hotFam}` : ""}`}
       // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- SVG cannot contain <fieldset>; role="group" names the focusable points.
       role="group"
-      aria-label={`${METRIC_TEXT[metric].axis} against disk footprint, log scale, ${points.length} checkpoints. Tab moves between points.`}>
+      aria-label={`${METRIC_TEXT[metric].axis} against disk footprint, log scale, ${points.length} checkpoints. Tab moves between points.`}
+      onPointerMove={onMove} onPointerLeave={onLeave} onClick={onTap}>
       <g className="ax">
         <polygon className="dom" points={dominated} />
         {yt.map((v) => (
@@ -108,15 +132,13 @@ function Plot({ metric, narrow, sel, hot, onHover, onPick }: PlotArgs) {
         const [cx, cy] = xy(p);
         const pick = () => onPick(p.id);
         return (
-          <g key={p.id} className={`pt pt--${p.family}${p.id === sel ? " is-sel" : ""}`}
+          <g key={p.id} className={`pt pt--${p.family}${p.id === sel ? " is-sel" : ""}${p.id === hot ? " is-hot" : ""}`}
             transform={`translate(${cx.toFixed(1)},${cy.toFixed(1)})`} tabIndex={0}
             // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- SVG cannot contain <button>; this <g> handles Enter and Space itself.
             role="button"
             aria-label={`${p.name}: ${gib(p.disk)}, ${METRIC_TEXT[metric].axis} ${p[metric].toFixed(6)}`} aria-pressed={p.id === sel}
-            onPointerEnter={() => onHover(p.id)} onPointerLeave={() => onHover(null)}
-            onFocus={() => onHover(p.id)} onBlur={() => onHover(null)} onClick={pick}
+            onFocus={() => onHover(p.id)} onBlur={() => onHover(null)}
             onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } }}>
-            <circle className="hit" r={narrow ? 12 : 10} />
             <circle className="ring" r={12} />
             <path className="mk" d={markerPath[p.family]} />
           </g>
@@ -150,7 +172,7 @@ function MethodCard() {
         <div><dt>KL</dt><dd>full vocabulary, FP64 reduction</dd></div>
         <div><dt>Teacher</dt><dd>{PROTOCOL.reference}: BF16 weights run in FP32, TF32 off, {PROTOCOL.routing} routing</dd></div>
         <div><dt>Public 530k</dt><dd>{PROTOCOL.publicTokens} tokens · {TOKENS.sequences.toLocaleString("en-US")} × {TOKENS.length}, token mean</dd></div>
-        <div><dt>Chat 152i</dt><dd>{PROTOCOL.chatItems} items, {PROTOCOL.chatTokens} response tokens, macro over {PROTOCOL.chatStrata}</dd></div>
+        <div><dt>Chat 152i</dt><dd>{PROTOCOL.chatItems} items, {PROTOCOL.chatTokens} response tokens, equal-weighted macro over {PROTOCOL.chatStrataList}</dd></div>
         <div><dt>Disk</dt><dd>all runnable weights, PLE included</dd></div>
         <div><dt>Parity</dt><dd>{PROTOCOL.parity}</dd></div>
       </dl>
@@ -235,7 +257,7 @@ export default function ParetoChart() {
   const plot = { metric, sel: pin, hot: shown, onHover: setHover, onPick };
   const meta = metric === "kl"
     ? `${PROTOCOL.publicTokens} tokens · ${TOKENS.sequences.toLocaleString("en-US")} × ${TOKENS.length}`
-    : `${PROTOCOL.chatItems} chat items · ${PROTOCOL.chatTokens} response tokens · macro ${PROTOCOL.chatStrata}`;
+    : `${PROTOCOL.chatItems} chat items · ${PROTOCOL.chatTokens} response tokens · macro over ${PROTOCOL.chatStrata}`;
 
   return (
     <div>
