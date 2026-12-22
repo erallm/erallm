@@ -124,14 +124,16 @@ def _test_missing_extra_and_status(repo: Path, mc: Any) -> None:
                 "protocol reference TF32=on",
             ),
             (
-                lambda d: d["checkpoints"][2]["rtx4090"].update(
+                lambda d: next(c for c in d["checkpoints"] if c["id"] == "e61")["rtx4090"].update(
                     {"text512_tps": 200.0, "peak_vram_512_gib": 21.0}
                 ),
                 "must not define",
                 "unsupported e61 numeric RTX fields",
             ),
             (
-                lambda d: d["checkpoints"][2]["mac_m4_max"].__setitem__("peak_rss_gib", 41.2),
+                lambda d: next(c for c in d["checkpoints"] if c["id"] == "e61")[
+                    "mac_m4_max"
+                ].__setitem__("peak_rss_gib", 41.2),
                 "must not define",
                 "pending e61 numeric Mac RSS",
             ),
@@ -247,8 +249,8 @@ def _test_missing_extra_and_status(repo: Path, mc: Any) -> None:
                 (root / mc.FIGURES_HTML_REL)
                 .read_text(encoding="utf-8")
                 .replace(
-                    "`${RTX.e33.text512.toFixed(1)} and ${RTX.e42.text512.toFixed(1)} tok/s decode on one RTX 4090`",
-                    "`215.9 and ${RTX.e42.text512.toFixed(1)} tok/s decode on one RTX 4090`",
+                    "`${RTX.e33.text512.toFixed(1)} / ${RTX.e42.text512.toFixed(1)} / ${RTX.e51.text512.toFixed(1)} tok/s decode on one RTX 4090`",
+                    "`215.9 / ${RTX.e42.text512.toFixed(1)} / ${RTX.e51.text512.toFixed(1)} tok/s decode on one RTX 4090`",
                     1,
                 ),
                 "figures.html partial hardcoded h1 215.9 mutation",
@@ -258,8 +260,8 @@ def _test_missing_extra_and_status(repo: Path, mc: Any) -> None:
                 (root / mc.FIGURES_HTML_REL)
                 .read_text(encoding="utf-8")
                 .replace(
-                    "`${RTX.e33.text512.toFixed(1)} and ${RTX.e42.text512.toFixed(1)} tok/s decode on one RTX 4090`",
-                    '"215.9 and 213.7 tok/s decode on one RTX 4090"',
+                    "`${RTX.e33.text512.toFixed(1)} / ${RTX.e42.text512.toFixed(1)} / ${RTX.e51.text512.toFixed(1)} tok/s decode on one RTX 4090`",
+                    '"215.9 / 213.7 / 146.0 tok/s decode on one RTX 4090"',
                     1,
                 ),
                 "figures.html hardcoded h1 215.9 tok/s mutation",
@@ -322,7 +324,7 @@ def run_self_test(mc: Any, repo_override: Path | None = None) -> int:
             (mc.PRESETS_REL, "4.2401", "4.2501"),
             (mc.CHECKPOINTS_REL, "efee59b2", "deadbeef"),
             (mc.WEBSITE_TS_REL, "0.047462", "0.049999"),
-            (mc.WEBSITE_TS_REL, '"2026-12-21"', '"2026-12-08"'),
+            (mc.WEBSITE_TS_REL, '"2026-12-22"', '"2026-12-08"'),
             (mc.README_REL, "213.7 tok/s", "219.0 tok/s"),
             (
                 mc.README_REL,

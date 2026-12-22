@@ -27,12 +27,12 @@ function assess(peak: number, cap: number, margin: number): { state: State; free
 
 const STATE_TEXT: Record<State, string> = { fits: "Fits", tight: "Tight", no: "Does not fit", pending: "Not measured" };
 
-interface Scored { rate: string; base: string; kl: number; peak: number | null; state: State; free: number; detail: string }
+interface Scored { rate: string; base: string; role?: string; kl: number; peak: number | null; state: State; free: number; detail: string }
 
 /** Measured peak when present; otherwise a capacity verdict from the stated floor, with no invented peak. */
 function score(r: (typeof rows)[number], platform: Platform, cap: number): Scored {
   const peak = platform === "gpu" ? r.gpuPeak4k : r.macRss;
-  const base = { rate: r.rate, base: r.base, kl: r.kl };
+  const base = { rate: r.rate, base: r.base, role: r.role, kl: r.kl };
   if (peak != null) return { ...base, peak, ...assess(peak, cap, MARGIN[platform]), detail: platform === "gpu" ? `${peak.toFixed(1)} of ${cap} GiB` : `~${peak.toFixed(1)} of ${cap} GiB (prior ref)` };
   if (platform === "gpu") {
     const floor = r.gpuFloor ?? Infinity;
@@ -141,7 +141,7 @@ export default function FitPicker() {
       <ul className="fit__rows">
         {scored.map((r) => (
           <li key={r.base + r.rate} className={`fit__row is-${r.state}`}>
-            <span className="fit__name"><b>{r.rate}</b><span>{r.base}-EraLLM</span></span>
+            <span className="fit__name" title={`${r.base}-EraLLM-${r.rate}`}><b>{r.rate}</b><span>{r.role ?? `${r.base}-EraLLM`}</span></span>
             <svg viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
               {r.peak == null ? (
                 <rect className="fit__slot" x="0.5" y="0.5" width="99" height="7" />
@@ -164,8 +164,8 @@ export default function FitPicker() {
       {analyticsEnabled && verdict !== "fits" ? <Wish platform={platform} platformLabel={LABEL[platform]} memoryGb={cap} verdict={verdict} /> : null}
       <p className="fine fit__note">
         {platform === "gpu"
-          ? "Bars show RTX 4090 total peak VRAM with a 4K prompt, erallm v0.2.0. Fits means at least 1 GiB left over. 6.1bpw has no measured peak: its 25.86 GiB of non-PLE weights exceed 24 GiB."
-          : "Bars show historical M4 Max peak RSS of prior checkpoints of the same size class; the v2 Metal re-benchmark is pending. Fits means at least 4 GiB left for macOS. 6.1bpw needs ≥64 GB and is not measured yet."}{" "}
+          ? "Bars show RTX 4090 total peak VRAM with a 4K prompt, erallm v0.2.0. Fits means at least 1 GiB left over; 5.1bpw peaks at 22.94 GiB, which leaves 1.06 GiB on a 24 GB card. 6.1bpw has no measured peak: its 25.86 GiB of non-PLE weights exceed 24 GiB."
+          : "Bars show historical M4 Max peak RSS of prior checkpoints of the same size class; the v2 Metal re-benchmark is pending. Fits means at least 4 GiB left for macOS. 5.1bpw needs ≥48 GB and 6.1bpw ≥64 GB; neither is measured yet."}{" "}
         Other GPUs and Macs are untested.
       </p>
     </div>

@@ -21,7 +21,7 @@ tags:
 
 **Minimum runtime:** `erallm >= v0.1.5` is required for this v2 checkpoint (`architecture.topology.norm_convention = "zero_centred"`); current release `v0.2.0` is recommended. Earlier versions (`< v0.1.5`) cannot load v2 checkpoints.
 
-[erallm.dev](https://erallm.dev) · [GitHub](https://github.com/erallm/erallm) · [Releases (v0.2.0)](https://github.com/erallm/erallm/releases) · [Collection](https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589) · Siblings: [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) · [6.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-6.1bpw) · Apache-2.0
+[erallm.dev](https://erallm.dev) · [GitHub](https://github.com/erallm/erallm) · [Releases (v0.2.0)](https://github.com/erallm/erallm/releases) · [Collection](https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589) · Siblings: [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) · [5.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw) · [6.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-6.1bpw) · Apache-2.0
 
 ## Pick a variant
 
@@ -29,6 +29,7 @@ tags:
 |---|---:|---:|---|---:|---:|---|---|
 | **[3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) (this repo)** | **3.3030 bpw** | **21.70 GiB** | **14.38 GiB + 7.30 GiB** | **0.082364** | **0.069777** | **216.0 tok/s · 15.62 GiB VRAM** | `efee59b2` |
 | [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) | 4.2401 bpw | 27.85 GiB | 18.14 GiB + 9.69 GiB | 0.047462 | 0.035512 | 213.7 tok/s · 19.11 GiB VRAM | `fc16d853` |
+| [5.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw) | 5.0988 bpw | 33.48 GiB | 21.39 GiB + 12.07 GiB | 0.033720 | 0.024894 | 146.0 tok/s · 22.61 GiB VRAM | `a7cb3b23` |
 | [6.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-6.1bpw) | 6.1430 bpw | 40.33 GiB | 25.86 GiB + 14.45 GiB | 0.026333 | 0.017965 | >24 GiB VRAM (32+ GB GPU / >=64 GB Mac) | `78351087` |
 
 - **32 GB Apple Silicon:** choose this repo (`3.3bpw`). Prior v1 same-size-class Metal measurements observed ~23.1 GiB peak RSS; v2 Metal timing and RSS are not yet re-benchmarked. 24 GB Macs are too tight for any variant.
@@ -88,8 +89,13 @@ Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) wi
 |---|---:|---:|---:|---|
 | **EraLLM 3.3bpw** | **21.70** | **0.082364** | **0.069777** | Reference row |
 | EraLLM 4.2bpw | 27.85 | 0.047462 | 0.035512 | Larger sibling (`+6.15 GiB`) |
+| EraLLM 5.1bpw | 33.48 | 0.033720 | 0.024894 | Larger sibling (`+11.78 GiB`) |
 | EraLLM 6.1bpw | 40.33 | 0.026333 | 0.017965 | Larger sibling (`+18.64 GiB`) |
+| GGUF Q2_K | 25.95 | 0.240409 | 0.183022 | Public `-65.7%`, Chat `-61.9%`, `4.25 GiB` smaller |
+| Unsloth UD-Q2_K_XL | 25.78 | 0.121310 | 0.089428 | Public `-32.1%`, Chat `-22.0%`, `4.08 GiB` smaller |
 | GGUF Q4_K_M | 33.54 (34.74 w/ MTP) | 0.093589 | 0.085815 | Public `-12.0%` (`0.8801x`, CI `[0.8649, 0.8971]`); Chat `-18.7%` (`0.8131x`, CI `[0.7633, 0.8712]`) |
+| ExLlamaV3 3.17bpw | 34.13 | 0.119544 | 0.083386 | Public `-31.1%`, Chat `-16.3%`, `12.43 GiB` smaller |
+| ISTA GSQ-RCO IQ3_XXS | 34.74 | 0.166718 | 0.117557 | Public `-50.6%`, Chat `-40.6%`, `13.04 GiB` smaller |
 | Unsloth UD-Q4_K_XL | 33.75 | 0.050064 | 0.033355 | Larger peer (`+12.06 GiB`) |
 | ExLlamaV3 4.17bpw | 38.28 | 0.056493 | 0.038452 | Larger peer (`+16.58 GiB`) |
 
@@ -99,6 +105,7 @@ Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) wi
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **EraLLM 3.3bpw** | **11471.7** | **12567.1** | **216.0** | **215.5** | **206.7** | **15.62 GiB** (`15,992 MiB`) | **15.94 GiB** (`16,326 MiB`) |
 | EraLLM 4.2bpw | 11159.8 | 12533.2 | 213.7 | 213.1 | 203.7 | 19.11 GiB (`19,564 MiB`) | 19.43 GiB (`19,898 MiB`) |
+| EraLLM 5.1bpw | 8284.5 | 9984.0 | 146.0 | 146.7 | 142.5 | 22.61 GiB (`23,154 MiB`) | 22.94 GiB (`23,488 MiB`) |
 
 Measured on `erallm v0.2.0` (`3bac096`, driver 610.57.04), mean of 2 warm reps after 1 cold rep, 128 generated tokens, deterministic output hashes across reps, `nvidia-smi` total GPU peak VRAM. `v0.2.0` CUDA prefill auto delivers `11.2k-12.6k tok/s` prefill (`4.5x` vs `v0.1.5` `2.5k-2.8k tok/s`).
 
