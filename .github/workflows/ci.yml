@@ -453,22 +453,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_cuda.ps1 -InstallDir C:\cuda\v12.8 -SkipMsvcEnv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Compile and run 0-GPU C++ CPU component tests with MSVC cl.exe
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path target\ref_audit | Out-Null
-          & cl.exe /nologo /std:c++17 /O2 /EHsc /MD /utf-8 /bigobj /D_CRT_SECURE_NO_WARNINGS `
-            /Iruntime/crates/erallm-cuda/csrc/include `
-            /Iruntime/crates/erallm-cuda/csrc/src `
-            /Iruntime/crates/erallm-cuda/csrc/tests `
-            /Fotarget\ref_audit\test_cpu_components.obj `
-            /Fetarget\ref_audit\test_cpu_components.exe `
-            runtime/crates/erallm-cuda/csrc/tests/test_cpu_components.cpp
-          if ($LASTEXITCODE -ne 0) { throw "MSVC cl.exe failed for test_cpu_components.cpp" }
-          & .\target\ref_audit\test_cpu_components.exe
-          if ($LASTEXITCODE -ne 0) { throw "test_cpu_components.exe failed" }
-      - name: Build erallm.exe with --features cuda (NVCC + MSVC, sm_89)
+      - name: Build erallm.exe with --features cuda (NVCC + MSVC, sm_89) beside the 0-GPU C++ CPU component tests
         shell: pwsh
         env:
           CUDA_ARCH: sm_89
@@ -476,8 +461,29 @@ jobs:
         run: |
           $log = "target\ref_audit\cuda_build.log"
           New-Item -ItemType Directory -Force -Path target\ref_audit | Out-Null
+          # The single-arch build ends on one long nvcc unit; the MSVC CPU tests fill the idle cores.
+          $root = $PWD.Path
+          $cpuTests = Start-ThreadJob -ScriptBlock {
+            Set-Location $using:root
+            & cl.exe /nologo /std:c++17 /O2 /EHsc /MD /utf-8 /bigobj /D_CRT_SECURE_NO_WARNINGS `
+              /Iruntime/crates/erallm-cuda/csrc/include `
+              /Iruntime/crates/erallm-cuda/csrc/src `
+              /Iruntime/crates/erallm-cuda/csrc/tests `
+              /Fotarget\ref_audit\test_cpu_components.obj `
+              /Fetarget\ref_audit\test_cpu_components.exe `
+              runtime/crates/erallm-cuda/csrc/tests/test_cpu_components.cpp 2>&1
+            if ($LASTEXITCODE -ne 0) { "cl.exe exit=$LASTEXITCODE"; return }
+            & .\target\ref_audit\test_cpu_components.exe 2>&1
+            "test_cpu_components.exe exit=$LASTEXITCODE"
+          }
           cargo build --locked --release -p erallm --features cuda --bin erallm 2>&1 | Tee-Object -FilePath $log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $buildExit = $LASTEXITCODE
+          $cpuOut = @(Receive-Job $cpuTests -Wait -AutoRemoveJob)
+          Write-Host "::group::0-GPU C++ CPU component tests (MSVC cl.exe)"
+          $cpuOut | ForEach-Object { Write-Host $_ }
+          Write-Host "::endgroup::"
+          if ($buildExit -ne 0) { exit $buildExit }
+          if ($cpuOut[-1] -ne "test_cpu_components.exe exit=0") { throw "C++ CPU component tests failed: $($cpuOut[-1])" }
           if (Select-String -Path $log -Pattern "LNK4098" -Quiet) {
             throw "mixed C runtimes in erallm.exe (LNK4098); keep +crt-static in .cargo/config.toml"
           }
