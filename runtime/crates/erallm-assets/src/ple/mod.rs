@@ -632,8 +632,7 @@ impl Q4Ples1Table {
     #[allow(unsafe_code)]
     pub unsafe fn open_lazy(path: &Path) -> Result<Self> {
         // SAFETY: forwarded to the caller by this function's `# Safety` contract.
-        let mmap = unsafe { MmapFile::open(path)? };
-        let _ = mmap.advise_random();
+        let mmap = unsafe { MmapFile::open_random(path)? };
         let bytes = mmap.as_bytes();
         let header = Q4Ples1Header::parse_bytes(path.to_path_buf(), bytes, bytes.len() as u64)?;
         let (shard_rows, num_shards) = plan_code_shards(header.total_rows, header.code_bytes)?;

@@ -15,7 +15,21 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef PSAPI_VERSION
+#define PSAPI_VERSION 2
+#endif
+#include <windows.h>
+#include <psapi.h>
+#else
 #include <sys/resource.h>
+#endif
 // clang-format on
 
 namespace erallm {
@@ -588,12 +602,19 @@ void set_engine_corrupted_for_0gpu_test(ErallmCudaEngine* eng, bool corrupted) n
 namespace {
 
 static double host_peak_rss_gib() {
+#if defined(_WIN32)
+  PROCESS_MEMORY_COUNTERS pmc{};
+  pmc.cb = sizeof(pmc);
+  if (!::GetProcessMemoryInfo(::GetCurrentProcess(), &pmc, sizeof(pmc))) return 0.0;
+  return static_cast<double>(pmc.PeakWorkingSetSize) / erallm::GIB_1024;
+#else
   struct rusage ru{};
   if (::getrusage(RUSAGE_SELF, &ru) != 0) return 0.0;
 #if defined(__APPLE__)
   return static_cast<double>(ru.ru_maxrss) / erallm::GIB_1024;
 #else
   return (static_cast<double>(ru.ru_maxrss) * 1024.0) / erallm::GIB_1024;
+#endif
 #endif
 }
 

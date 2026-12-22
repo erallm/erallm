@@ -52,6 +52,10 @@ fn parse_hf_ref_validates_segments_and_revisions() {
         "org/-repo",
         "org/repo:--local-dir",
         "org/repo:-v1",
+        r"C:\models\ckpt",
+        "C:/models/ckpt",
+        r"org\repo",
+        r"org/repo\sub",
     ] {
         assert!(parse_hf_ref(bad).is_none(), "expected None for {bad}");
     }
@@ -206,6 +210,22 @@ fn cache_lookup_requires_refs_main_and_honors_xdg_home_precedence() {
     )
     .unwrap();
     assert_eq!(got_home, snap_home);
+
+    // USERPROFILE/.cache/huggingface/hub fallback on Windows when HOME is unset.
+    let profile = root.join("win_profile");
+    let profile_hub = profile.join(".cache").join("huggingface").join("hub");
+    let snap_profile = write_snapshot(&profile_hub, "erallm-dev", "from-profile", "c777");
+    write_ref(&profile_hub, "erallm-dev", "from-profile", "main", "c777");
+    let env_profile = [("USERPROFILE", profile.to_string_lossy().into_owned())];
+    let got_profile = resolve_model_ref_with(
+        "erallm-dev/from-profile",
+        |_| false,
+        true,
+        env_from(&env_profile),
+        |_, _| panic!("should hit USERPROFILE cache"),
+    )
+    .unwrap();
+    assert_eq!(got_profile, snap_profile);
 
     fixtures::cleanup(&root);
 }
@@ -464,6 +484,42 @@ fn materialize_hf_snapshot_handles_nested_subdirs_and_rejects_symlink_dirs() {
     fs::create_dir_all(&too_deep).unwrap();
     let err = materialize_hf_snapshot(&snap).unwrap_err();
     assert!(err.to_string().contains("maximum nesting depth"), "{err}");
+
+    fixtures::cleanup(&root);
+}
+
+#[cfg(windows)]
+#[test]
+fn hf_cmd_delegation_verifies_manifest_and_returns_snapshot_on_windows() {
+    let root = fixtures::scratch_dir("hf_resolve_win_cmd");
+    let bin_dir = root.join("bin");
+    let snap_dir = root.join("downloaded_snap");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&snap_dir).unwrap();
+    fs::write(snap_dir.join("manifest.json"), b"{}").unwrap();
+
+    // Bare extensionless `hf` must be ignored on Windows in favor of `hf.cmd`.
+    fs::write(bin_dir.join("hf"), "#!/bin/sh\necho bad\n").unwrap();
+    let stub = bin_dir.join("hf.cmd");
+    let script = format!("@echo off\r\necho {}\r\n", snap_dir.display());
+    fs::write(&stub, script).unwrap();
+
+    let env = [
+        (
+            "HF_HUB_CACHE",
+            root.join("empty_hub").to_string_lossy().into_owned(),
+        ),
+        ("PATH", bin_dir.to_string_lossy().into_owned()),
+    ];
+    let resolved = resolve_model_ref_with(
+        "erallm-dev/demo:v2",
+        |_| false,
+        false,
+        env_from(&env),
+        download_via_hf_cli,
+    )
+    .unwrap();
+    assert_eq!(resolved, snap_dir);
 
     fixtures::cleanup(&root);
 }

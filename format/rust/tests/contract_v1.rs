@@ -523,6 +523,7 @@ fn rejects_q4ples1_and_path_safety_violations() {
 
     // SHA-256 mismatch with valid binary
     fs::write(td.path().join("ple_table.bin"), &orig).expect("restore");
+    #[cfg_attr(not(unix), allow(clippy::redundant_clone))]
     let mut bad_sha = base.clone();
     bad_sha.aux_containers.get_mut("ple").expect("ple").sha256 = Some("0".repeat(64));
     assert!(validate_manifest(&bad_sha, td.path()).is_err());
