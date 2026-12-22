@@ -181,9 +181,17 @@ function MethodCard() {
   );
 }
 
+/** Disk footprint difference in GiB, computed from raw bytes before rounding when both sides carry byte totals. */
+function diskDiffGib(larger: Point, smaller: Point): number {
+  if (larger.diskBytes != null && smaller.diskBytes != null) {
+    return (larger.diskBytes - smaller.diskBytes) / 1024 ** 3;
+  }
+  return larger.disk - smaller.disk;
+}
+
 /** For a baseline: the EraLLM export with the lowest KL among those smaller on disk and lower in KL. */
 function dominatedBy(p: Point, metric: Metric): Point | undefined {
-  return points.filter((e) => isEra(e) && e.disk < p.disk && e[metric] < p[metric]).sort((a, b) => a[metric] - b[metric])[0];
+  return points.filter((e) => isEra(e) && diskDiffGib(p, e) > 0 && e[metric] < p[metric]).sort((a, b) => a[metric] - b[metric])[0];
 }
 
 function PointCard({ p, metric, pinned, onClear }: { p: Point; metric: Metric; pinned: boolean; onClear: () => void }) {
@@ -219,7 +227,7 @@ function PointCard({ p, metric, pinned, onClear }: { p: Point; metric: Metric; p
           {dom ? (
             <>
               <span>{METRIC_TEXT[metric].tab}: dominated by {dom.name}</span>
-              <b>{signed(((dom[metric] - p[metric]) / p[metric]) * 100)} {METRIC_TEXT[metric].short}, {(p.disk - dom.disk).toFixed(2)} GiB smaller</b>
+              <b>{signed(((dom[metric] - p[metric]) / p[metric]) * 100)} {METRIC_TEXT[metric].short}, {diskDiffGib(p, dom).toFixed(2)} GiB smaller</b>
             </>
           ) : (
             <span>{METRIC_TEXT[metric].tab}: no EraLLM export is both smaller and lower in KL.</span>

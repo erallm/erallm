@@ -16,8 +16,10 @@ export interface Point {
   short: string;
   family: Family;
   kind: Kind;
-  /** Disk footprint of all runnable weights, GiB. */
+  /** Disk footprint of all runnable weights, GiB (rounded to 2 decimals for display). */
   disk: number;
+  /** Exact raw disk footprint in bytes when verified to the byte, used to compute GiB deltas before rounding. */
+  diskBytes?: number;
   /** Weights without the PLE table (non-PLE shards), GiB. null when not in the evidence. */
   gpu: number | null;
   /** Public 530k: token-mean full-vocab FP64 KL vs base_fp32. */
@@ -67,27 +69,27 @@ export const PYPI_URL = "https://pypi.org/project/erallm/";
 export const SITE = "https://erallm.dev";
 
 export const points: Point[] = [
-  { id: "e33", name: "EraLLM 3.3bpw", short: "3.3bpw", family: "era", kind: "export", disk: 21.7, gpu: 14.38, kl: 0.082364, chatKl: 0.069777, note: "manifest efee59b2 · 3.3030 bpw" },
-  { id: "e42", name: "EraLLM 4.2bpw", short: "4.2bpw", family: "era", kind: "export", disk: 27.85, gpu: 18.14, kl: 0.047462, chatKl: 0.035512, note: "manifest fc16d853 · 4.2401 bpw" },
-  { id: "e51", name: "EraLLM 5.1bpw", short: "5.1bpw", family: "era", kind: "export", disk: 33.48, gpu: 21.39, kl: 0.03372, chatKl: 0.024894, note: "manifest a7cb3b23 · 5.0988 bpw" },
-  { id: "e61", name: "EraLLM 6.1bpw", short: "6.1bpw", family: "era", kind: "export", disk: 40.33, gpu: 25.86, kl: 0.026333, chatKl: 0.017965, note: "manifest 78351087 · 6.1430 bpw" },
-  { id: "udq2", name: "Unsloth UD-Q2_K_XL", short: "UD-Q2_K_XL", family: "ud", kind: "baseline", disk: 25.78, gpu: null, kl: 0.12131, chatKl: 0.089428 },
-  { id: "udq3", name: "Unsloth UD-Q3_K_XL", short: "UD-Q3_K_XL", family: "ud", kind: "baseline", disk: 28.76, gpu: null, kl: 0.073906, chatKl: 0.054353 },
-  { id: "udq4", name: "Unsloth UD-Q4_K_XL", short: "UD-Q4_K_XL", family: "ud", kind: "baseline", disk: 33.75, gpu: null, kl: 0.050064, chatKl: 0.033355 },
-  { id: "udq5", name: "Unsloth UD-Q5_K_XL", short: "UD-Q5_K_XL", family: "ud", kind: "baseline", disk: 40.23, gpu: null, kl: 0.035162, chatKl: 0.024083 },
-  { id: "udq6", name: "Unsloth UD-Q6_K_XL", short: "UD-Q6_K_XL", family: "ud", kind: "baseline", disk: 48.63, gpu: null, kl: 0.029554, chatKl: 0.02059 },
-  { id: "x317", name: "ExLlamaV3 3.17bpw", short: "EXL3 3.17", family: "exl3", kind: "baseline", disk: 34.13, gpu: null, kl: 0.119544, chatKl: 0.083386, note: "CUDA only" },
-  { id: "x365", name: "ExLlamaV3 3.65bpw", short: "EXL3 3.65", family: "exl3", kind: "baseline", disk: 36.06, gpu: null, kl: 0.078193, chatKl: 0.0531, note: "CUDA only" },
-  { id: "x417", name: "ExLlamaV3 4.17bpw", short: "EXL3 4.17", family: "exl3", kind: "baseline", disk: 38.28, gpu: 17.85, kl: 0.056493, chatKl: 0.038452, note: "CUDA only" },
-  { id: "x513", name: "ExLlamaV3 5.13bpw", short: "EXL3 5.13", family: "exl3", kind: "baseline", disk: 42.1, gpu: null, kl: 0.035115, chatKl: 0.023511, note: "CUDA only" },
-  { id: "x608", name: "ExLlamaV3 6.08bpw", short: "EXL3 6.08", family: "exl3", kind: "baseline", disk: 46.06, gpu: 25.42, kl: 0.027825, chatKl: 0.018724, note: "CUDA only" },
-  { id: "ista_iq3xxs_q8ng", name: "ISTA GSQ-RCO IQ3_XXS", short: "ISTA IQ3_XXS", family: "ista", kind: "baseline", disk: 34.74, gpu: 14.47, kl: 0.166718, chatKl: 0.117557, note: "includes a 20.27 GiB Q8_0 ngram table" },
-  { id: "ista_q3k_q8ng", name: "ISTA GSQ-RCO Q3_K", short: "ISTA Q3_K", family: "ista", kind: "baseline", disk: 35.74, gpu: 15.47, kl: 0.159394, chatKl: 0.109373, note: "includes a 20.27 GiB Q8_0 ngram table" },
-  { id: "ista_q3kxl_q8ng", name: "ISTA GSQ-RCO Q3_K_XL", short: "ISTA Q3_K_XL", family: "ista", kind: "baseline", disk: 37.75, gpu: 17.48, kl: 0.099429, chatKl: 0.069062, note: "includes a 20.27 GiB Q8_0 ngram table" },
-  { id: "ista_q4ks_q8ng", name: "ISTA GSQ-RCO Q4_K_S", short: "ISTA Q4_K_S", family: "ista", kind: "baseline", disk: 39.75, gpu: 19.49, kl: 0.06383, chatKl: 0.044202, note: "includes a 20.27 GiB Q8_0 ngram table" },
-  { id: "q2k", name: "GGUF Q2_K", short: "Q2_K", family: "ggml", kind: "baseline", disk: 25.95, gpu: null, kl: 0.240409, chatKl: 0.183022 },
+  { id: "e33", name: "EraLLM 3.3bpw", short: "3.3bpw", family: "era", kind: "export", disk: 21.7, diskBytes: 23_295_227_252, gpu: 14.38, kl: 0.082364, chatKl: 0.069777, note: "manifest efee59b2 · 3.3030 bpw" },
+  { id: "e42", name: "EraLLM 4.2bpw", short: "4.2bpw", family: "era", kind: "export", disk: 27.85, diskBytes: 29_898_511_968, gpu: 18.14, kl: 0.047462, chatKl: 0.035512, note: "manifest fc16d853 · 4.2401 bpw" },
+  { id: "e51", name: "EraLLM 5.1bpw", short: "5.1bpw", family: "era", kind: "export", disk: 33.48, diskBytes: 35_950_254_033, gpu: 21.39, kl: 0.03372, chatKl: 0.024894, note: "manifest a7cb3b23 · 5.0988 bpw" },
+  { id: "e61", name: "EraLLM 6.1bpw", short: "6.1bpw", family: "era", kind: "export", disk: 40.33, diskBytes: 43_308_446_993, gpu: 25.86, kl: 0.026333, chatKl: 0.017965, note: "manifest 78351087 · 6.1430 bpw" },
+  { id: "udq2", name: "Unsloth UD-Q2_K_XL", short: "UD-Q2_K_XL", family: "ud", kind: "baseline", disk: 25.78, diskBytes: 27_681_796_384, gpu: null, kl: 0.12131, chatKl: 0.089428 },
+  { id: "udq3", name: "Unsloth UD-Q3_K_XL", short: "UD-Q3_K_XL", family: "ud", kind: "baseline", disk: 28.76, diskBytes: 30_881_001_760, gpu: null, kl: 0.073906, chatKl: 0.054353 },
+  { id: "udq4", name: "Unsloth UD-Q4_K_XL", short: "UD-Q4_K_XL", family: "ud", kind: "baseline", disk: 33.75, diskBytes: 36_239_364_384, gpu: null, kl: 0.050064, chatKl: 0.033355 },
+  { id: "udq5", name: "Unsloth UD-Q5_K_XL", short: "UD-Q5_K_XL", family: "ud", kind: "baseline", disk: 40.23, diskBytes: 43_198_980_896, gpu: null, kl: 0.035162, chatKl: 0.024083 },
+  { id: "udq6", name: "Unsloth UD-Q6_K_XL", short: "UD-Q6_K_XL", family: "ud", kind: "baseline", disk: 48.63, diskBytes: 52_211_487_008, gpu: null, kl: 0.029554, chatKl: 0.02059 },
+  { id: "x317", name: "ExLlamaV3 3.17bpw", short: "EXL3 3.17", family: "exl3", kind: "baseline", disk: 34.13, diskBytes: 36_643_041_437, gpu: null, kl: 0.119544, chatKl: 0.083386, note: "CUDA only" },
+  { id: "x365", name: "ExLlamaV3 3.65bpw", short: "EXL3 3.65", family: "exl3", kind: "baseline", disk: 36.06, diskBytes: 38_719_879_112, gpu: null, kl: 0.078193, chatKl: 0.0531, note: "CUDA only" },
+  { id: "x417", name: "ExLlamaV3 4.17bpw", short: "EXL3 4.17", family: "exl3", kind: "baseline", disk: 38.28, diskBytes: 41_099_223_994, gpu: 17.85, kl: 0.056493, chatKl: 0.038452, note: "CUDA only" },
+  { id: "x513", name: "ExLlamaV3 5.13bpw", short: "EXL3 5.13", family: "exl3", kind: "baseline", disk: 42.1, diskBytes: 45_207_908_001, gpu: null, kl: 0.035115, chatKl: 0.023511, note: "CUDA only" },
+  { id: "x608", name: "ExLlamaV3 6.08bpw", short: "EXL3 6.08", family: "exl3", kind: "baseline", disk: 46.06, diskBytes: 49_451_190_205, gpu: 25.42, kl: 0.027825, chatKl: 0.018724, note: "CUDA only" },
+  { id: "ista_iq3xxs_q8ng", name: "ISTA GSQ-RCO IQ3_XXS", short: "ISTA IQ3_XXS", family: "ista", kind: "baseline", disk: 34.74, diskBytes: 37_298_401_760, gpu: 14.47, kl: 0.166718, chatKl: 0.117557, note: "includes a 20.27 GiB Q8_0 ngram table" },
+  { id: "ista_q3k_q8ng", name: "ISTA GSQ-RCO Q3_K", short: "ISTA Q3_K", family: "ista", kind: "baseline", disk: 35.74, diskBytes: 38_375_223_776, gpu: 15.47, kl: 0.159394, chatKl: 0.109373, note: "includes a 20.27 GiB Q8_0 ngram table" },
+  { id: "ista_q3kxl_q8ng", name: "ISTA GSQ-RCO Q3_K_XL", short: "ISTA Q3_K_XL", family: "ista", kind: "baseline", disk: 37.75, diskBytes: 40_533_193_184, gpu: 17.48, kl: 0.099429, chatKl: 0.069062, note: "includes a 20.27 GiB Q8_0 ngram table" },
+  { id: "ista_q4ks_q8ng", name: "ISTA GSQ-RCO Q4_K_S", short: "ISTA Q4_K_S", family: "ista", kind: "baseline", disk: 39.75, diskBytes: 42_684_871_136, gpu: 19.49, kl: 0.06383, chatKl: 0.044202, note: "includes a 20.27 GiB Q8_0 ngram table" },
+  { id: "q2k", name: "GGUF Q2_K", short: "Q2_K", family: "ggml", kind: "baseline", disk: 25.95, diskBytes: 27_864_673_920, gpu: null, kl: 0.240409, chatKl: 0.183022 },
   { id: "q4km", name: "GGUF Q4_K_M", short: "Q4_K_M", family: "ggml", kind: "baseline", disk: 33.54, gpu: null, kl: 0.093589, chatKl: 0.085815, note: "34.74 GiB with its MTP head" },
-  { id: "q8_0", name: "GGUF Q8_0", short: "Q8_0", family: "ggml", kind: "baseline", disk: 55.87, gpu: null, kl: 0.02719, chatKl: 0.01784 },
+  { id: "q8_0", name: "GGUF Q8_0", short: "Q8_0", family: "ggml", kind: "baseline", disk: 55.87, diskBytes: 59_993_231_392, gpu: null, kl: 0.02719, chatKl: 0.01784 },
 ];
 
 /** Headline checkpoint for the hero and page metadata. */
