@@ -92,7 +92,14 @@ fn main() {
         }
     }
     println!("cargo:rustc-link-lib=static=erallm_cuda");
-    let (cudart_kind, cudart_name) = build_support::cudart_link_lib(&existing_lib_dirs, msvc);
+    let (cudart_kind, cudart_name) =
+        build_support::cudart_link_lib(&existing_lib_dirs, msvc, crt_static());
+    if msvc && cudart_kind == "dylib" {
+        println!(
+            "cargo:warning=linking cudart64_*.dll dynamically: build with \
+             RUSTFLAGS=\"-C target-feature=+crt-static\" to embed the CUDA runtime"
+        );
+    }
     println!("cargo:rustc-link-lib={cudart_kind}={cudart_name}");
     println!("cargo:rustc-link-lib=dylib=cublas");
     if let Some(cublas_dll) = cublas_dll {
@@ -105,6 +112,13 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib={lib}");
         }
     }
+}
+
+fn crt_static() -> bool {
+    env::var("CARGO_CFG_TARGET_FEATURE")
+        .unwrap_or_default()
+        .split(',')
+        .any(|f| f == "crt-static")
 }
 
 fn default_roots(msvc: bool) -> Vec<PathBuf> {
@@ -153,10 +167,7 @@ fn compile(dir: &Path, nvcc: &Path, msvc: bool, cublas_major: Option<u32>) -> io
             flags.push(format!("-DERALLM_CUBLAS_LINK_MAJOR={major}"));
         }
     }
-    let crt_static = env::var("CARGO_CFG_TARGET_FEATURE")
-        .unwrap_or_default()
-        .split(',')
-        .any(|f| f == "crt-static");
+    let crt_static = crt_static();
     let xcompiler = if msvc {
         format!(
             "-Xcompiler={}",

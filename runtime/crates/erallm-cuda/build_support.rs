@@ -123,8 +123,17 @@ pub fn lib_dirs(root: &Path, arch: &str, msvc: bool) -> Vec<PathBuf> {
 }
 
 /// Prefer `cudart_static.lib` on MSVC so `erallm.exe` needs no `cudart64_*.dll` at startup.
-pub fn cudart_link_lib(search_lib_dirs: &[PathBuf], msvc: bool) -> (&'static str, &'static str) {
+///
+/// `cudart_static.lib` pulls the static CRT (`LIBCMT`), so it is only safe with `+crt-static`.
+/// A `/MD` build (e.g. `cargo install`, which ignores the workspace `.cargo/config.toml`) links
+/// the `cudart64_*.dll` import library instead of mixing two C runtimes.
+pub fn cudart_link_lib(
+    search_lib_dirs: &[PathBuf],
+    msvc: bool,
+    crt_static: bool,
+) -> (&'static str, &'static str) {
     if msvc
+        && crt_static
         && search_lib_dirs
             .iter()
             .any(|dir| dir.join("cudart_static.lib").is_file())

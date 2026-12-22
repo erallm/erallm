@@ -40,6 +40,7 @@ jobs:
           filters: |
             rust:
               - 'Cargo.*'
+              - '.cargo/**'
               - 'rust-toolchain.toml'
               - 'rustfmt.toml'
               - 'clippy.toml'
@@ -416,7 +417,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "erallm.exe check failed" }
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found under $vs" }
           $deps = (& $dumpbin.FullName /dependents target\release\erallm.exe) | Out-String
+          if ($LASTEXITCODE -ne 0 -or $deps -notmatch "(?i)kernel32\.dll") { throw "dumpbin /dependents failed" }
           Write-Host $deps
           if ($deps -match "(?i)vcruntime140|msvcp140") { throw "unexpected VC++ Redistributable dependency (expected static CRT)" }
 
@@ -483,6 +486,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $deps = (& dumpbin.exe /dependents target\release\erallm.exe) | Out-String
+          if ($LASTEXITCODE -ne 0 -or $deps -notmatch "(?i)kernel32\.dll") { throw "dumpbin /dependents failed" }
           Write-Host $deps
           if ($deps -match "cudart64_") {
             throw "unexpected hard dependency on cudart64_*.dll (expected cudart_static.lib)"

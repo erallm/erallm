@@ -117,16 +117,21 @@ fn msvc_crt_and_windows_runtime_discovery() {
     std::fs::create_dir_all(&bin_dir).unwrap();
 
     assert_eq!(
-        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), true),
+        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), true, true),
         ("dylib", "cudart")
     );
     std::fs::write(lib_x64.join("cudart_static.lib"), b"").unwrap();
     assert_eq!(
-        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), true),
+        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), true, true),
         ("static", "cudart_static")
     );
     assert_eq!(
-        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), false),
+        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), false, true),
+        ("dylib", "cudart")
+    );
+    // A `/MD` build must not pull the static CRT through cudart_static.lib (LNK4098).
+    assert_eq!(
+        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), true, false),
         ("dylib", "cudart")
     );
 

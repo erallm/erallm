@@ -125,7 +125,9 @@ jobs:
           cargo build --release --locked --bin erallm
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found under $vs" }
           $deps = (& $dumpbin.FullName /dependents target\release\erallm.exe) | Out-String
+          if ($LASTEXITCODE -ne 0 -or $deps -notmatch "(?i)kernel32\.dll") { throw "dumpbin /dependents failed" }
           Write-Host $deps
           if ($deps -match "(?i)vcruntime140|msvcp140") { throw "unexpected VC++ Redistributable dependency" }
           & .\target\release\erallm.exe --version
@@ -188,12 +190,16 @@ jobs:
           PTXAS_LOG: ${{ github.workspace }}\target\ptxas.log
         run: |
           $ErrorActionPreference = "Stop"
-          cargo build --release --locked -p erallm --features cuda --bin erallm
+          $log = "target\cuda_build.log"
+          New-Item -ItemType Directory -Force -Path target | Out-Null
+          cargo build --release --locked -p erallm --features cuda --bin erallm 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { throw "cargo build --features cuda failed" }
+          if (Select-String -Path $log -Pattern "LNK4098" -Quiet) { throw "mixed C runtimes in erallm.exe (LNK4098)" }
           Select-String -Path $env:PTXAS_LOG -Pattern '^\[erallm-cuda build\] (.+): ([0-9.]+) s$' |
             Sort-Object { [double]$_.Matches[0].Groups[2].Value } -Descending |
             Select-Object -First 5 | ForEach-Object { Write-Host $_.Line }
           $deps = (& dumpbin.exe /dependents target\release\erallm.exe) | Out-String
+          if ($LASTEXITCODE -ne 0 -or $deps -notmatch "(?i)kernel32\.dll") { throw "dumpbin /dependents failed" }
           Write-Host $deps
           if ($deps -match "cudart64_") { throw "unexpected cudart64_*.dll dependency" }
           if ($deps -match "(?i)vcruntime140|msvcp140") { throw "unexpected VC++ Redistributable dependency" }
