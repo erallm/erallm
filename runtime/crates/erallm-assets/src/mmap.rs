@@ -74,10 +74,13 @@ impl MmapFile {
         &self.file
     }
 
-    /// Hint the kernel to prefetch the entire mapping into RAM (used for RAM-resident `Q4PLES1\0` tables).
+    /// Hint the OS to prefetch the entire mapping into RAM (used for RAM-resident `Q4PLES1\0`
+    /// tables): `MADV_WILLNEED` on Unix, `PrefetchVirtualMemory` on Windows.
     pub fn advise_willneed(&self) -> io::Result<()> {
         #[cfg(unix)]
         self.mmap.advise(Advice::WillNeed)?;
+        #[cfg(windows)]
+        prefetch_virtual_memory(&self.mmap)?;
         Ok(())
     }
 
@@ -88,15 +91,16 @@ impl MmapFile {
         Ok(())
     }
 
-    /// Let the Linux kernel read ahead during the linear pass, then resume random lookups.
+    /// Fault every page in, then resume random lookups. Linux re-enables kernel read-ahead for
+    /// the linear pass. Windows issues one `PrefetchVirtualMemory` call first, because a file
+    /// opened with `FILE_FLAG_RANDOM_ACCESS` otherwise faults in small clusters. A rejected
+    /// prefetch only loses speed: the touch pass still faults every page.
     pub(crate) fn warm_random_access(&self) {
         #[cfg(target_os = "linux")]
         let _ = self.mmap.advise(Advice::Normal);
-        let mut acc = 0u64;
-        for page in self.mmap.chunks(4096) {
-            acc = acc.wrapping_add(u64::from(page[0]));
-        }
-        std::hint::black_box(acc);
+        #[cfg(windows)]
+        let _ = prefetch_virtual_memory(&self.mmap);
+        touch_pages(&self.mmap);
         let _ = self.advise_random();
     }
 
@@ -149,6 +153,54 @@ pub fn advise_dontneed(_file: &File, _offset: u64, _len: u64) -> io::Result<()> 
     Ok(())
 }
 
+/// Read one byte per 4 KiB page so every page of `bytes` is resident afterwards.
+fn touch_pages(bytes: &[u8]) {
+    let mut acc = 0u64;
+    for page in bytes.chunks(4096) {
+        acc = acc.wrapping_add(u64::from(page[0]));
+    }
+    std::hint::black_box(acc);
+}
+
+/// Ask Windows to read `bytes` into RAM with large concurrent I/O (Windows 8+ `kernel32`).
+#[cfg(windows)]
+fn prefetch_virtual_memory(bytes: &[u8]) -> io::Result<()> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Win32MemoryRangeEntry {
+        virtual_address: *mut c_void,
+        number_of_bytes: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn PrefetchVirtualMemory(
+            process: *mut c_void,
+            number_of_entries: usize,
+            entries: *const Win32MemoryRangeEntry,
+            flags: u32,
+        ) -> i32;
+    }
+
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let entry = Win32MemoryRangeEntry {
+        virtual_address: bytes.as_ptr().cast_mut().cast(),
+        number_of_bytes: bytes.len(),
+    };
+    // SAFETY: `entry` describes the live mapping borrowed by `bytes` for the whole call, the
+    // pseudo-handle from `GetCurrentProcess` needs no close, and the call only reads `entry`.
+    let ok = unsafe { PrefetchVirtualMemory(GetCurrentProcess(), 1, &entry, 0) };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(windows)]
 fn open_file_random(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -199,5 +251,96 @@ mod tests {
         }
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn prefetch_virtual_memory_accepts_live_mapping() {
+        let path = scratch_file("prefetch");
+        let payload: Vec<u8> = (0..(64 * 4096)).map(|i| (i % 253) as u8).collect();
+        fs::write(&path, &payload).expect("write test payload");
+        {
+            // SAFETY: file is immutable for the lifetime of the mapping below.
+            let map = unsafe { MmapFile::open_random(&path) }.expect("open_random mmap");
+            prefetch_virtual_memory(map.as_bytes()).expect("PrefetchVirtualMemory");
+            map.advise_willneed().expect("advise_willneed");
+            assert_eq!(map.as_bytes(), payload.as_slice());
+        }
+        let _ = fs::remove_file(&path);
+    }
+
+    /// Write `len` bytes with `FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH` so none of the
+    /// file sits in the standby list and the first mapping faults from disk.
+    #[cfg(windows)]
+    fn write_cold_file(tag: &str, len: usize) -> std::path::PathBuf {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const CHUNK: usize = 8 << 20;
+        let path = scratch_file(tag);
+        let mut raw = vec![0u8; CHUNK + 4096];
+        let skew = raw.as_ptr().align_offset(4096);
+        let buf = &mut raw[skew..skew + CHUNK];
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = (i % 251) as u8 | 1;
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(0x2000_0000 | 0x8000_0000)
+            .open(&path)
+            .expect("open unbuffered test file");
+        for _ in 0..len / CHUNK {
+            file.write_all(buf).expect("unbuffered write");
+        }
+        path
+    }
+
+    /// Cold-cache warm-up comparison for Windows CI; run with `--ignored --nocapture`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "writes and reads 6 GiB; manual Windows benchmark"]
+    fn bench_cold_warm_windows() {
+        use std::time::Instant;
+
+        const LEN: usize = 1 << 30;
+        type Warm = fn(&Path) -> MmapFile;
+        let variants: [(&str, Warm); 3] = [
+            ("open+touch", |p| {
+                // SAFETY: the benchmark file is immutable while mapped.
+                let m = unsafe { MmapFile::open(p) }.expect("open");
+                touch_pages(m.as_bytes());
+                m
+            }),
+            ("open_random+touch", |p| {
+                // SAFETY: the benchmark file is immutable while mapped.
+                let m = unsafe { MmapFile::open_random(p) }.expect("open_random");
+                touch_pages(m.as_bytes());
+                m
+            }),
+            ("open_random+prefetch+touch", |p| {
+                // SAFETY: the benchmark file is immutable while mapped.
+                let m = unsafe { MmapFile::open_random(p) }.expect("open_random");
+                m.warm_random_access();
+                m
+            }),
+        ];
+        for round in 0..2 {
+            for k in 0..variants.len() {
+                let (name, warm) = variants[(k + round) % variants.len()];
+                let path = write_cold_file("cold_bench", LEN);
+                let t0 = Instant::now();
+                let map = warm(&path);
+                let secs = t0.elapsed().as_secs_f64();
+                drop(map);
+                let _ = fs::remove_file(&path);
+                println!(
+                    "[mmap-bench] round={round} variant={name} bytes={LEN} ms={:.1} gib_s={:.2}",
+                    secs * 1e3,
+                    LEN as f64 / f64::from(1u32 << 30) / secs
+                );
+            }
+        }
     }
 }
