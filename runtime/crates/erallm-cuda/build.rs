@@ -4,11 +4,12 @@ mod build_support;
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 fn setting(name: &str) -> Option<OsString> {
     env::var_os(name).filter(|s| !s.is_empty())
@@ -140,7 +141,8 @@ fn compile(dir: &Path, nvcc: &Path, msvc: bool, cublas_major: Option<u32>) -> io
         &arch,
         env::var("ERALLM_GDN_CHUNK_WY_MMA_ENABLED").ok().as_deref(),
     );
-    let mut flags = build_support::arch_flags(&arch);
+    let arch_flags = build_support::arch_flags(&arch);
+    let mut flags = arch_flags.clone();
     flags.push(format!(
         "-DERALLM_GDN_CHUNK_WY_MMA_ENABLED={}",
         u8::from(mma)
@@ -184,6 +186,7 @@ fn compile(dir: &Path, nvcc: &Path, msvc: bool, cublas_major: Option<u32>) -> io
         .unwrap_or(1)
         .min(sources.len());
     let order = build_support::compile_order(&sources);
+    let cpus = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let next = AtomicUsize::new(0);
     thread::scope(|scope| {
         for _ in 0..jobs {
@@ -192,7 +195,12 @@ fn compile(dir: &Path, nvcc: &Path, msvc: bool, cublas_major: Option<u32>) -> io
                     let src = &sources[i];
                     let log = objects[i].with_extension("ptxas.log");
                     let file = File::create(&log).expect("create compiler log");
-                    let status = Command::new(nvcc)
+                    let mut cmd = Command::new(nvcc);
+                    if let Some(n) = build_support::nvcc_threads(src, &arch_flags, cpus) {
+                        cmd.arg(format!("--threads={n}"));
+                    }
+                    let started = Instant::now();
+                    let status = cmd
                         .arg("-ccbin")
                         .arg(&host)
                         .args(&flags)
@@ -214,6 +222,7 @@ fn compile(dir: &Path, nvcc: &Path, msvc: bool, cublas_major: Option<u32>) -> io
                         .stderr(file)
                         .status()
                         .expect("invoke nvcc");
+                    append_wall_time(&log, src, started.elapsed());
                     if !status.success() {
                         next.store(sources.len(), Ordering::Relaxed);
                         panic!(
@@ -235,6 +244,18 @@ fn compile(dir: &Path, nvcc: &Path, msvc: bool, cublas_major: Option<u32>) -> io
         )?;
     }
     archive(dir, &objects, msvc)
+}
+
+/// Record the unit's wall time in its log so `PTXAS_LOG` shows the build's critical path.
+fn append_wall_time(log: &Path, src: &Path, elapsed: Duration) {
+    let line = format!(
+        "[erallm-cuda build] {}: {:.1} s\n",
+        src.display(),
+        elapsed.as_secs_f64()
+    );
+    if let Ok(mut file) = fs::OpenOptions::new().append(true).open(log) {
+        let _ = file.write_all(line.as_bytes());
+    }
 }
 
 fn archive(dir: &Path, objects: &[PathBuf], msvc: bool) -> io::Result<()> {

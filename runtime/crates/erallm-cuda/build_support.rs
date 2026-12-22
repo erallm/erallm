@@ -13,12 +13,29 @@ pub fn units(src: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// Template-heavy small-M kernels: the critical path of every CUDA build.
+const LONG_POLE_UNIT: &str = "trellis_smallm_mma_v2.cu";
+
 /// Launch the template-heavy small-M kernels first. On T4 this unit was still compiling
 /// after all 49 others had finished. Keep the archive and log order independent of scheduling.
 pub fn compile_order(sources: &[PathBuf]) -> Vec<usize> {
     let mut order: Vec<_> = (0..sources.len()).collect();
-    order.sort_by_key(|&i| !sources[i].ends_with("trellis_smallm_mma_v2.cu"));
+    order.sort_by_key(|&i| !sources[i].ends_with(LONG_POLE_UNIT));
     order
+}
+
+/// `nvcc --threads` for one unit of a multi-target fatbin build.
+///
+/// nvcc compiles the `-gencode` targets of one unit serially by default, so the long-pole unit
+/// alone bounds a multi-target build. Only that unit gets one thread per target, capped by
+/// `cpus`; the other units already run in parallel across jobs.
+pub fn nvcc_threads(unit: &Path, arch_flags: &[String], cpus: usize) -> Option<usize> {
+    let targets = arch_flags
+        .iter()
+        .filter(|f| f.starts_with("-gencode="))
+        .count();
+    let threads = targets.min(cpus);
+    (unit.ends_with(LONG_POLE_UNIT) && threads > 1).then_some(threads)
 }
 
 fn valid_arch_suffix(suffix: &str) -> bool {

@@ -408,9 +408,17 @@ jobs:
       - name: cargo test --locked --workspace --release --offline
         shell: pwsh
         run: cargo test --locked --workspace --release --offline
-      - name: Verify erallm.exe 0-GPU CLI check
+      - name: Verify erallm.exe 0-GPU CLI check and static CRT imports
         shell: pwsh
-        run: cargo run --locked --release --bin erallm -- check format/vectors/minimal_checkpoint --json
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo run --locked --release --bin erallm -- check format/vectors/minimal_checkpoint --json
+          if ($LASTEXITCODE -ne 0) { throw "erallm.exe check failed" }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          $deps = (& $dumpbin.FullName /dependents target\release\erallm.exe) | Out-String
+          Write-Host $deps
+          if ($deps -match "(?i)vcruntime140|msvcp140") { throw "unexpected VC++ Redistributable dependency (expected static CRT)" }
 
   rust-windows-cuda:
     name: rust-windows-cuda (windows-2022, CUDA 12.8.1 + MSVC build, C++ tests & DLL-free smoke, 0-GPU)
@@ -462,8 +470,15 @@ jobs:
         env:
           CUDA_ARCH: sm_89
           NVCC_JOBS: "4"
-        run: cargo build --locked --release -p erallm --features cuda --bin erallm
-      - name: Verify PE imports (static cudart, delay-loaded cublas) and stripped-PATH 0-GPU smoke
+        run: |
+          $log = "target\ref_audit\cuda_build.log"
+          New-Item -ItemType Directory -Force -Path target\ref_audit | Out-Null
+          cargo build --locked --release -p erallm --features cuda --bin erallm 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Select-String -Path $log -Pattern "LNK4098" -Quiet) {
+            throw "mixed C runtimes in erallm.exe (LNK4098); keep +crt-static in .cargo/config.toml"
+          }
+      - name: Verify PE imports (static CRT and cudart, delay-loaded cublas) and stripped-PATH 0-GPU smoke
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -471,6 +486,9 @@ jobs:
           Write-Host $deps
           if ($deps -match "cudart64_") {
             throw "unexpected hard dependency on cudart64_*.dll (expected cudart_static.lib)"
+          }
+          if ($deps -match "(?i)vcruntime140|msvcp140") {
+            throw "unexpected VC++ Redistributable dependency (expected static CRT)"
           }
           if ($deps -notmatch "cublas64_12\.dll") {
             throw "expected cublas64_12.dll in PE delay-load imports"

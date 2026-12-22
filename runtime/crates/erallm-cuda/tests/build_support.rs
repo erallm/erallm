@@ -81,6 +81,19 @@ fn arch_flags_supports_single_and_multi_arch_fatbins() {
 }
 
 #[test]
+fn only_the_long_pole_unit_gets_nvcc_threads() {
+    let fat = build_support::arch_flags("sm_80,sm_86,sm_89,sm_90,sm_100,sm_120,compute_120");
+    let pole = Path::new("csrc/src/trellis_smallm_mma_v2.cu");
+    let other = Path::new("csrc/src/cuda_engine_decode.cu");
+    assert_eq!(build_support::nvcc_threads(pole, &fat, 4), Some(4));
+    assert_eq!(build_support::nvcc_threads(pole, &fat, 64), Some(7));
+    assert_eq!(build_support::nvcc_threads(pole, &fat, 1), None);
+    assert_eq!(build_support::nvcc_threads(other, &fat, 64), None);
+    let single = build_support::arch_flags("sm_89");
+    assert_eq!(build_support::nvcc_threads(pole, &single, 64), None);
+}
+
+#[test]
 #[should_panic(expected = "unsupported multi-arch")]
 fn invalid_multi_arch_token_fails_closed() {
     let _ = build_support::arch_flags("sm_89,native");
