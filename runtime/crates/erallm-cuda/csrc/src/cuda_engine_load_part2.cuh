@@ -136,13 +136,17 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
 #else
   constexpr int kCublasDllMajor = CUBLAS_VER_MAJOR;
 #endif
-  const std::string cublas_dll = "cublas64_" + std::to_string(kCublasDllMajor) + ".dll";
+  // Probe before the first delay-loaded cuBLAS call: a failed delay load raises an SEH exception.
+  const std::string major = std::to_string(kCublasDllMajor);
+  const std::string cublas_dll = "cublas64_" + major + ".dll";
   if (::GetModuleHandleA(cublas_dll.c_str()) == nullptr &&
       ::LoadLibraryA(cublas_dll.c_str()) == nullptr) {
-    throw std::runtime_error(
-        "failed to load " + cublas_dll +
-        " (install CUDA Toolkit or extract the matching erallm Windows CUDA runtime zip next to "
-        "erallm.exe)");
+    const unsigned long win32_err = ::GetLastError();
+    throw std::runtime_error("failed to load " + cublas_dll + " (Win32 error " +
+                             std::to_string(win32_err) + "); it also needs cublasLt64_" + major +
+                             ".dll. Install the CUDA " + major +
+                             " Toolkit, or extract the erallm cuda" + major +
+                             "-runtime zip into the directory that holds erallm.exe");
   }
 #endif
   chk_cublas(cublasCreate(&cublas), "cublasCreate");
