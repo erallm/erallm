@@ -5,7 +5,7 @@
     pareto    -> website/public/fig/pareto-frontier-1600.webp   (1600x900)
     speed     -> website/public/fig/speed-and-hardware-1600.webp (1600x900)
     footprint -> docs/assets/footprint-and-fidelity.webp         (2400x1350)
-  Numbers are copied from eval/published/metrics.json (schema v2, 2026-12-21).
+  Numbers are copied from eval/published/metrics.json (schema v2, 2026-12-22).
 -->
 <html lang="en">
 <head>
@@ -31,22 +31,41 @@
 const P = {
   e33: { name: "EraLLM 3.3bpw", short: "3.3bpw", fam: "era", disk: 21.70, nonple: 14.38, ple: 7.30, kl: 0.082364, chat: 0.069777 },
   e42: { name: "EraLLM 4.2bpw", short: "4.2bpw", fam: "era", disk: 27.85, nonple: 18.14, ple: 9.69, kl: 0.047462, chat: 0.035512 },
+  e51: { name: "EraLLM 5.1bpw", short: "5.1bpw", fam: "era", disk: 33.48, nonple: 21.39, ple: 12.07, kl: 0.03372, chat: 0.024894 },
   e61: { name: "EraLLM 6.1bpw", short: "6.1bpw", fam: "era", disk: 40.33, nonple: 25.86, ple: 14.45, kl: 0.026333, chat: 0.017965 },
-  q4km: { name: "GGUF Q4_K_M", short: "Q4_K_M", fam: "ggml", disk: 33.54, nonple: null, kl: 0.093589, chat: 0.085815 },
+  udq2: { name: "Unsloth UD-Q2_K_XL", short: "UD-Q2_K_XL", fam: "ud", disk: 25.78, nonple: null, kl: 0.12131, chat: 0.089428 },
+  udq3: { name: "Unsloth UD-Q3_K_XL", short: "UD-Q3_K_XL", fam: "ud", disk: 28.76, nonple: null, kl: 0.073906, chat: 0.054353 },
   udq4: { name: "Unsloth UD-Q4_K_XL", short: "UD-Q4_K_XL", fam: "ud", disk: 33.75, nonple: null, kl: 0.050064, chat: 0.033355 },
-  x417: { name: "ExLlamaV3 4.17bpw", short: "ExLlamaV3 4.17bpw", fam: "exl3", disk: 38.28, nonple: 17.85, kl: 0.056493, chat: 0.038452 },
-  x608: { name: "ExLlamaV3 6.08bpw", short: "ExLlamaV3 6.08bpw", fam: "exl3", disk: 46.06, nonple: 25.42, kl: 0.027825, chat: 0.018724 },
+  udq5: { name: "Unsloth UD-Q5_K_XL", short: "UD-Q5_K_XL", fam: "ud", disk: 40.23, nonple: null, kl: 0.035162, chat: 0.024083 },
+  udq6: { name: "Unsloth UD-Q6_K_XL", short: "UD-Q6_K_XL", fam: "ud", disk: 48.63, nonple: null, kl: 0.029554, chat: 0.02059 },
+  x317: { name: "ExLlamaV3 3.17bpw", short: "EXL3 3.17", fam: "exl3", disk: 34.13, nonple: null, kl: 0.119544, chat: 0.083386 },
+  x365: { name: "ExLlamaV3 3.65bpw", short: "EXL3 3.65", fam: "exl3", disk: 36.06, nonple: null, kl: 0.078193, chat: 0.0531 },
+  x417: { name: "ExLlamaV3 4.17bpw", short: "EXL3 4.17", fam: "exl3", disk: 38.28, nonple: 17.85, kl: 0.056493, chat: 0.038452 },
+  x513: { name: "ExLlamaV3 5.13bpw", short: "EXL3 5.13", fam: "exl3", disk: 42.10, nonple: null, kl: 0.035115, chat: 0.023511 },
+  x608: { name: "ExLlamaV3 6.08bpw", short: "EXL3 6.08", fam: "exl3", disk: 46.06, nonple: 25.42, kl: 0.027825, chat: 0.018724 },
+  ista_iq3xxs_q8ng: { name: "ISTA GSQ-RCO IQ3_XXS", short: "ISTA IQ3_XXS", fam: "ista", disk: 34.74, nonple: 14.47, kl: 0.166718, chat: 0.117557 },
+  ista_q3k_q8ng: { name: "ISTA GSQ-RCO Q3_K", short: "ISTA Q3_K", fam: "ista", disk: 35.74, nonple: 15.47, kl: 0.159394, chat: 0.109373 },
+  ista_q3kxl_q8ng: { name: "ISTA GSQ-RCO Q3_K_XL", short: "ISTA Q3_K_XL", fam: "ista", disk: 37.75, nonple: 17.48, kl: 0.099429, chat: 0.069062 },
+  ista_q4ks_q8ng: { name: "ISTA GSQ-RCO Q4_K_S", short: "ISTA Q4_K_S", fam: "ista", disk: 39.75, nonple: 19.49, kl: 0.06383, chat: 0.044202 },
+  q2k: { name: "GGUF Q2_K", short: "Q2_K", fam: "ggml", disk: 25.95, nonple: null, kl: 0.240409, chat: 0.183022 },
+  q4km: { name: "GGUF Q4_K_M", short: "Q4_K_M", fam: "ggml", disk: 33.54, nonple: null, kl: 0.093589, chat: 0.085815 },
   q8_0: { name: "GGUF Q8_0", short: "Q8_0", fam: "ggml", disk: 55.87, nonple: null, kl: 0.02719, chat: 0.01784 },
 };
 const BF16 = { disk: 105.84, nonple: 67.69, ple: 38.15 };
+// nvidia-smi capacity the RTX 4090 reports (tkt002_rtx4090_v020_5p1_bench_receipt.json).
+const RTX_CAP_MIB = 24564;
 const RTX = {
   e33: { pre512: 11471.7, pre4k: 12567.1, text512: 216.0, code512: 215.5, text4k: 206.7, vram512: 15.62, vram4k: 15.94 },
   e42: { pre512: 11159.8, pre4k: 12533.2, text512: 213.7, code512: 213.1, text4k: 203.7, vram512: 19.11, vram4k: 19.43 },
+  e51: { pre512: 8284.5, pre4k: 9984.0, text512: 146.0, code512: 146.7, text4k: 142.5, vram512: 22.61, vram4k: 22.94, vram4kMib: 23488 },
 };
 const M4 = [["Decode vs llama.cpp, MTP on", 1.82], ["Decode vs mlx, MTP on", 1.68], ["4K end-to-end vs llama.cpp", 1.27], ["Decode vs llama.cpp, MTP off", 1.19], ["4K end-to-end vs mlx", 1.08]];
-const COL = { era: "#2563EB", ud: "#E11D48", exl3: "#D97706", ggml: "#8A93A0" };
-const LBL = { era: "#2563EB", ud: "#E11D48", exl3: "#B45309", ggml: "#4B5563" };
+const FAMS = ["era", "ud", "exl3", "ista", "ggml"];
+const FAM_LABEL = { era: "EraLLM v2", ud: "Unsloth Dynamic", exl3: "ExLlamaV3", ista: "ISTA GSQ-RCO", ggml: "GGUF" };
+const COL = { era: "#2563EB", ud: "#E11D48", exl3: "#D97706", ista: "#0D9488", ggml: "#8A93A0" };
+const LBL = { era: "#2563EB", ud: "#E11D48", exl3: "#B45309", ista: "#0F766E", ggml: "#4B5563" };
 const MONO = "ui-monospace, SFMono-Regular, Menlo, monospace";
+const DATE = "2026-12-22";
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
 function t(x, y, s, o = {}) {
@@ -69,99 +88,176 @@ function marker(fam, x, y, s = 1) {
   if (fam === "era") return `<path ${tr} ${st} d="${star(11)}"/>`;
   if (fam === "ud") return `<path ${tr} ${st} d="M-6,-6H6V6H-6Z"/>`;
   if (fam === "exl3") return `<path ${tr} ${st} d="M0,-8L7.5,5.5H-7.5Z"/>`;
+  if (fam === "ista") return `<path ${tr} ${st} d="M0,-8L8,0L0,8L-8,0Z"/>`;
   return `<circle ${tr} ${st} r="6.5"/>`;
 }
 const card = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="16" fill="#fff" stroke="#E4E2DC"/>`;
-const pct = (v) => `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}%`;
+
+// ---------- Collision-free label placement (same method as website/src/lib/labels.ts) ----------
+const NARROW_CH = new Set([..."iljI.,:;'!| "]), SLIM_CH = new Set([..."rtf-()/·"]);
+function em(ch) {
+  if (NARROW_CH.has(ch)) return 0.3;
+  if (SLIM_CH.has(ch)) return 0.4;
+  if (ch === "_") return 0.6;
+  if (ch >= "0" && ch <= "9") return 0.62;
+  if (ch === "W" || ch === "M") return 0.88;
+  if (ch === "m" || ch === "w") return 0.78;
+  if (ch >= "A" && ch <= "Z") return 0.74;
+  return 0.55;
+}
+const textW = (s, size, mono) => (mono ? s.length * size * 0.62 : [...s].reduce((w, ch) => w + em(ch), 0) * size);
+const ovl = (a, b) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
+function segHits([x1, y1, x2, y2], b) {
+  let t0 = 0, t1 = 1; const dx = x2 - x1, dy = y2 - y1;
+  const p = [-dx, dx, -dy, dy], q = [x1 - b.x0, b.x1 - x1, y1 - b.y0, b.y1 - y1];
+  for (let i = 0; i < 4; i++) {
+    if (p[i] === 0) { if (q[i] < 0) return false; continue; }
+    const r = q[i] / p[i];
+    if (p[i] < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; }
+  }
+  return true;
+}
+const DIRS = ["E", "W", "N", "S", "NE", "SE", "NW", "SW"];
+function placeLabels(items, opt) {
+  const subGap = opt.subGap, markers = opt.markers.map(([x, y]) => ({ x0: x - opt.r, y0: y - opt.r, x1: x + opt.r, y1: y + opt.r }));
+  const taken = [...opt.keepOut], placed = {};
+  const crowd = (it) => items.filter((o) => o !== it && Math.hypot(o.x - it.x, o.y - it.y) < 80).length;
+  const order = [...items].sort((a, b) => Number(!!b.required) - Number(!!a.required) || crowd(b) - crowd(a) || a.x - b.x);
+  for (const it of order) {
+    const w = Math.max(textW(it.text, it.size), it.sub ? textW(it.sub, it.subSize, true) : 0) + 6;
+    const asc = it.size + 3, desc = (it.sub ? subGap + it.subSize * 0.22 : it.size * 0.22) + 3;
+    const h = asc + desc, r = opt.r + 3;
+    let best = null;
+    for (const [ring, ext] of it.required ? [[0, 0], [1, 9], [2, 20]] : [[0, 0], [1, 9]]) {
+      const c = [[it.x + r + ext, it.y - h / 2 + asc, "start"], [it.x - r - ext, it.y - h / 2 + asc, "end"], [it.x, it.y - r - ext - desc, "middle"], [it.x, it.y + r + ext + asc, "middle"],
+        [it.x + r * 0.7 + ext, it.y - r * 0.7 - ext - desc, "start"], [it.x + r * 0.7 + ext, it.y + r * 0.7 + ext + asc, "start"],
+        [it.x - r * 0.7 - ext, it.y - r * 0.7 - ext - desc, "end"], [it.x - r * 0.7 - ext, it.y + r * 0.7 + ext + asc, "end"]];
+      c.forEach(([bx, by, anchor], idx) => {
+        const pref = it.prefer ?? DIRS, pi = pref.indexOf(DIRS[idx]), rank = pi === -1 ? pref.length + idx : pi;
+        const x0 = anchor === "start" ? bx - 3 : anchor === "end" ? bx - w + 3 : bx - w / 2;
+        const box = { x0, y0: by - asc, x1: x0 + w, y1: by + desc };
+        if (box.x0 < opt.bounds.x0 || box.x1 > opt.bounds.x1 || box.y0 < opt.bounds.y0 || box.y1 > opt.bounds.y1) return;
+        let hit = 0;
+        for (const tb of taken) hit += ovl(box, tb);
+        for (const mb of markers) hit += ovl(box, mb);
+        if (hit > 0 && !it.required) return;
+        const lines = opt.segments.filter((s) => segHits(s, box)).length;
+        const cost = hit * 1000 + rank + ring * 9 + lines * 30;
+        if (!best || cost < best.cost) best = { cost, p: { x: bx, y: by, anchor }, box };
+      });
+      if (best && ring === 0 && best.cost < 9) break;
+    }
+    if (!best) continue;
+    placed[it.id] = best.p; taken.push(best.box);
+  }
+  return placed;
+}
 
 // ---------- Pareto: two panels, Public 530k and Chat 152i ----------
+const PAIRED = new Set(["q4km", "udq4", "x417", "x608", "q8_0", "udq5"]);
+const ERA_PREFER = ["SW", "W", "S", "SE", "E", "NW", "N", "NE"];
 function frontier(ids, k) {
   const out = []; let best = Infinity;
   for (const id of [...ids].sort((a, b) => P[a].disk - P[b].disk)) if (P[id][k] < best) { out.push(id); best = P[id][k]; }
   return out;
 }
-function paretoPanel(ox, oy, w, h, k, title, note, labels) {
-  const m = { l: 70, r: 26, t: 64, b: 62 };
+/** One-line callout pill: bold lead, then a lighter qualifier. */
+function pill(x, y, lead, rest, tone) {
+  const warn = tone === "warn";
+  rest = `·  ${rest}`;
+  const w = textW(lead, 14.5) + textW(rest, 13.5) + 40;
+  return `<rect x="${x}" y="${y}" width="${w.toFixed(1)}" height="30" rx="15" fill="${warn ? "#FFF7ED" : "#0B1220"}"${warn ? ' stroke="#FED7AA"' : ""}/>` +
+    t(x + 14, y + 20, lead, { size: 14.5, weight: 700, fill: warn ? "#9A3412" : "#fff" }) +
+    t(x + 14 + textW(lead, 14.5) + 10, y + 20, rest, { size: 13.5, fill: warn ? "#9A3412" : "#CBD5E1" });
+}
+function paretoPanel(ox, oy, w, h, k, title, note, callout) {
+  const m = { l: 70, r: 22, t: 96, b: 62 };
   const iw = w - m.l - m.r, ih = h - m.t - m.b;
-  const xd = [18, 60], yd = [Math.log(0.015), Math.log(0.11)];
+  const xd = [8, 58], yd = [Math.log(0.0122), Math.log(0.26)];
   const X = (v) => ox + m.l + ((v - xd[0]) / (xd[1] - xd[0])) * iw;
   const Y = (v) => oy + m.t + ih - ((Math.log(v) - yd[0]) / (yd[1] - yd[0])) * ih;
-  const ids = Object.keys(P);
+  const ids = Object.keys(P), xy = (id) => [X(P[id].disk), Y(P[id][k])];
   let s = card(ox, oy, w, h);
   s += t(ox + 24, oy + 36, title, { size: 18, weight: 700, fill: "#0B1220" });
   s += t(ox + w - 24, oy + 36, note, { size: 13, fill: "#6B7280", anchor: "end", mono: true });
-  const fr = frontier(ids, k).map((id) => [X(P[id].disk), Y(P[id][k])]);
-  const top = oy + m.t, right = ox + m.l + iw;
+  s += pill(ox + 24, oy + 50, callout.lead, callout.rest, callout.tone);
+  const fr = frontier(ids, k).map(xy);
+  const top = oy + m.t, right = ox + m.l + iw, bottom = top + ih;
   const poly = [[fr[0][0], top], ...fr, [right, fr[fr.length - 1][1]], [right, top]].map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
   s += `<polygon points="${poly}" fill="#EEF3FE" opacity=".7"/>`;
-  for (const v of [0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.1]) {
+  for (const v of [0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.1, 0.15, 0.2]) {
     s += `<line x1="${ox + m.l}" x2="${right}" y1="${Y(v)}" y2="${Y(v)}" stroke="#ECEBE6"/>` + t(ox + m.l - 10, Y(v) + 4.5, v.toFixed(2), { size: 13, fill: "#6B7280", anchor: "end" });
   }
-  for (let v = 20; v <= 60; v += 5) {
-    s += `<line x1="${X(v)}" x2="${X(v)}" y1="${top}" y2="${top + ih}" stroke="#ECEBE6"/>` + t(X(v), top + ih + 22, String(v), { size: 13, fill: "#6B7280", anchor: "middle" });
+  for (let v = 10; v <= 55; v += 5) {
+    s += `<line x1="${X(v)}" x2="${X(v)}" y1="${top}" y2="${bottom}" stroke="#ECEBE6"/>` + t(X(v), bottom + 22, String(v), { size: 13, fill: "#6B7280", anchor: "middle" });
   }
-  s += `<line x1="${ox + m.l}" x2="${right}" y1="${top + ih}" y2="${top + ih}" stroke="#D4D2CB"/>`;
+  s += `<line x1="${ox + m.l}" x2="${right}" y1="${bottom}" y2="${bottom}" stroke="#D4D2CB"/>`;
   s += t(ox + m.l + iw / 2, oy + h - 16, "Disk footprint, GiB (all runnable weights)", { size: 14, fill: "#1F2937", anchor: "middle" });
   s += t(0, 0, `${k === "kl" ? "Public 530k KL" : "Chat 152i macro KL"} · log · lower is better`, { size: 14, fill: "#1F2937", anchor: "middle", transform: `translate(${ox + 20},${top + ih / 2}) rotate(-90)` });
   s += t(right - 10, top + 22, "Dominated region", { size: 13, fill: "#6B7280", anchor: "end", style: "italic" });
+  const segs = [];
+  const series = FAMS.map((f) => ids.filter((id) => P[id].fam === f).sort((a, b) => P[a].disk - P[b].disk).map(xy));
+  for (const pts of [...series, fr]) for (let i = 1; i < pts.length; i++) segs.push([...pts[i - 1], ...pts[i]]);
   s += `<path d="${fr.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("")}" fill="none" stroke="#93B4F5" stroke-width="2" stroke-dasharray="6 5"/>`;
-  for (const fam of ["exl3", "era"]) {
-    const ps = ids.filter((id) => P[id].fam === fam).sort((a, b) => P[a].disk - P[b].disk);
-    s += `<path d="${ps.map((id, i) => `${i ? "L" : "M"}${X(P[id].disk).toFixed(1)},${Y(P[id][k]).toFixed(1)}`).join("")}" fill="none" stroke="${COL[fam]}" stroke-width="${fam === "era" ? 3.5 : 2}" opacity="${fam === "era" ? 1 : 0.85}" stroke-linecap="round"/>`;
-  }
+  FAMS.forEach((fam, fi) => {
+    const pts = series[fi]; if (pts.length < 2) return;
+    const era = fam === "era";
+    s += `<path d="${pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("")}" fill="none" stroke="${COL[fam]}" stroke-width="${era ? 3.5 : 2}" opacity="${era ? 1 : 0.6}" stroke-linecap="round"${fam === "ggml" ? ' stroke-dasharray="2 4"' : ""}/>`;
+  });
+  const keepOut = [{ x0: right - 140, y0: top, x1: right, y1: top + 30 }];
+  const placed = placeLabels(ids.map((id) => {
+    const p = P[id], [x, y] = xy(id), era = p.fam === "era";
+    return { id, x, y, text: era ? p.name : p.short, sub: era ? `${p.disk.toFixed(2)} GiB · ${p[k].toFixed(4)}` : null, size: era ? 16 : 13.5, subSize: 12.5,
+      required: era || PAIRED.has(id), prefer: era ? ERA_PREFER : null };
+  }), { bounds: { x0: ox + m.l + 2, y0: top + 2, x1: right - 2, y1: bottom - 2 }, r: 10, markers: ids.map(xy), keepOut, segments: segs, subGap: 17 });
   for (const id of [...ids].sort((a) => (P[a].fam === "era" ? 1 : -1))) {
-    const p = P[id], cx = X(p.disk), cy = Y(p[k]);
+    const p = P[id], [cx, cy] = xy(id);
     s += marker(p.fam, cx, cy, p.fam === "era" ? 1.15 : 1.1);
-    const L = labels[id]; if (!L) continue;
-    const [dx, dy, an] = L, lx = cx + dx, ly = cy + dy;
-    s += t(lx, ly, p.fam === "era" ? p.name : p.short, { size: p.fam === "era" ? 16 : 14, weight: 650, fill: LBL[p.fam], anchor: an, halo: true });
-    s += t(lx, ly + 17, `${p.disk.toFixed(2)} GiB · ${p[k].toFixed(4)}`, { size: 12.5, fill: "#6B7280", anchor: an, mono: true, halo: true });
+  }
+  for (const id of ids) {
+    const L = placed[id]; if (!L) continue;
+    const p = P[id], era = p.fam === "era";
+    s += t(L.x.toFixed(1), L.y.toFixed(1), era ? p.name : p.short, { size: era ? 16 : 13.5, weight: 650, fill: LBL[p.fam], anchor: L.anchor, halo: true });
+    if (era) s += t(L.x.toFixed(1), (L.y + 17).toFixed(1), `${p.disk.toFixed(2)} GiB · ${p[k].toFixed(4)}`, { size: 12.5, fill: "#6B7280", anchor: L.anchor, mono: true, halo: true });
   }
   return s;
 }
 function legend(x, y) {
-  const items = [["era", "EraLLM export"], ["ud", "Unsloth UD"], ["exl3", "ExLlamaV3"], ["ggml", "GGUF"]];
   let s = "", cx = x;
-  for (const [f, l] of items) { s += marker(f, cx + 8, y - 5, 0.85) + t(cx + 22, y, l, { size: 14, fill: "#1F2937" }); cx += 22 + l.length * 7.6 + 26; }
+  for (const f of FAMS) {
+    const n = Object.values(P).filter((p) => p.fam === f).length, l = FAM_LABEL[f];
+    s += marker(f, cx + 8, y - 5, 0.85) + t(cx + 22, y, l, { size: 14, weight: f === "era" ? 700 : 400, fill: f === "era" ? "#1E3A8A" : "#1F2937" }) + t(cx + 22 + textW(l, 14) + 6, y, String(n), { size: 12.5, fill: "#6B7280", mono: true });
+    cx += 22 + textW(l, 14) + 6 + 20 + 26;
+  }
   s += `<line x1="${cx}" x2="${cx + 22}" y1="${y - 5}" y2="${y - 5}" stroke="#93B4F5" stroke-width="2" stroke-dasharray="6 5"/>` + t(cx + 30, y, "Measured Pareto frontier", { size: 14, fill: "#1F2937" });
   return s;
 }
-function chip(x, y, w, lines, tone) {
-  const fill = tone === "warn" ? "#FFF7ED" : "#0B1220", c1 = tone === "warn" ? "#9A3412" : "#fff", c2 = tone === "warn" ? "#9A3412" : "#CBD5E1";
-  return `<rect x="${x}" y="${y}" width="${w}" height="56" rx="10" fill="${fill}" ${tone === "warn" ? 'stroke="#FED7AA"' : ""}/>` +
-    t(x + 16, y + 25, lines[0], { size: 17, weight: 700, fill: c1 }) + t(x + 16, y + 44, lines[1], { size: 12.5, fill: c2 });
-}
 function pareto() {
   const W = 1600, H = 900;
-  let s = legend(56, 816);
-  s += paretoPanel(56, 140, 735, 640, "kl", "Public 530k · token mean", "530,418 tokens", {
-    e33: [16, -8, "start"], e42: [-16, 22, "end"], e61: [-16, 6, "end"], q4km: [14, 5, "start"], udq4: [-8, -32, "middle"],
-    x417: [14, -10, "start"], x608: [0, 30, "middle"], q8_0: [0, -40, "middle"] });
-  s += paretoPanel(809, 140, 735, 640, "chat", "Chat 152i · macro KL", "152 items · S1024/S2048/S8192", {
-    e33: [16, -8, "start"], e42: [-16, 6, "end"], e61: [14, 26, "start"], q4km: [14, 5, "start"], udq4: [16, -10, "start"],
-    x417: [14, -10, "start"], x608: [0, -40, "middle"], q8_0: [0, -40, "middle"] });
-  s += chip(56 + 86, 140 + 500, 310, ["−5.2% KL · 5.91 GiB smaller", "EraLLM 4.2bpw vs Unsloth UD-Q4_K_XL"], "ink");
-  s += chip(809 + 396, 140 + 206, 310, ["+6.5% Chat KL vs UD-Q4_K_XL", "4.2bpw trails here (outside 95% CI)"], "warn");
+  let s = legend(56, 826);
+  s += paretoPanel(56, 148, 735, 650, "kl", "Public 530k · token mean", "530,418 tokens", { lead: "All 17 baselines dominated", rest: "5.1bpw −32.6% vs UD-Q4_K_XL at iso-disk", tone: "ink" });
+  s += paretoPanel(809, 148, 735, 650, "chat", "Chat 152i · macro KL", "152 items · 4 task strata", { lead: "4.2bpw +6.5% vs UD-Q4_K_XL", rest: "UD-Q5_K_XL and Q8_0 stay on the frontier", tone: "warn" });
   return { svg: `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="position:absolute;left:0;top:0">${s}</svg>`,
-    eb: "EraLLM · Qwen4-35B-A3B · v2 metrics", h1: "EraLLM holds the Public 530k frontier at all three sizes",
-    sub: "Disk footprint vs full-vocab FP64 KL to base_fp32 (TF32=off, hard top-8). Three exports, five matched baselines. Lower-left is better.",
-    foot: "Teacher base_fp32: BF16 weights evaluated in FP32. Public 530k: 1,038 × 512 tokens, token mean. Chat 152i: 330,812 response tokens, equal-weighted macro over S1024/S2048/S8192. On Chat 152i, UD-Q4_K_XL and Q8_0 sit on the frontier; 6.1bpw ties ExLlamaV3 6.08bpw and Q8_0 within the 95% CI. Metrics 2026-12-21." };
+    eb: "EraLLM · Qwen4-35B-A3B · v2 metrics", h1: "EraLLM holds the whole Public 530k frontier against 17 matched baselines",
+    sub: "Disk footprint vs full-vocab FP64 KL to base_fp32 (TF32=off, hard top-8). Four EraLLM v2 exports, 17 baselines from four families. Lower-left is better.",
+    foot: `Teacher base_fp32: BF16 weights evaluated in FP32. Public 530k: 1,038 × 512 tokens, token mean. Chat 152i: 330,812 response tokens, equal-weighted macro over 4 task strata (think_long, think_short, cot_nothink, ifeval). On Chat 152i, UD-Q5_K_XL and Q8_0 stay on the frontier; 6.1bpw ties Q8_0 and ExLlamaV3 6.08bpw within the 95% CI. Cross-GPU parity: T4 and L4 re-scores within 3.96e-5 of RTX 4090. Metrics ${DATE}.` };
 }
 
 // ---------- Speed and hardware ----------
 function hbar(x, y, w, h, v, max, color, label, val, opts = {}) {
   const bw = (v / max) * w;
-  let s = t(x - 14, y + h / 2 + 5, label, { size: 14.5, weight: opts.bold ? 650 : 400, fill: "#1F2937", anchor: "end" });
-  s += `<rect x="${x}" y="${y}" width="${bw.toFixed(1)}" height="${h}" rx="4" fill="${color}"/>`;
-  s += t(x + bw + 10, y + h / 2 + 5, val, { size: 15, weight: 700, fill: "#0B1220", mono: true });
+  let s = label ? t(x - 14, y + h / 2 + 5, label, { size: opts.size ?? 14.5, weight: opts.bold ? 650 : 400, fill: "#1F2937", anchor: "end" }) : "";
+  s += `<rect x="${x}" y="${y}" width="${bw.toFixed(1)}" height="${h}" rx="3" fill="${color}"/>`;
+  s += t(x + bw + 8, y + h / 2 + 4.5, val, { size: opts.vsize ?? 13.5, weight: 650, fill: "#0B1220", mono: true });
   return s;
 }
 function speed() {
   const W = 1600, H = 900;
   let s = "";
+  const tiers = [["e33", "3.3bpw"], ["e42", "4.2bpw"], ["e51", "5.1bpw"]];
   // stat strip
-  const stats = [[RTX.e33.text512.toFixed(1), " tok/s", "RTX 4090 decode, EraLLM 3.3bpw", "#2563EB"], [RTX.e42.text512.toFixed(1), " tok/s", "RTX 4090 decode, EraLLM 4.2bpw", "#2563EB"],
-    [`${(RTX.e33.pre4k / 1000).toFixed(1)}k`, " tok/s", "RTX 4090 prefill, 4K prompt, 3.3bpw", "#2563EB"], [`${M4[0][1].toFixed(2)}×`, "", "M4 Max decode vs llama.cpp (historical)", "#0B1220"]];
+  const stats = [[RTX.e33.text512.toFixed(1), " tok/s", "RTX 4090 decode, EraLLM 3.3bpw", "#2563EB"], [RTX.e42.text512.toFixed(1), " tok/s", "RTX 4090 decode, 4.2bpw · speed sweet spot", "#2563EB"],
+    [RTX.e51.text512.toFixed(1), " tok/s", "RTX 4090 decode, 5.1bpw · max fidelity on 24 GB", "#2563EB"], [`${M4[0][1].toFixed(2)}×`, "", "M4 Max decode vs llama.cpp (historical)", "#0B1220"]];
   s += card(56, 132, 1488, 104);
   stats.forEach(([big, unit, l, c], i) => {
     const x = 56 + i * 372;
@@ -175,34 +271,50 @@ function speed() {
   s += `<rect x="${cx + 24}" y="${cy + 26}" width="7" height="26" rx="2" fill="#76B900"/>`;
   s += t(cx + 42, cy + 47, "NVIDIA RTX 4090", { size: 22, weight: 700, fill: "#0B1220" }) + t(cx + 230, cy + 47, "24 GiB · erallm v0.2.0", { size: 16, fill: "#6B7280" });
   s += t(cx + 24, cy + 76, "40 layers on GPU, --speculative off, mean of 2 warm runs, 128 generated tokens", { size: 13.5, fill: "#6B7280" });
-  const bx = cx + 190, bw = 330;
+  // decode: one group of three thin bars per tier
+  const shade = ["#2563EB", "#7FA3F2", "#BFD0F8"];
+  const bx = cx + 110, bwid = 250;
   s += t(cx + 24, cy + 112, "Decode · tok/s · higher is better", { size: 14.5, weight: 650, fill: "#1F2937" });
-  const dec = [["3.3bpw · 512 text", RTX.e33.text512], ["4.2bpw · 512 text", RTX.e42.text512], ["3.3bpw · 512 code", RTX.e33.code512], ["4.2bpw · 512 code", RTX.e42.code512], ["3.3bpw · 4K text", RTX.e33.text4k], ["4.2bpw · 4K text", RTX.e42.text4k]];
-  dec.forEach(([l, v], i) => { s += hbar(bx, cy + 128 + i * 34, 210, 24, v, 230, i % 2 ? "#2563EB" : "#7FA3F2", l, v.toFixed(1)); });
-  const px = cx + 650;
-  s += t(px - 120, cy + 112, "Prefill · tok/s", { size: 14.5, weight: 650, fill: "#1F2937" });
-  const pre = [["3.3 · 512", RTX.e33.pre512], ["4.2 · 512", RTX.e42.pre512], ["3.3 · 4K", RTX.e33.pre4k], ["4.2 · 4K", RTX.e42.pre4k]];
-  pre.forEach(([l, v], i) => { s += hbar(px, cy + 128 + i * 34, 130, 24, v, 13000, i % 2 ? "#2563EB" : "#7FA3F2", l, v.toFixed(1)); });
+  [["512 text", 0], ["512 code", 1], ["4K text", 2]].forEach(([l, i], j) => {
+    const lx = cx + 24 + j * 104;
+    s += `<rect x="${lx}" y="${cy + 124}" width="11" height="11" rx="2" fill="${shade[i]}"/>` + t(lx + 16, cy + 134, l, { size: 12.5, fill: "#4B5563" });
+  });
+  tiers.forEach(([id, l], g) => {
+    const gy = cy + 148 + g * 56;
+    s += t(bx - 14, gy + 25, l, { size: 14.5, weight: 650, fill: "#1F2937", anchor: "end" });
+    [RTX[id].text512, RTX[id].code512, RTX[id].text4k].forEach((v, i) => { s += hbar(bx, gy + i * 16, bwid, 13, v, 230, shade[i], "", v.toFixed(1), { vsize: 12.5 }); });
+  });
+  // prefill: two thin bars per tier
+  const px = cx + 560, pwid = 210;
+  s += t(px - 90, cy + 112, "Prefill · tok/s", { size: 14.5, weight: 650, fill: "#1F2937" });
+  [["512 prompt", 0], ["4K prompt", 1]].forEach(([l, i], j) => {
+    const lx = px - 90 + j * 112;
+    s += `<rect x="${lx}" y="${cy + 124}" width="11" height="11" rx="2" fill="${shade[i]}"/>` + t(lx + 16, cy + 134, l, { size: 12.5, fill: "#4B5563" });
+  });
+  tiers.forEach(([id, l], g) => {
+    const gy = cy + 148 + g * 56 + 8;
+    s += t(px - 14, gy + 18, l, { size: 14.5, weight: 650, fill: "#1F2937", anchor: "end" });
+    [RTX[id].pre512, RTX[id].pre4k].forEach((v, i) => { s += hbar(px, gy + i * 16, pwid, 13, v, 13000, shade[i], "", v.toFixed(1), { vsize: 12.5 }); });
+  });
   // VRAM
-  const vy = cy + 352, vmax = 26, vw = 470;
+  const vy = cy + 334, vmax = 26, vw = 470, vx = cx + 190;
   s += t(cx + 24, vy, "Total peak VRAM · GiB · lower is better", { size: 14.5, weight: 650, fill: "#1F2937" });
   s += `<rect x="${cx + 330}" y="${vy - 11}" width="12" height="12" rx="2" fill="#2563EB"/>` + t(cx + 348, vy, "512-token prompt", { size: 13, fill: "#4B5563" }) + `<rect x="${cx + 470}" y="${vy - 11}" width="12" height="12" rx="2" fill="#BFD0F8"/>` + t(cx + 488, vy, "4K prompt", { size: 13, fill: "#4B5563" });
-  const vr = [["3.3bpw · 512 / 4K", RTX.e33.vram512, RTX.e33.vram4k], ["4.2bpw · 512 / 4K", RTX.e42.vram512, RTX.e42.vram4k]];
-  vr.forEach(([l, a, b], i) => {
-    const y = vy + 16 + i * 40;
-    s += t(bx - 14, y + 17, l, { size: 14.5, fill: "#1F2937", anchor: "end" });
-    s += `<rect x="${bx}" y="${y}" width="${((b / vmax) * vw).toFixed(1)}" height="26" rx="4" fill="#BFD0F8"/>`;
-    s += `<rect x="${bx}" y="${y}" width="${((a / vmax) * vw).toFixed(1)}" height="26" rx="4" fill="#2563EB"/>`;
-    s += t(bx + (24 / vmax) * vw + 16, y + 18, `${a.toFixed(2)} / ${b.toFixed(2)}`, { size: 15, weight: 700, fill: "#0B1220", mono: true });
+  tiers.forEach(([id, l], i) => {
+    const y = vy + 16 + i * 34, a = RTX[id].vram512, b = RTX[id].vram4k;
+    s += t(vx - 14, y + 17, `${l} · 512 / 4K`, { size: 14.5, fill: "#1F2937", anchor: "end" });
+    s += `<rect x="${vx}" y="${y}" width="${((b / vmax) * vw).toFixed(1)}" height="24" rx="4" fill="#BFD0F8"/>`;
+    s += `<rect x="${vx}" y="${y}" width="${((a / vmax) * vw).toFixed(1)}" height="24" rx="4" fill="#2563EB"/>`;
+    s += t(vx + (24 / vmax) * vw + 16, y + 17, `${a.toFixed(2)} / ${b.toFixed(2)}`, { size: 15, weight: 700, fill: "#0B1220", mono: true });
   });
-  const wx = bx + (24 / vmax) * vw;
-  s += `<line x1="${wx}" x2="${wx}" y1="${vy + 8}" y2="${vy + 142}" stroke="#DC2626" stroke-width="1.5" stroke-dasharray="5 4"/>` + t(wx + 8, vy + 138, "24 GiB", { size: 13, weight: 650, fill: "#DC2626" });
+  const wx = vx + (24 / vmax) * vw;
   // 6.1 row: capacity only
-  const uy = vy + 100;
-  s += t(bx - 14, uy + 17, "6.1bpw", { size: 14.5, fill: "#1F2937", anchor: "end" });
-  s += `<rect x="${bx}" y="${uy}" width="${(wx - bx - 6).toFixed(1)}" height="26" rx="4" fill="none" stroke="#D4D2CB" stroke-dasharray="4 3"/>`;
-  s += t(bx + 12, uy + 18, "unsupported on 24 GiB · not benchmarked", { size: 13.5, fill: "#6B7280" });
-  s += t(cx + 24, cy + ch - 46, `6.1bpw: ${P.e61.nonple.toFixed(2)} GiB of non-PLE shards exceed the card; erallm check passes. Needs a 32 GB+ GPU or a 64 GB+ Mac.`, { size: 13.5, fill: "#6B7280" });
+  const uy = vy + 16 + 3 * 34;
+  s += `<line x1="${wx}" x2="${wx}" y1="${vy + 8}" y2="${uy + 30}" stroke="#DC2626" stroke-width="1.5" stroke-dasharray="5 4"/>` + t(wx + 8, vy, "24 GiB card", { size: 13, weight: 650, fill: "#DC2626" });
+  s += t(vx - 14, uy + 17, "6.1bpw", { size: 14.5, fill: "#1F2937", anchor: "end" });
+  s += `<rect x="${vx}" y="${uy}" width="${(wx - vx - 6).toFixed(1)}" height="24" rx="4" fill="none" stroke="#D4D2CB" stroke-dasharray="4 3"/>`;
+  s += t(vx + 12, uy + 17, "unsupported on 24 GiB · not benchmarked", { size: 13.5, fill: "#6B7280" });
+  s += t(cx + 24, cy + ch - 46, `5.1bpw leaves ${((RTX_CAP_MIB - RTX.e51.vram4kMib) / 1024).toFixed(2)} GiB at its 4K peak. 6.1bpw: ${P.e61.nonple.toFixed(2)} GiB of non-PLE shards exceed the card; needs a 32 GB+ GPU or a 64 GB+ Mac.`, { size: 13.5, fill: "#6B7280" });
   s += t(cx + 24, cy + ch - 24, "No baseline runtime was re-measured on v0.2.0, so this panel makes no cross-runtime speed claim.", { size: 13.5, fill: "#6B7280" });
   // M4 card
   const mx = 976, my = 260, mw = 568, mh = 560;
@@ -219,30 +331,29 @@ function speed() {
     s += t(rx + (v / 2) * rw + 10, y + 19, `${v.toFixed(2)}×`, { size: 15, weight: 700, fill: "#0B1220", mono: true });
   });
   s += `<line x1="${rx + rw / 2}" x2="${rx + rw / 2}" y1="${my + 122}" y2="${my + 352}" stroke="#6B7280" stroke-dasharray="3 3"/>` + t(rx + rw / 2, my + 370, "1.0× = parity", { size: 12.5, fill: "#6B7280", anchor: "middle" });
-  const fy = my + 400;
-  [["23.1 / 29.0", " GiB", "Peak RSS (prior),", "3.3 / 4.2 size class"], ["≥64 GB", "", "6.1bpw needs,", "Mac run pending"], ["pending", "", "v2 Metal", "re-benchmark"]].forEach(([big, u, l, l2], i) => {
+  const fy = my + 404;
+  [["23.1 / 29.0", " GiB", "Peak RSS (prior),", "3.3 / 4.2 size class"], ["≥48 / ≥64", " GB", "5.1 / 6.1bpw need,", "Mac runs pending"], ["pending", "", "v2 Metal", "re-benchmark"]].forEach(([big, u, l, l2], i) => {
     const x = mx + 24 + i * 176;
     s += `<rect x="${x}" y="${fy}" width="164" height="92" rx="10" fill="#F5F6F8" stroke="#E4E2DC"/>`;
     s += `<text x="${x + 14}" y="${fy + 40}" font-size="${big.length > 8 ? 21 : 24}" font-weight="760" fill="#0B1220" letter-spacing="-.5">${big}<tspan font-size="14" fill="#6B7280" font-weight="600">${u}</tspan></text>`;
     s += t(x + 14, fy + 64, l, { size: 12.5, fill: "#6B7280" }) + t(x + 14, fy + 80, l2, { size: 12.5, fill: "#6B7280" });
   });
   return { svg: `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="position:absolute;left:0;top:0">${s}</svg>`,
-    eb: "EraLLM runtime v0.2.0 · one checkpoint, two platforms", h1: `${RTX.e33.text512.toFixed(1)} and ${RTX.e42.text512.toFixed(1)} tok/s decode on one RTX 4090`, sub: "",
-    foot: "RTX 4090: erallm v0.2.0 (3bac096) on the exported 3.3bpw and 4.2bpw checkpoints; VRAM is the nvidia-smi total peak with a 512 / 4K prompt. Apple M4 Max ratios and RSS are historical, from prior checkpoints of the same size class (interleaved 12-arm ABBA runs); the v2 Metal re-benchmark is pending. Metrics 2026-12-21." };
+    eb: "EraLLM runtime v0.2.0 · one checkpoint, two platforms", h1: `${RTX.e33.text512.toFixed(1)} / ${RTX.e42.text512.toFixed(1)} / ${RTX.e51.text512.toFixed(1)} tok/s decode on one RTX 4090`, sub: "",
+    foot: `RTX 4090: erallm v0.2.0 (3bac096) on the exported 3.3bpw, 4.2bpw and 5.1bpw checkpoints; VRAM is the nvidia-smi total peak with a 512 / 4K prompt. Apple M4 Max ratios and RSS are historical, from prior checkpoints of the same size class (interleaved 12-arm ABBA runs); the v2 Metal re-benchmark is pending. 5.1bpw headroom = ${RTX_CAP_MIB.toLocaleString("en-US")} MiB reported capacity − ${RTX.e51.vram4kMib.toLocaleString("en-US")} MiB 4K peak. Metrics ${DATE}.` };
 }
 
 // ---------- Footprint and fidelity ----------
 function footprint() {
   const W = 1600, H = 900;
   let s = "";
-  const lx = 56, ly = 150, lw = 740, lh = 650;
+  const lx = 56, ly = 150, lw = 740, lh = 660;
   s += card(lx, ly, lw, lh);
   s += t(lx + 24, ly + 38, "Where the bytes go", { size: 20, weight: 700, fill: "#0B1220" });
   s += t(lx + 24, ly + 62, "Non-PLE shards + PLE table, GiB on disk", { size: 14, fill: "#6B7280" });
   const hatch = `<defs><pattern id="h" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#E9E7E1"/><line x1="0" y1="0" x2="0" y2="6" stroke="#D4D2CB" stroke-width="2"/></pattern>
     <pattern id="hb" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#DCE6FC"/><line x1="0" y1="0" x2="0" y2="6" stroke="#9DB8F4" stroke-width="2"/></pattern></defs>`;
   s += hatch;
-  // legend
   s += `<rect x="${lx + 24}" y="${ly + 82}" width="14" height="14" rx="2" fill="#8A93A0"/>` + t(lx + 46, ly + 94, "Non-PLE shards", { size: 13.5 });
   s += `<rect x="${lx + 170}" y="${ly + 82}" width="14" height="14" rx="2" fill="url(#h)" stroke="#D4D2CB"/>` + t(lx + 192, ly + 94, "PLE table", { size: 13.5 });
   s += `<rect x="${lx + 284}" y="${ly + 82}" width="14" height="14" rx="2" fill="#CBD5E1"/>` + t(lx + 306, ly + 94, "Total only (split not reported)", { size: 13.5 });
@@ -254,10 +365,11 @@ function footprint() {
     ["ExLlamaV3 4.17bpw", "CUDA only", P.x417.nonple, P.x417.disk - P.x417.nonple, P.x417.disk, "base"],
     ["Unsloth UD-Q4_K_XL", "", null, null, P.udq4.disk, "base"],
     ["GGUF Q4_K_M", "", null, null, P.q4km.disk, "base"],
+    ["EraLLM 5.1bpw", "", P.e51.nonple, P.e51.ple, P.e51.disk, "era"],
     ["EraLLM 4.2bpw", "", P.e42.nonple, P.e42.ple, P.e42.disk, "era"],
     ["EraLLM 3.3bpw", "", P.e33.nonple, P.e33.ple, P.e33.disk, "era"],
   ];
-  const bx = lx + 214, bw = 430, max = 110, top = ly + 124, step = 52;
+  const bx = lx + 214, bw = 430, max = 110, top = ly + 120, step = 47;
   for (let v = 0; v <= 100; v += 25) {
     const x = bx + (v / max) * bw;
     s += `<line x1="${x}" x2="${x}" y1="${top - 6}" y2="${top + rows.length * step}" stroke="#ECEBE6"/>` + t(x, top + rows.length * step + 20, String(v), { size: 13, fill: "#6B7280", anchor: "middle" });
@@ -265,23 +377,24 @@ function footprint() {
   s += t(bx + bw / 2, top + rows.length * step + 44, "Disk footprint (GiB)", { size: 14, anchor: "middle" });
   rows.forEach(([name, tag, a, b, tot, kind], i) => {
     const y = top + i * step, era = kind === "era";
-    s += t(bx - 14, y + 18, name, { size: 15, weight: era ? 700 : 500, fill: era ? "#0B1220" : "#1F2937", anchor: "end" });
-    if (tag) s += t(bx - 14, y + 35, tag, { size: 12, fill: "#6B7280", anchor: "end" });
+    s += t(bx - 14, y + (tag ? 15 : 20), name, { size: 15, weight: era ? 700 : 500, fill: era ? "#0B1220" : "#1F2937", anchor: "end" });
+    if (tag) s += t(bx - 14, y + 31, tag, { size: 12, fill: "#6B7280", anchor: "end" });
     if (a == null) {
-      s += `<rect x="${bx}" y="${y + 2}" width="${((tot / max) * bw).toFixed(1)}" height="28" rx="3" fill="#CBD5E1"/>`;
+      s += `<rect x="${bx}" y="${y + 3}" width="${((tot / max) * bw).toFixed(1)}" height="26" rx="3" fill="#CBD5E1"/>`;
     } else {
       const aw = (a / max) * bw, bw2 = (b / max) * bw;
-      s += `<rect x="${bx}" y="${y + 2}" width="${aw.toFixed(1)}" height="28" rx="3" fill="${era ? "#2563EB" : "#8A93A0"}"/>`;
-      s += `<rect x="${(bx + aw).toFixed(1)}" y="${y + 2}" width="${bw2.toFixed(1)}" height="28" fill="url(#${era ? "hb" : "h"})"/>`;
+      s += `<rect x="${bx}" y="${y + 3}" width="${aw.toFixed(1)}" height="26" rx="3" fill="${era ? "#2563EB" : "#8A93A0"}"/>`;
+      s += `<rect x="${(bx + aw).toFixed(1)}" y="${y + 3}" width="${bw2.toFixed(1)}" height="26" fill="url(#${era ? "hb" : "h"})"/>`;
     }
-    s += t(bx + (tot / max) * bw + 10, y + 22, tot.toFixed(2), { size: 15, weight: 700, fill: "#0B1220", mono: true });
+    s += t(bx + (tot / max) * bw + 10, y + 21, tot.toFixed(2), { size: 15, weight: 700, fill: "#0B1220", mono: true });
   });
-  s += `<rect x="${lx + 440}" y="${top + 6.6 * step}" width="272" height="64" rx="10" fill="#EEF3FE" stroke="#C7D7FB"/>`;
-  s += t(lx + 456, top + 6.6 * step + 27, `PLE ${BF16.ple.toFixed(2)} → ${P.e33.ple.toFixed(2)}–${P.e61.ple.toFixed(2)} GiB`, { size: 17, weight: 700, fill: "#1E3A8A" });
-  s += t(lx + 456, top + 6.6 * step + 49, "Q4PLES1 across the three exports", { size: 13, fill: "#1E3A8A" });
+  const cy0 = top + 7.15 * step;
+  s += `<rect x="${lx + 452}" y="${cy0}" width="264" height="64" rx="10" fill="#EEF3FE" stroke="#C7D7FB"/>`;
+  s += t(lx + 468, cy0 + 27, `PLE ${BF16.ple.toFixed(2)} → ${P.e33.ple.toFixed(2)}–${P.e61.ple.toFixed(2)} GiB`, { size: 17, weight: 700, fill: "#1E3A8A" });
+  s += t(lx + 468, cy0 + 49, "Q4PLES1 across the four exports", { size: 13, fill: "#1E3A8A" });
 
   // right: matched KL
-  const rx0 = 816, ry = 150, rw = 728, rh = 650;
+  const rx0 = 816, ry = 150, rw = 728, rh = 660;
   s += card(rx0, ry, rw, rh);
   s += t(rx0 + 24, ry + 38, "Matched KL vs base_fp32 · lower is better", { size: 20, weight: 700, fill: "#0B1220" });
   s += `<rect x="${rx0 + 24}" y="${ry + 52}" width="14" height="14" rx="2" fill="#475569"/>` + t(rx0 + 46, ry + 64, "Public 530k KL", { size: 13.5 });
@@ -290,36 +403,38 @@ function footprint() {
   const groups = [
     ["3.3bpw tier", ["e33", "q4km"], "−12.0% / −18.7%", "ink"],
     ["4.2bpw tier", ["e42", "udq4", "x417"], "−5.2% / +6.5%", "warn"],
+    ["5.1bpw tier · iso-disk", ["e51", "udq4"], "−32.6% / −25.4%", "ink"],
     ["6.1bpw tier", ["e61", "x608", "q8_0"], "−5.4% / tie", "ink"],
   ];
-  const gx = rx0 + 214, gw = 380, kmax = 0.1;
-  let y = ry + 96;
+  const gx = rx0 + 214, gw = 380, kmax = 0.1, rowH = 35;
+  let y = ry + 92;
+  const axisY = ry + rh - 58;
   for (let v = 0; v <= 0.1001; v += 0.025) {
     const x = gx + (v / kmax) * gw;
-    s += `<line x1="${x}" x2="${x}" y1="${y}" y2="${ry + rh - 58}" stroke="#ECEBE6"/>` + t(x, ry + rh - 38, v.toFixed(3), { size: 13, fill: "#6B7280", anchor: "middle" });
+    s += `<line x1="${x}" x2="${x}" y1="${y}" y2="${axisY}" stroke="#ECEBE6"/>` + t(x, ry + rh - 38, v.toFixed(3), { size: 13, fill: "#6B7280", anchor: "middle" });
   }
   s += t(gx + gw / 2, ry + rh - 14, "Full-vocab FP64 KL", { size: 14, anchor: "middle" });
   for (const [g, ids, delta, tone] of groups) {
     s += t(rx0 + 24, y + 14, g.toUpperCase(), { size: 12, weight: 700, fill: "#6B7280", ls: 1.2 });
     const bc = tone === "warn" ? ["#FFF7ED", "#FED7AA", "#9A3412"] : ["#0B1220", "#0B1220", "#fff"];
     const tw = delta.length * 8.4 + 24;
-    s += `<rect x="${rx0 + rw - 24 - tw}" y="${y - 4}" width="${tw}" height="24" rx="12" fill="${bc[0]}" stroke="${bc[1]}"/>` + t(rx0 + rw - 24 - tw / 2, y + 13, `Δ ${delta}`, { size: 13, weight: 700, fill: bc[2], anchor: "middle", mono: true });
-    y += 26;
+    s += `<rect x="${rx0 + rw - 24 - tw}" y="${y - 3}" width="${tw}" height="23" rx="11.5" fill="${bc[0]}" stroke="${bc[1]}"/>` + t(rx0 + rw - 24 - tw / 2, y + 13, `Δ ${delta}`, { size: 13, weight: 700, fill: bc[2], anchor: "middle", mono: true });
+    y += 24;
     for (const id of ids) {
       const p = P[id], c = COL[p.fam], era = p.fam === "era";
-      s += t(gx - 14, y + 19, p.name, { size: 14.5, weight: era ? 700 : 450, fill: era ? "#0B1220" : "#1F2937", anchor: "end" });
-      s += `<rect x="${gx}" y="${y + 2}" width="${((p.kl / kmax) * gw).toFixed(1)}" height="14" rx="2" fill="${c}"/>`;
-      s += `<rect x="${gx}" y="${y + 18}" width="${((p.chat / kmax) * gw).toFixed(1)}" height="14" rx="2" fill="${c}" opacity=".38"/>`;
-      s += t(gx + (p.kl / kmax) * gw + 8, y + 14, p.kl.toFixed(4), { size: 12.5, weight: 650, fill: "#0B1220", mono: true });
-      s += t(gx + (p.chat / kmax) * gw + 8, y + 30, p.chat.toFixed(4), { size: 12.5, fill: "#4B5563", mono: true });
-      y += 42;
+      s += t(gx - 14, y + 18, p.name, { size: 14.5, weight: era ? 700 : 450, fill: era ? "#0B1220" : "#1F2937", anchor: "end" });
+      s += `<rect x="${gx}" y="${y + 2}" width="${((p.kl / kmax) * gw).toFixed(1)}" height="13" rx="2" fill="${c}"/>`;
+      s += `<rect x="${gx}" y="${y + 17}" width="${((p.chat / kmax) * gw).toFixed(1)}" height="13" rx="2" fill="${c}" opacity=".38"/>`;
+      s += t(gx + (p.kl / kmax) * gw + 8, y + 13.5, p.kl.toFixed(4), { size: 12.5, weight: 650, fill: "#0B1220", mono: true });
+      s += t(gx + (p.chat / kmax) * gw + 8, y + 28.5, p.chat.toFixed(4), { size: 12.5, fill: "#4B5563", mono: true });
+      y += rowH;
     }
-    y += 16;
+    y += 12;
   }
   return { svg: `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="position:absolute;left:0;top:0">${s}</svg>`,
     eb: "EraLLM · footprint and fidelity · v2 metrics", h1: "Smaller than each matched baseline, lower Public KL at every tier",
-    sub: "4.2bpw is 5.2% lower on Public 530k than UD-Q4_K_XL but 6.5% higher on Chat 152i. 6.1bpw ties ExLlamaV3 6.08bpw and Q8_0 on Chat.",
-    foot: "KL: full vocabulary, FP64 reduction, teacher base_fp32 (BF16 weights in FP32, TF32=off, hard top-8). Δ shows Public / Chat change vs the first baseline in each tier; tie = 95% CI ratio straddles 1.0. ExLlamaV3 second segment = disk minus non-PLE shards. Metrics 2026-12-21." };
+    sub: "At iso-disk, 5.1bpw is 32.6% lower on Public 530k and 25.4% lower on Chat 152i than UD-Q4_K_XL. 4.2bpw is 6.5% higher on Chat than UD-Q4_K_XL.",
+    foot: `KL: full vocabulary, FP64 reduction, teacher base_fp32 (BF16 weights in FP32, TF32=off, hard top-8). Δ shows Public / Chat change vs the first baseline in each tier; tie = 95% CI ratio straddles 1.0. 6.1bpw ties ExLlamaV3 6.08bpw and Q8_0 on Chat. ExLlamaV3 second segment = disk minus non-PLE shards. Metrics ${DATE}.` };
 }
 
 const fig = new URLSearchParams(location.search).get("fig") || "pareto";

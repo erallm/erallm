@@ -40,6 +40,23 @@
       "min_erallm_version": "0.1.5"
     },
     {
+      "id": "e51",
+      "variant": "5.1bpw",
+      "repo": "erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw",
+      "hf_revision": "a147b2ca66a70368a86ad275f2aaa3e4b7669596",
+      "manifest_sha256": "a7cb3b233c76b016315bc4e54504d85ece65e2a916cdaed2892b0e40368c0b92",
+      "manifest_prefix": "a7cb3b23",
+      "measured_bpw": 5.0988,
+      "disk_gib": 33.48,
+      "non_ple_gib": 21.39,
+      "ple_gib": 12.07,
+      "total_bytes": 35950254033,
+      "tensors": 1047,
+      "file_count": 16,
+      "norm_convention": "zero_centred",
+      "min_erallm_version": "0.1.5"
+    },
+    {
       "id": "e61",
       "variant": "6.1bpw",
       "repo": "erallm-dev/Qwen4-35B-A3B-EraLLM-6.1bpw",

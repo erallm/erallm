@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "metrics_date": "2026-12-21",
+  "metrics_date": "2026-12-22",
   "base_model": "Qwen/Qwen4-35B-A3B",
   "total_params": 56376690595,
   "bpw_formula": "8 * (shard_bytes + ple_bytes) / total_params",
@@ -16,7 +16,17 @@
     "public_ci_method": "ci95_c92 (92-chunk 95% stratified paired bootstrap)",
     "chat_items": 152,
     "chat_response_tokens": 330812,
-    "chat_metric": "equal-weighted macro average across S1024/S2048/S8192 strata"
+    "chat_metric": "equal-weighted macro average across four task strata (think_long, think_short, cot_nothink, ifeval)",
+    "cross_gpu_parity_anchors": {
+      "udq4_t4_vs_rtx4090": {
+        "pub_kl_diff": 3.36e-05,
+        "chat_macro_kl_diff": 3.0e-06
+      },
+      "x417_l4_vs_rtx4090": {
+        "pub_kl_diff": 3.08e-05,
+        "chat_macro_kl_diff": 3.96e-05
+      }
+    }
   },
   "tokens": {
     "total": "530k",
@@ -136,6 +146,57 @@
       }
     },
     {
+      "id": "e51",
+      "variant": "5.1bpw",
+      "name": "EraLLM 5.1bpw",
+      "repo": "erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw",
+      "hf_revision": "a147b2ca66a70368a86ad275f2aaa3e4b7669596",
+      "status": "exported",
+      "norm_convention": "zero_centred",
+      "min_erallm_version": "0.1.5",
+      "measured_bpw": 5.0988,
+      "manifest_sha256": "a7cb3b233c76b016315bc4e54504d85ece65e2a916cdaed2892b0e40368c0b92",
+      "manifest_prefix": "a7cb3b23",
+      "disk_gib": 33.48,
+      "non_ple_gib": 21.39,
+      "ple_gib": 12.07,
+      "kl": 0.03372,
+      "chat_macro_kl": 0.024894,
+      "comparison": {
+        "versus": "udq4",
+        "kl_delta_pct": -32.6,
+        "ci95_ratio": [0.6652, 0.6815],
+        "chat_delta_pct": -25.4,
+        "chat_ci95_ratio": [0.7101, 0.7813],
+        "disk_saved_gib": 0.27,
+        "secondary": {
+          "versus": "x417",
+          "kl_delta_pct": -40.3,
+          "ci95_ratio": [0.5876, 0.6054],
+          "chat_delta_pct": -35.3,
+          "chat_ci95_ratio": [0.6111, 0.682],
+          "disk_saved_gib": 4.8
+        }
+      },
+      "rtx4090": {
+        "status": "measured",
+        "runtime_version": "0.2.0",
+        "runtime_git": "3bac09656ab9",
+        "scope": "erallm v0.2.0 (3bac096) on RTX 4090, 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens (nvidia-smi total GPU peak VRAM)",
+        "prefill_tps": 8284.5,
+        "prefill_4k_tps": 9984.0,
+        "text512_tps": 146.0,
+        "code512_tps": 146.7,
+        "text4k_tps": 142.5,
+        "peak_vram_512_gib": 22.61,
+        "peak_vram_4k_gib": 22.94
+      },
+      "mac_m4_max": {
+        "status": "pending",
+        "scope": "requires >=48 GB Apple Silicon; v2 Metal benchmark pending"
+      }
+    },
+    {
       "id": "e61",
       "variant": "6.1bpw",
       "name": "EraLLM 6.1bpw",
@@ -183,6 +244,15 @@
   "sweep_points": [],
   "baselines": [
     {
+      "id": "q2k",
+      "name": "GGUF Q2_K",
+      "family": "ggml",
+      "disk_gib": 25.95,
+      "non_ple_gib": null,
+      "kl": 0.240409,
+      "chat_macro_kl": 0.183022
+    },
+    {
       "id": "q4km",
       "name": "GGUF Q4_K_M",
       "family": "ggml",
@@ -191,6 +261,33 @@
       "non_ple_gib": null,
       "kl": 0.093589,
       "chat_macro_kl": 0.085815
+    },
+    {
+      "id": "q8_0",
+      "name": "GGUF Q8_0",
+      "family": "ggml",
+      "disk_gib": 55.87,
+      "non_ple_gib": null,
+      "kl": 0.02719,
+      "chat_macro_kl": 0.01784
+    },
+    {
+      "id": "udq2",
+      "name": "Unsloth UD-Q2_K_XL",
+      "family": "ud",
+      "disk_gib": 25.78,
+      "non_ple_gib": null,
+      "kl": 0.12131,
+      "chat_macro_kl": 0.089428
+    },
+    {
+      "id": "udq3",
+      "name": "Unsloth UD-Q3_K_XL",
+      "family": "ud",
+      "disk_gib": 28.76,
+      "non_ple_gib": null,
+      "kl": 0.073906,
+      "chat_macro_kl": 0.054353
     },
     {
       "id": "udq4",
@@ -202,6 +299,42 @@
       "chat_macro_kl": 0.033355
     },
     {
+      "id": "udq5",
+      "name": "Unsloth UD-Q5_K_XL",
+      "family": "ud",
+      "disk_gib": 40.23,
+      "non_ple_gib": null,
+      "kl": 0.035162,
+      "chat_macro_kl": 0.024083
+    },
+    {
+      "id": "udq6",
+      "name": "Unsloth UD-Q6_K_XL",
+      "family": "ud",
+      "disk_gib": 48.63,
+      "non_ple_gib": null,
+      "kl": 0.029554,
+      "chat_macro_kl": 0.02059
+    },
+    {
+      "id": "x317",
+      "name": "ExLlamaV3 3.17bpw",
+      "family": "exl3",
+      "disk_gib": 34.13,
+      "non_ple_gib": null,
+      "kl": 0.119544,
+      "chat_macro_kl": 0.083386
+    },
+    {
+      "id": "x365",
+      "name": "ExLlamaV3 3.65bpw",
+      "family": "exl3",
+      "disk_gib": 36.06,
+      "non_ple_gib": null,
+      "kl": 0.078193,
+      "chat_macro_kl": 0.0531
+    },
+    {
       "id": "x417",
       "name": "ExLlamaV3 4.17bpw",
       "family": "exl3",
@@ -209,6 +342,15 @@
       "non_ple_gib": 17.85,
       "kl": 0.056493,
       "chat_macro_kl": 0.038452
+    },
+    {
+      "id": "x513",
+      "name": "ExLlamaV3 5.13bpw",
+      "family": "exl3",
+      "disk_gib": 42.1,
+      "non_ple_gib": null,
+      "kl": 0.035115,
+      "chat_macro_kl": 0.023511
     },
     {
       "id": "x608",
@@ -220,13 +362,40 @@
       "chat_macro_kl": 0.018724
     },
     {
-      "id": "q8_0",
-      "name": "GGUF Q8_0",
-      "family": "ggml",
-      "disk_gib": 55.87,
-      "non_ple_gib": null,
-      "kl": 0.02719,
-      "chat_macro_kl": 0.01784
+      "id": "ista_iq3xxs_q8ng",
+      "name": "ISTA GSQ-RCO IQ3_XXS",
+      "family": "ista",
+      "disk_gib": 34.74,
+      "non_ple_gib": 14.47,
+      "kl": 0.166718,
+      "chat_macro_kl": 0.117557
+    },
+    {
+      "id": "ista_q3k_q8ng",
+      "name": "ISTA GSQ-RCO Q3_K",
+      "family": "ista",
+      "disk_gib": 35.74,
+      "non_ple_gib": 15.47,
+      "kl": 0.159394,
+      "chat_macro_kl": 0.109373
+    },
+    {
+      "id": "ista_q3kxl_q8ng",
+      "name": "ISTA GSQ-RCO Q3_K_XL",
+      "family": "ista",
+      "disk_gib": 37.75,
+      "non_ple_gib": 17.48,
+      "kl": 0.099429,
+      "chat_macro_kl": 0.069062
+    },
+    {
+      "id": "ista_q4ks_q8ng",
+      "name": "ISTA GSQ-RCO Q4_K_S",
+      "family": "ista",
+      "disk_gib": 39.75,
+      "non_ple_gib": 19.49,
+      "kl": 0.06383,
+      "chat_macro_kl": 0.044202
     }
   ],
   "m4_max_prior_ratios": [

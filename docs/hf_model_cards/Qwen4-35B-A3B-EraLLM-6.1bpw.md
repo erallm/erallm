@@ -21,7 +21,7 @@ tags:
 
 **Minimum runtime:** `erallm >= v0.1.5` is required for this v2 checkpoint (`architecture.topology.norm_convention = "zero_centred"` and 6-bit 8-shard `Q4PLES1` PLE support); current release `v0.2.0` is recommended. Earlier versions (`< v0.1.5`) cannot load this checkpoint.
 
-[erallm.dev](https://erallm.dev) · [GitHub](https://github.com/erallm/erallm) · [Releases (v0.2.0)](https://github.com/erallm/erallm/releases) · [Collection](https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589) · Siblings: [3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) · [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) · Apache-2.0
+[erallm.dev](https://erallm.dev) · [GitHub](https://github.com/erallm/erallm) · [Releases (v0.2.0)](https://github.com/erallm/erallm/releases) · [Collection](https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589) · Siblings: [3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) · [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) · [5.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw) · Apache-2.0
 
 ## Pick a variant
 
@@ -29,10 +29,11 @@ tags:
 |---|---:|---:|---|---:|---:|---|---|
 | [3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) | 3.3030 bpw | 21.70 GiB | 14.38 GiB + 7.30 GiB | 0.082364 | 0.069777 | 216.0 tok/s · 15.62 GiB VRAM | `efee59b2` |
 | [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) | 4.2401 bpw | 27.85 GiB | 18.14 GiB + 9.69 GiB | 0.047462 | 0.035512 | 213.7 tok/s · 19.11 GiB VRAM | `fc16d853` |
+| [5.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw) | 5.0988 bpw | 33.48 GiB | 21.39 GiB + 12.07 GiB | 0.033720 | 0.024894 | 146.0 tok/s · 22.61 GiB VRAM | `a7cb3b23` |
 | **[6.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-6.1bpw) (this repo)** | **6.1430 bpw** | **40.33 GiB** | **25.86 GiB + 14.45 GiB** | **0.026333** | **0.017965** | **>24 GiB VRAM (32+ GB GPU / >=64 GB Mac)** | `78351087` |
 
 - **>=64 GB Apple Silicon:** choose this repo (`6.1bpw`) for the highest published fidelity. Metal reads the `14.45 GiB` 6-bit `Q4PLES1` PLE table via zero-copy mmap.
-- **CUDA:** passes `erallm check` on `v0.2.0`; the `25.86 GiB` non-PLE shards exceed a single 24 GiB GPU for full GPU offload. Use a >=32 GB GPU (host-PLE CUDA) or multi-GPU setup; for a single 24 GB GPU (such as RTX 4090), choose [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) or [3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw).
+- **CUDA:** passes `erallm check` on `v0.2.0`; the `25.86 GiB` non-PLE shards exceed a single 24 GiB GPU for full GPU offload. Use a >=32 GB GPU (host-PLE CUDA) or multi-GPU setup; for a single 24 GB GPU (such as RTX 4090), choose [5.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw), [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw), or [3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw).
 
 <sub>KL measured against FP32-evaluated BF16 teacher (`base_fp32`, `TF32=off`), FP64 full-vocab reduction, Hard Top-8 routing. Sibling RTX 4090 CUDA numbers are `erallm v0.2.0` (`3bac096`) zero-offload 40-layer runs with `--speculative off` (`11.2k-12.6k tok/s` prefill, `4.5x` vs `v0.1.5` `2.5k-2.8k tok/s`).</sub>
 
@@ -80,14 +81,18 @@ erallm serve Qwen4-35B-A3B-EraLLM-6.1bpw --backend cuda --port 8080
 
 ### Fidelity (Hard Top-8 vs `base_fp32`)
 
-Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) with FP64 full-vocabulary KL reduction. Public 530k covers `1,038` blocks (`530,418` tokens) with 92-chunk 95% bootstrap CIs (`ci95_c92`). Chat 152i macro is the equal-weighted average of four within-stratum token-weighted mean KLs across `330,812` response tokens (`S1024/S2048/S8192`).
+Evaluated against the FP32-evaluated BF16 reference (`base_fp32`, `TF32=off`) with FP64 full-vocabulary KL reduction. Public 530k covers `1,038` blocks (`530,418` tokens) with 92-chunk 95% bootstrap CIs (`ci95_c92`). Chat 152i macro is the equal-weighted average of four within-stratum token-weighted mean KLs across `330,812` response tokens (`think_long`, `think_short`, `cot_nothink`, `ifeval`).
 
 | Checkpoint | Disk GiB | Public 530k KL | Chat 152i macro KL | Relative comparison (`6.1bpw` vs baseline) |
 |---|---:|---:|---:|---|
 | **EraLLM 6.1bpw** | **40.33** | **0.026333** | **0.017965** | Reference row |
+| EraLLM 5.1bpw | 33.48 | 0.033720 | 0.024894 | Smaller sibling (`-6.85 GiB`) |
 | EraLLM 4.2bpw | 27.85 | 0.047462 | 0.035512 | Smaller sibling (`-12.49 GiB`) |
 | EraLLM 3.3bpw | 21.70 | 0.082364 | 0.069777 | Smaller sibling (`-18.64 GiB`) |
+| Unsloth UD-Q5_K_XL | 40.23 | 0.035162 | 0.024083 | Public `-25.1%`; Chat `-25.4%`; matched disk size |
+| ExLlamaV3 5.13bpw | 42.10 | 0.035115 | 0.023511 | Public `-25.0%`; Chat `-23.6%`; `1.77 GiB` smaller |
 | ExLlamaV3 6.08bpw | 46.06 | 0.027825 | 0.018724 | Public `-5.4%` (`0.9464x`, CI `[0.9358, 0.9568]`); Chat tie (`0.9595x`, CI `[0.9112, 1.0055]`); `5.72 GiB` smaller (`5.20 GiB` excl. vision) |
+| Unsloth UD-Q6_K_XL | 48.63 | 0.029554 | 0.020590 | Public `-10.9%`; Chat `-12.7%`; `8.29 GiB` smaller |
 | GGUF Q8_0 | 55.87 | 0.027190 | 0.017840 | Public `-3.2%` (`0.9685x`, CI `[0.9590, 0.9779]`); Chat tie (`1.0070x`, CI `[0.9667, 1.0497]`); `15.54 GiB` smaller |
 
 </details>

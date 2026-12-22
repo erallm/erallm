@@ -15,6 +15,7 @@ export const markerPath: Record<Family, string> = {
   era: star(9),
   ud: "M-5,-5H5V5H-5Z",
   exl3: "M0,-6.5L6,4.5H-6Z",
+  ista: "M0,-7L7,0L0,7L-7,0Z",
   ggml: "M5.5,0A5.5,5.5 0 1,1 -5.5,0A5.5,5.5 0 1,1 5.5,0Z",
 };
 

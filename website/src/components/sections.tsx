@@ -39,7 +39,8 @@ export function Rtx4090() {
       </div>
       <p className="fine hw__note">
         erallm {VERSION} (3bac096), all 40 layers on GPU, <code>--speculative off</code>, mean of 2 warm runs, 128 generated tokens.
-        Peak VRAM is the nvidia-smi total with a 512-token prompt; with a 4K prompt it is 15.94 GiB (3.3bpw) and 19.43 GiB (4.2bpw).
+        Peak VRAM is the nvidia-smi total with a 512-token prompt; with a 4K prompt it is 15.94 GiB (3.3bpw), 19.43 GiB (4.2bpw)
+        and 22.94 GiB (5.1bpw).
         No baseline runtime was re-measured with {VERSION}, so this table carries no cross-runtime speed claim.
       </p>
     </div>
@@ -68,13 +69,13 @@ export function M4Max() {
       </div>
       <dl className="facts">
         <div><dt>Peak RSS, 3.3 / 4.2 (prior)</dt><dd>{rssText} GiB</dd></div>
-        <div><dt>6.1bpw</dt><dd>≥64 GB, pending</dd></div>
+        <div><dt>5.1 / 6.1bpw</dt><dd>≥48 / ≥64 GB, pending</dd></div>
         <div><dt>v2 Metal re-benchmark</dt><dd>pending</dd></div>
       </dl>
       <p className="fine hw__note">
         Historical reference: ratios and peak RSS come from prior release checkpoints of the same size class as 3.3bpw and
-        4.2bpw, measured with interleaved 12-arm ABBA runs, not from the v2 exports. 6.1bpw needs at least 64 GB of unified
-        memory and has no Mac measurement yet. Bars run from 0 to 2×, the tick marks parity. MTP is multi-token prediction.
+        4.2bpw, measured with interleaved 12-arm ABBA runs, not from the v2 exports. 5.1bpw needs at least 48 GB and 6.1bpw at
+        least 64 GB of unified memory; neither has a Mac measurement yet. Bars run from 0 to 2×, the tick marks parity. MTP is multi-token prediction.
       </p>
     </div>
   );
@@ -108,11 +109,11 @@ export function Layers() {
 
 type StepState = "done" | "active" | "planned";
 const steps: { s: string; state: StepState; label: string; t: string; d: string }[] = [
-  { s: "Format", state: "done", label: "done", t: "Format and exports", d: "Format contract, conformance vectors, GPU-free CI, exported 3.3bpw, 4.2bpw and 6.1bpw checkpoints." },
+  { s: "Format", state: "done", label: "done", t: "Format and exports", d: "Format contract, conformance vectors, GPU-free CI, exported 3.3bpw, 4.2bpw, 5.1bpw and 6.1bpw checkpoints." },
   { s: "Phase 2", state: "done", label: "done", t: "Quantizer", d: "erallm-quant cutover, 0-diff against the frozen 3.3bpw and 4.2bpw reference exports." },
   { s: "Phase 1", state: "done", label: "done", t: "Runtime", d: "erallm run, serve, bench and check on CUDA and Metal, reading native v1 checkpoints." },
-  { s: "Measure", state: "planned", label: "pending", t: "EvalScope and M4 Max", d: "EvalScope 1.15.1 on the exports and baselines, v2 Metal re-benchmark on M4 Max (6.1bpw on a 64 GB+ Mac)." },
-  { s: "Launch", state: "done", label: `${VERSION} live`, t: "Public release", d: "GitHub Releases (macOS Metal and Linux binaries), crates.io, PyPI and verified HuggingFace checkpoints (3.3bpw, 4.2bpw, 6.1bpw)." },
+  { s: "Measure", state: "planned", label: "pending", t: "EvalScope and M4 Max", d: "EvalScope 1.15.1 on the exports and baselines, v2 Metal re-benchmark on M4 Max (5.1bpw on a 48 GB+ Mac, 6.1bpw on 64 GB+)." },
+  { s: "Launch", state: "done", label: `${VERSION} live`, t: "Public release", d: "GitHub Releases (macOS Metal and Linux binaries), crates.io, PyPI and verified HuggingFace checkpoints (3.3bpw, 4.2bpw, 5.1bpw, 6.1bpw)." },
 ];
 
 // One block per benchmark: BF16 measured, EraLLM rows reserved until the run lands. Same visual language as the M4 Max
@@ -205,11 +206,11 @@ export function NextSteps() {
 }
 
 const qa = [
-  ["What does KL divergence measure here?", "At every scored position, each checkpoint's next-token distribution is compared with base_fp32 (the BF16 weights evaluated in FP32 with TF32 off, hard top-8 routing) over the full vocabulary, reduced in FP64. Public 530k averages over 530,418 tokens (1,038 sequences of 512). Chat 152i scores 330,812 response tokens of 152 chat items and reports the equal-weighted macro average of the S1024, S2048 and S8192 strata. Lower means closer to the teacher."],
-  ["Which checkpoints and baselines are compared?", "Three exported checkpoints: 3.3bpw (manifest efee59b2), 4.2bpw (fc16d853) and 6.1bpw (78351087). Each is paired with matched baselines of similar size: GGUF Q4_K_M for 3.3bpw, Unsloth UD-Q4_K_XL and ExLlamaV3 4.17bpw for 4.2bpw, ExLlamaV3 6.08bpw and GGUF Q8_0 for 6.1bpw. All eight points use the same teacher, tokens and scoring rule."],
-  ["Where does EraLLM not win?", "On Chat 152i, 4.2bpw has 6.5% higher macro KL than UD-Q4_K_XL (0.035512 vs 0.033355, 95% CI ratio 1.023 to 1.112), while it is 5.2% lower on Public 530k (0.047462 vs 0.050064) and 5.91 GiB smaller (27.85 vs 33.75 GiB). On Chat 152i, 6.1bpw ties ExLlamaV3 6.08bpw and Q8_0 within the 95% CI."],
-  ["Which differences are statistically significant?", "Intervals are 95% paired bootstrap ratios (92 stratified chunks on Public 530k). Public KL: 3.3bpw vs Q4_K_M −12.0% (ratio 0.865 to 0.897), 4.2bpw vs UD-Q4_K_XL −5.2% (0.937 to 0.959), 6.1bpw vs ExLlamaV3 6.08bpw −5.4% (0.936 to 0.957). Chat 152i: 3.3bpw −18.7%, 4.2bpw +6.5%, 6.1bpw −4.1% (tie)."],
-  ["What is not measured yet?", "Task accuracy (EvalScope 1.15.1, pending a full re-run with a wider reasoning cap), Apple M4 Max speed on the v2 exports (the M4 Max figures are historical, from prior checkpoints of the same size class), 6.1bpw on any GPU larger than 24 GiB or any Mac, and every GPU other than RTX 4090. Bits per weight are 8 × (shard bytes + PLE bytes) / 56,376,690,595 parameters: 3.3030, 4.2401 and 6.1430. Disk GiB counts the whole checkpoint directory: 21.70, 27.85 and 40.33 GiB."],
+  ["What does KL divergence measure here?", "At every scored position, each checkpoint's next-token distribution is compared with base_fp32 (the BF16 weights evaluated in FP32 with TF32 off, hard top-8 routing) over the full vocabulary, reduced in FP64. Public 530k averages over 530,418 tokens (1,038 sequences of 512). Chat 152i scores 330,812 response tokens of 152 chat items and reports the equal-weighted macro average of four task strata: think_long, think_short, cot_nothink and ifeval. Lower means closer to the teacher."],
+  ["Which checkpoints and baselines are compared?", "Four exported checkpoints: 3.3bpw (manifest efee59b2), 4.2bpw (fc16d853), 5.1bpw (a7cb3b23) and 6.1bpw (78351087), against 17 baselines from four families: Unsloth Dynamic UD-Q2_K_XL to UD-Q6_K_XL (5), ExLlamaV3 3.17 to 6.08bpw (5), ISTA GSQ-RCO IQ3_XXS, Q3_K, Q3_K_XL and Q4_K_S with a Q8_0 ngram table (4), and GGUF Q2_K, Q4_K_M and Q8_0 (3). Headline pairs: GGUF Q4_K_M for 3.3bpw, UD-Q4_K_XL and ExLlamaV3 4.17bpw for 4.2bpw and 5.1bpw, ExLlamaV3 6.08bpw and Q8_0 for 6.1bpw. All 21 points use the same teacher, tokens and scoring rule; re-scoring UD-Q4_K_XL on a T4 and ExLlamaV3 4.17bpw on an L4 stays within 3.96e-5 KL of the RTX 4090 runs."],
+  ["Where does EraLLM not win?", "On Chat 152i, 4.2bpw has 6.5% higher macro KL than UD-Q4_K_XL (0.035512 vs 0.033355, 95% CI ratio 1.023 to 1.112), while it is 5.2% lower on Public 530k (0.047462 vs 0.050064) and 5.91 GiB smaller (27.85 vs 33.75 GiB). At the same disk size, 5.1bpw is 25.4% lower on Chat 152i than UD-Q4_K_XL. On Chat 152i, 6.1bpw ties ExLlamaV3 6.08bpw and Q8_0 within the 95% CI, and two baselines stay undominated on that set: Q8_0 (55.87 GiB) and UD-Q5_K_XL (0.024083 at 40.23 GiB, 3.3% below 5.1bpw and 0.10 GiB smaller than 6.1bpw)."],
+  ["Which differences are statistically significant?", "Intervals are 95% paired bootstrap ratios (92 stratified chunks on Public 530k). Public KL: 3.3bpw vs Q4_K_M −12.0% (ratio 0.865 to 0.897), 4.2bpw vs UD-Q4_K_XL −5.2% (0.937 to 0.959), 5.1bpw vs UD-Q4_K_XL −32.6% (0.665 to 0.682), 6.1bpw vs ExLlamaV3 6.08bpw −5.4% (0.936 to 0.957). Chat 152i: 3.3bpw −18.7%, 4.2bpw +6.5%, 5.1bpw −25.4% (0.710 to 0.781), 6.1bpw −4.1% (tie)."],
+  ["What is not measured yet?", "Task accuracy (EvalScope 1.15.1, pending a full re-run with a wider reasoning cap), Apple M4 Max speed on the v2 exports (the M4 Max figures are historical, from prior checkpoints of the same size class), 5.1bpw on any Mac, 6.1bpw on any GPU larger than 24 GiB or any Mac, and erallm speed on every GPU other than RTX 4090. Bits per weight are 8 × (shard bytes + PLE bytes) / 56,376,690,595 parameters: 3.3030, 4.2401, 5.0988 and 6.1430. Disk GiB counts the whole checkpoint directory: 21.70, 27.85, 33.48 and 40.33 GiB."],
 ] as const;
 
 export function Faq() {
