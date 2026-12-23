@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from erallm_quant.capture.geometry import derive_ple_constants, validate_text_config
+from erallm_quant.capture.geometry import derive_ple_constants, validate_source_tensor_specs
 from erallm_quant.config.guards import EXECUTABLE_ARCHITECTURES, _is_int, _req, check_read_path
 
 from ._safetensors_hdr import (
@@ -273,11 +273,13 @@ class ModelInventory:
         expert_raw_by_layer: dict[int, list[tuple[str, tuple[int, ...], str]]] = {}
         mtp_expert_raw_by_layer: dict[int, list[tuple[str, tuple[int, ...], str]]] = {}
         all_classified: list[tuple[str, str, int | None, tuple[int, ...], str]] = []
+        norm_specs: dict[str, tuple[tuple[int, ...], str]] = {}
         exported_tensor_count = 0
 
         for name in sorted(tensor_specs):
             raw_shape, dtype = tensor_specs[name]
             shape = _validate_shape_dtype(name, raw_shape, dtype)
+            norm_specs[name] = (shape, dtype)
             cat, l_idx, subrole, exp_info = _classify_tensor_name(name, shape, nl)
             if cat == "embed":
                 _req(embed_entry is None, f"duplicate embed tensor: {name!r}")
@@ -363,11 +365,9 @@ class ModelInventory:
         executable, exec_reason = _check_executable(
             arch,
             config,
+            norm_specs,
             experts_by_layer_list,
             mtp_experts_list,
-            embed_entry,
-            lm_head_eff,
-            ple_spec,
         )
         digest_payload = {
             "architecture": arch,
@@ -628,11 +628,9 @@ def _build_ple_spec(
 def _check_executable(
     arch: str,
     config: Mapping[str, Any],
+    tensor_specs: Mapping[str, tuple[tuple[int, ...], str]],
     experts_by_layer: list[ExpertGroupSpec | None],
     mtp_experts: list[ExpertGroupSpec],
-    embed: TensorEntry,
-    lm_head: TensorEntry | None,
-    ple: PleSpec | None,
 ) -> tuple[bool, str | None]:
     if arch not in EXECUTABLE_ARCHITECTURES:
         return (
@@ -640,38 +638,19 @@ def _check_executable(
             f"architecture {arch!r} is not supported by the end-to-end quantization/runtime path "
             f"(only {list(EXECUTABLE_ARCHITECTURES)} are executable)",
         )
-    cfg_plain: dict[str, Any] = dict(config)
-    raw_tc = cfg_plain.get("text_config")
-    if isinstance(raw_tc, Mapping):
-        cfg_plain["text_config"] = dict(raw_tc)
     try:
-        tc_val = validate_text_config(cfg_plain)
+        validate_source_tensor_specs(config, tensor_specs)
     except ValueError as exc:
         return (
             False,
             f"topology is not supported by the end-to-end quantization/runtime path: {exc}",
         )
-    vocab, hid = int(tc_val["vocab_size"]), int(tc_val["hidden_size"])
-    n_exp, inter = int(tc_val["num_experts"]), int(tc_val["moe_intermediate_size"])
-    if embed.shape_2d != (vocab, hid):
-        return False, f"embed shape {embed.shape_2d} != expected {(vocab, hid)}"
-    if lm_head is None or lm_head.shape_2d != (vocab, hid):
-        got = None if lm_head is None else lm_head.shape_2d
-        return False, f"untied lm_head shape {got} != expected {(vocab, hid)}"
-    if ple is None or ple.n_shards != int(tc_val["split_ngram_parts"]):
-        return False, "PLE shards missing or shard count mismatches validated topology"
     if not all(e is not None for e in experts_by_layer):
         return (
             False,
             f"architecture {arch!r} requires MoE experts on every decoder layer for execution",
         )
     for spec in (*[e for e in experts_by_layer if e is not None], *mtp_experts):
-        if (spec.num_experts, spec.hidden_size, spec.intermediate_size) != (n_exp, hid, inter):
-            return (
-                False,
-                f"expert group shape {(spec.num_experts, spec.hidden_size, spec.intermediate_size)} "
-                f"!= expected {(n_exp, hid, inter)}",
-            )
         if not spec.trellis_divisible:
             return (
                 False,

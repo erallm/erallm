@@ -310,6 +310,194 @@ def validate_model_config(
     return validate_text_config(json.loads(cfg_path.read_text(encoding="utf-8")))
 
 
+def _build_expected_source_specs(
+    tc: dict[str, Any],
+) -> tuple[
+    dict[str, tuple[tuple[int, ...], str]], dict[str, tuple[tuple[int, ...], str]], set[str]
+]:
+    nl, d, hc, hc_lr = (
+        int(tc["num_hidden_layers"]),
+        int(tc["hidden_size"]),
+        int(tc["hc_count"]),
+        int(tc["hc_lowrank"]),
+    )
+    h = hc * d
+    ne, moe_i, sh_i = (
+        int(tc["num_experts"]),
+        int(tc["moe_intermediate_size"]),
+        int(tc["shared_expert_intermediate_size"]),
+    )
+    vocab = int(tc["vocab_size"])
+    gdn_nk, gdn_nv = int(tc["linear_num_key_heads"]), int(tc["linear_num_value_heads"])
+    gdn_dk, gdn_dv = int(tc["linear_key_head_dim"]), int(tc["linear_value_head_dim"])
+    gdn_ck = int(tc["linear_conv_kernel_dim"])
+    gdn_ch, gdn_v = 2 * gdn_nk * gdn_dk + gdn_nv * gdn_dv, gdn_nv * gdn_dv
+    qsa_hd = int(tc["head_dim"])
+    qsa_out, qsa_kv = (
+        int(tc["num_attention_heads"]) * qsa_hd,
+        int(tc["num_key_value_heads"]) * qsa_hd,
+    )
+    idx_hd = int(tc.get("indexer_head_dim", QSA_INDEXER_HD))
+    idx_out = (
+        int(tc.get("indexer_n_heads", QSA_INDEXER_NH))
+        + int(tc.get("indexer_kv_heads", QSA_INDEXER_NKV))
+    ) * idx_hd
+    ple_dim, ple_ck = int(tc["ple_embed_dim"]), int(tc["ple_conv_kernel_size"])
+    ple_ng = int(tc["ngram_size"])
+    ple_heads = (ple_ng - 1) * int(tc["heads_per_ngram"])
+    ple_row_dim, ple_n_shards = ple_dim // ple_heads, int(tc["split_ngram_parts"])
+    derived_ple = derive_ple_constants(
+        vocab_size=vocab,
+        ngram_size=ple_ng,
+        heads_per_ngram=int(tc["heads_per_ngram"]),
+        ngram_vocab_size_base=int(tc["ngram_vocab_size_base"]),
+        make_divisible_by=int(tc["make_ngram_vocab_size_divisible_by"]),
+        split_ngram_parts=ple_n_shards,
+        seed=int(tc.get("seed", PLE_SEED)),
+    )
+    shard_rows = int(derived_ple["shard_rows"])
+
+    req: dict[str, tuple[tuple[int, ...], str]] = {
+        "model.language_model.embed_tokens.weight": ((vocab, d), "BF16"),
+        "lm_head.weight": ((vocab, d), "BF16"),
+        "model.language_model.hyper_connection_mixer.hc_norm.weight": ((h,), "BF16"),
+        "model.language_model.hyper_connection_mixer.input_mix_weight_down.weight": (
+            (hc_lr, h),
+            "BF16",
+        ),
+        "model.language_model.hyper_connection_mixer.input_mix_weight_up.weight": (
+            (h, hc_lr),
+            "BF16",
+        ),
+    }
+    optional_keys: set[str] = set()
+
+    def _add_layer_common(dst: dict[str, tuple[tuple[int, ...], str]], p: str) -> None:
+        for hc_n in ("attn_hyper_connection", "mlp_hyper_connection"):
+            dst[f"{p}{hc_n}.hc_norm.weight"] = ((h,), "BF16")
+            dst[f"{p}{hc_n}.block_inject_weight.weight"] = ((hc, h), "BF16")
+            dst[f"{p}{hc_n}.input_mix_weight_down.weight"] = ((hc_lr, h), "BF16")
+            dst[f"{p}{hc_n}.input_mix_weight_up.weight"] = ((h, hc_lr), "BF16")
+        dst[f"{p}mlp.gate.weight"] = ((ne, d), "BF16")
+        dst[f"{p}mlp.shared_expert_gate.weight"] = ((1, d), "BF16")
+        dst[f"{p}mlp.shared_expert.gate_proj.weight"] = ((sh_i, d), "BF16")
+        dst[f"{p}mlp.shared_expert.up_proj.weight"] = ((sh_i, d), "BF16")
+        dst[f"{p}mlp.shared_expert.down_proj.weight"] = ((d, sh_i), "BF16")
+        dst[f"{p}mlp.experts.gate_up_proj"] = ((ne, 2 * moe_i, d), "BF16")
+        dst[f"{p}mlp.experts.down_proj"] = ((ne, d, moe_i), "BF16")
+
+    def _add_full_attn(dst: dict[str, tuple[tuple[int, ...], str]], p: str) -> None:
+        dst[f"{p}self_attn.q_proj.weight"] = ((2 * qsa_out, d), "BF16")
+        dst[f"{p}self_attn.k_proj.weight"] = ((qsa_kv, d), "BF16")
+        dst[f"{p}self_attn.v_proj.weight"] = ((qsa_kv, d), "BF16")
+        dst[f"{p}self_attn.o_proj.weight"] = ((d, qsa_out), "BF16")
+        dst[f"{p}self_attn.indexer.index_qk_proj.weight"] = ((idx_out, d), "BF16")
+        dst[f"{p}self_attn.q_norm.weight"] = ((qsa_hd,), "BF16")
+        dst[f"{p}self_attn.k_norm.weight"] = ((qsa_hd,), "BF16")
+        dst[f"{p}self_attn.indexer.q_layernorm.weight"] = ((idx_hd,), "BF16")
+        dst[f"{p}self_attn.indexer.k_layernorm.weight"] = ((idx_hd,), "BF16")
+
+    for l_idx in range(nl):
+        p = f"model.language_model.layers.{l_idx}."
+        _add_layer_common(req, p)
+        if tc["layer_types"][l_idx] == "linear_attention":
+            req[f"{p}linear_attn.in_proj_qkv.weight"] = ((gdn_ch, d), "BF16")
+            req[f"{p}linear_attn.in_proj_z.weight"] = ((gdn_v, d), "BF16")
+            req[f"{p}linear_attn.out_proj.weight"] = ((d, gdn_v), "BF16")
+            req[f"{p}linear_attn.in_proj_a.weight"] = ((gdn_nv, d), "BF16")
+            req[f"{p}linear_attn.in_proj_b.weight"] = ((gdn_nv, d), "BF16")
+            req[f"{p}linear_attn.conv1d.weight"] = ((gdn_ch, gdn_ck, 1), "BF16")
+            req[f"{p}linear_attn.A_log"] = ((gdn_nv,), "BF16")
+            req[f"{p}linear_attn.dt_bias"] = ((gdn_nv,), "BF16")
+            req[f"{p}linear_attn.norm.weight"] = ((gdn_dv,), "BF16")
+        else:
+            _add_full_attn(req, p)
+        if (l_idx + 1) in tc.get("ple_layer_ids", []):
+            req[f"{p}ple.key_proj.weight"] = ((h, ple_dim), "BF16")
+            req[f"{p}ple.value_proj.weight"] = ((d, ple_dim), "BF16")
+            req[f"{p}ple.norm_key.weight"] = ((h,), "BF16")
+            req[f"{p}ple.norm_query.weight"] = ((h,), "BF16")
+            req[f"{p}ple.norm_conv.weight"] = ((h,), "BF16")
+            req[f"{p}ple.conv1d.weight"] = ((h, ple_ck, 1), "BF16")
+            req[f"{p}ple.ple_embedding.layer_multipliers"] = ((ple_ng,), "I64")
+            req[f"{p}ple.ple_embedding.ngram_heads_vocab_sizes"] = ((ple_heads,), "I64")
+            req[f"{p}ple.ple_embedding.ngram_heads_offsets"] = ((ple_heads,), "I64")
+            optional_keys.add(f"{p}ple.ple_embedding.ngram_embedding.weight_scale")
+            for sh in range(ple_n_shards):
+                req[f"{p}ple.ple_embedding.ngram_embedding.shard_{sh}.weight"] = (
+                    (shard_rows, ple_row_dim),
+                    "BF16",
+                )
+
+    mtp_rel: dict[str, tuple[tuple[int, ...], str]] = {
+        "pre_fc_norm_embedding.weight": ((d,), "BF16"),
+        "pre_fc_norm_hidden.weight": ((h,), "BF16"),
+        "fc_embedding.weight": ((d, d), "BF16"),
+        "fc_hidden.weight": ((d, d), "BF16"),
+        "hyper_connection_mixer.hc_norm.weight": ((h,), "BF16"),
+        "hyper_connection_mixer.input_mix_weight_down.weight": ((hc_lr, h), "BF16"),
+        "hyper_connection_mixer.input_mix_weight_up.weight": ((h, hc_lr), "BF16"),
+    }
+    _add_layer_common(mtp_rel, "layers.0.")
+    _add_full_attn(mtp_rel, "layers.0.")
+    return req, mtp_rel, optional_keys
+
+
+def validate_source_tensor_specs(
+    cfg: Mapping[str, Any],
+    tensor_specs: Mapping[str, tuple[tuple[int, ...], str]],
+) -> dict[str, Any]:
+    """Validate config and complete source safetensors header specs against executable Qwen4 topology."""
+    cfg_plain: dict[str, Any] = dict(cfg)
+    raw_tc = cfg_plain.get("text_config")
+    if isinstance(raw_tc, Mapping):
+        cfg_plain["text_config"] = dict(raw_tc)
+    tc = validate_text_config(cfg_plain)
+    if list(tc.get("layer_types", [])) != list(LAYER_TYPES):
+        raise ValueError("layer_types sequence does not match executable topology")
+    raw_tie = cfg_plain.get("tie_word_embeddings")
+    if raw_tie is None:
+        raw_tie = tc.get("tie_word_embeddings")
+    if raw_tie is True:
+        raise ValueError("tie_word_embeddings=True is unsupported by executable topology")
+
+    req, mtp_rel, optional_keys = _build_expected_source_specs(tc)
+    expected_keys: set[str] = set(req)
+    for k, (exp_shape, exp_dt) in req.items():
+        got = tensor_specs.get(k)
+        if got is None:
+            raise ValueError(f"missing required tensor {k!r}")
+        if tuple(got[0]) != exp_shape or str(got[1]) != exp_dt:
+            raise ValueError(f"tensor {k!r} spec {got!r} != expected {(exp_shape, exp_dt)!r}")
+
+    mtp_prefixes = ("mtp.", "language_model.mtp.", "model.language_model.mtp.")
+    probe_rel = "pre_fc_norm_embedding.weight"
+    matched_pfx = next((p for p in mtp_prefixes if f"{p}{probe_rel}" in tensor_specs), None)
+    if matched_pfx is None:
+        raise ValueError(f"missing required MTP tensor {probe_rel!r}")
+    for rel, (exp_shape, exp_dt) in mtp_rel.items():
+        fk = f"{matched_pfx}{rel}"
+        expected_keys.add(fk)
+        got = tensor_specs.get(fk)
+        if got is None:
+            raise ValueError(f"missing required MTP tensor {fk!r}")
+        if tuple(got[0]) != exp_shape or str(got[1]) != exp_dt:
+            raise ValueError(f"MTP tensor {fk!r} spec {got!r} != expected {(exp_shape, exp_dt)!r}")
+
+    for opt_k in optional_keys:
+        if opt_k in tensor_specs:
+            expected_keys.add(opt_k)
+            if tensor_specs[opt_k] != ((1,), "BF16"):
+                raise ValueError(
+                    f"optional tensor {opt_k!r} spec {tensor_specs[opt_k]!r} != expected {((1,), 'BF16')!r}"
+                )
+
+    extra = sorted(set(tensor_specs) - expected_keys)
+    if extra:
+        raise ValueError(f"unexpected source tensor(s) for executable topology: {extra[:5]}")
+    return tc
+
+
 # =============================================================================
 # 3. Pure-NumPy PLE Hash Indexer Helpers
 # =============================================================================

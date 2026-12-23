@@ -15,6 +15,7 @@ from _gate2a_fixtures import (
     build_full_qwen4_header_dir,
     build_synthetic_qwen4_dir,
     expand_qwen4_fixture,
+    expand_qwen4_specs,
     make_site,
     write_header_only_safetensors,
 )
@@ -707,14 +708,55 @@ def test_round1_review_regressions_fail_closed(
             tail_e_ood=np.ones((1, len(pairs_17))),
         )
 
-    # 5. Malformed / huge bpw raises ValueError in Python API and readable argparse error in CLI.
-    for bad in ("1/0", "1e400", "1e1000000", Fraction(10**400, 1)):
+    # 5. Malformed / huge / underflow bpw raises ValueError in Python API and readable argparse error in CLI.
+    for bad in (
+        "1/0",
+        "1e400",
+        "1e1000000",
+        "1e-1000000",
+        "1e-324",
+        Fraction(10**400, 1),
+        Fraction(1, 10**400),
+    ):
         with pytest.raises(ValueError):
             parse_target_bpw(bad)
     mini_dir = build_synthetic_qwen4_dir(tmp_path / "cli_bad_bpw")
-    for bad_cli in ("1/0", "1e400"):
+    for bad_cli in ("1/0", "1e400", "1e-1000000"):
         with pytest.raises(SystemExit) as exc_sys:
             cli.main(["plan-model", "--model", str(mini_dir), "--bpw", bad_cli])
         assert exc_sys.value.code == 2
         err = capsys.readouterr().err
         assert "--bpw" in err and bad_cli in err
+
+    # 6. Round 2 regressions: incomplete/mutated Qwen4 decoder tensors -> executable=False; hidden .safetensors rejected.
+    raw_q4, full_specs = expand_qwen4_specs()
+    missing_q = dict(full_specs)
+    del missing_q["model.language_model.layers.3.self_attn.q_proj.weight"]
+    inv_missing_q = ModelInventory.from_header_specs(raw_q4["config"], missing_q)
+    assert inv_missing_q.executable is False and "q_proj" in (inv_missing_q.executable_reason or "")
+
+    bad_shape_q = dict(full_specs)
+    bad_shape_q["model.language_model.layers.3.self_attn.q_proj.weight"] = ((64, 64), "BF16")
+    inv_bad_q = ModelInventory.from_header_specs(raw_q4["config"], bad_shape_q)
+    assert inv_bad_q.executable is False and "q_proj" in (inv_bad_q.executable_reason or "")
+
+    # Hidden .extra.safetensors rejected in both indexed sharded dir and single-file dir.
+    hid_idx_dir = build_synthetic_qwen4_dir(tmp_path / "hid_idx")
+    write_header_only_safetensors(
+        hid_idx_dir / ".extra.safetensors", {"extra.weight": ((64, 64), "BF16")}
+    )
+    with pytest.raises(ValueError, match="unindexed safetensors shard"):
+        ModelInventory.from_model_dir(hid_idx_dir)
+
+    hid_single_dir = tmp_path / "hid_single"
+    hid_single_dir.mkdir()
+    d_cfg, d_specs = build_dense_specs(
+        n_layers=2, hidden=256, kv_dim=128, ffn=512, vocab=1024, tied=True
+    )
+    (hid_single_dir / "config.json").write_text(json.dumps(d_cfg), encoding="utf-8")
+    write_header_only_safetensors(hid_single_dir / "model.safetensors", d_specs)
+    write_header_only_safetensors(
+        hid_single_dir / ".extra.safetensors", {"extra.weight": ((64, 64), "BF16")}
+    )
+    with pytest.raises(ValueError, match="multiple safetensors files"):
+        ModelInventory.from_model_dir(hid_single_dir)

@@ -30,17 +30,24 @@ def _loads_no_dup_keys(raw_text: str, context: str) -> Any:
     return json.loads(raw_text, object_pairs_hook=_hook)
 
 
+def _list_safetensors_in_dirs(dirs: Iterable[Path]) -> dict[Path, str]:
+    found: dict[Path, str] = {}
+    for d in sorted({p.resolve() for p in dirs}):
+        if not d.is_dir():
+            continue
+        for c in sorted(d.iterdir()):
+            if (c.is_file() or c.is_symlink()) and c.suffix.lower() == ".safetensors":
+                found[c.resolve()] = str(c.relative_to(d)) if d == c.parent.resolve() else c.name
+    return found
+
+
 def _read_all_safetensors_headers(
     model_dir: Path,
     eff_roots: tuple[str | Path, ...],
 ) -> dict[str, tuple[tuple[int, ...], str]]:
     idx_path = model_dir / "model.safetensors.index.json"
     specs: dict[str, tuple[tuple[int, ...], str]] = {}
-    top_st = {
-        c.resolve(): c.name
-        for c in sorted(model_dir.iterdir())
-        if c.is_file() and not c.name.startswith(".") and c.suffix.lower() == ".safetensors"
-    }
+    top_st = _list_safetensors_in_dirs((model_dir,))
     if idx_path.is_file():
         idx_real = check_read_path(idx_path, eff_roots, "model.safetensors.index.json")
         idx_obj = _loads_no_dup_keys(idx_real.read_text(encoding="utf-8"), str(idx_real))
@@ -67,7 +74,8 @@ def _read_all_safetensors_headers(
             if shard_real not in shards_by_real:
                 hdr, _ = read_safetensors_header(shard_real)
                 shards_by_real[shard_real] = (shard_name, hdr)
-        unindexed = sorted(name for p, name in top_st.items() if p not in shards_by_real)
+        all_dir_st = _list_safetensors_in_dirs((model_dir, *(p.parent for p in shards_by_real)))
+        unindexed = sorted(name for p, name in all_dir_st.items() if p not in shards_by_real)
         if unindexed:
             raise ValueError(f"unindexed safetensors shard(s) in {model_dir}: {unindexed[:5]}")
         seen_shard_of: dict[str, str] = {}

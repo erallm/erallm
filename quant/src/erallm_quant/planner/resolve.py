@@ -127,8 +127,8 @@ def parse_target_bpw(bpw: float | int | str | Fraction) -> Fraction:
                 f_sci = float(s)
             except ValueError as exc:
                 raise ValueError(f"invalid target bpw {bpw!r}") from exc
-            if not math.isfinite(f_sci):
-                raise ValueError(f"target bpw must be a finite number, got {bpw!r}")
+            if not math.isfinite(f_sci) or f_sci <= 0.0:
+                raise ValueError(f"target bpw must be a positive finite number, got {bpw!r}")
         try:
             val = Fraction(s)
         except (ValueError, ZeroDivisionError, OverflowError) as exc:
@@ -141,8 +141,8 @@ def parse_target_bpw(bpw: float | int | str | Fraction) -> Fraction:
         f_val = float(val)
     except OverflowError as exc:
         raise ValueError(f"target bpw must be a finite number, got {bpw!r}") from exc
-    if not math.isfinite(f_val):
-        raise ValueError(f"target bpw must be a finite number, got {bpw!r}")
+    if not math.isfinite(f_val) or f_val <= 0.0:
+        raise ValueError(f"target bpw must be a positive finite number, got {bpw!r}")
     return val
 
 
