@@ -303,6 +303,123 @@ def test_r5_p1_float64_absorption_exact_dp_and_extreme_dynamic_range() -> None:
         assert res_u.provenance["dual_lower_bound"] <= res_u.objective
 
 
+def test_r6_p1_exact_weighted_products_and_float64_overflow_safety() -> None:
+    """Round 6 [P1/P2]: exact rational weighted products and zero crash on 1e308 float64 overflow."""
+    kappa_01 = {"ple": 0.0, "lm_head": 0.0, "dense": 0.1, "experts": 0.0}
+    # 6a. [P1] Weighted product rounding: 0.1 * 1.5 vs 0.1 * 1.5000000000000002 collapse in float64.
+    wp_sites = (
+        Site(
+            "trunk_L00",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 1.5, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=0,
+        ),
+        Site(
+            "trunk_L01",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 1.5000000000000002, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=1,
+        ),
+    )
+    bank_wp = CurveBank("synth/r6-weighted-prod", "synth_dense", 2, 1000, wp_sites)
+    res_wp = plan(bank_wp, BudgetSpec(disk_budget_bytes=2), kappa=kappa_01, cell_bytes=1)
+    assert res_wp.selected_options["trunk_L00"] == "lo"
+    assert res_wp.selected_options["trunk_L01"] == "hi"
+    assert res_wp.provenance["optimality_certified"] is True
+    assert res_wp.provenance["dual_lower_bound"] <= res_wp.objective
+
+    # 6b. [P1] Bisection overflow: [(0,0,6e307),(1,2,0)] x 2, caps (2,3), cell 1 -> exact opt 6e307.
+    kappa_1 = {"ple": 0.0, "lm_head": 0.0, "dense": 1.0, "experts": 0.0}
+    ov_bisect_sites = tuple(
+        Site(
+            f"trunk_L{i:02d}",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 6e307, {"codec": "affine"}),
+                SiteOption("hi", "dense", 1, 2, 0, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=i,
+        )
+        for i in range(2)
+    )
+    bank_b = CurveBank("synth/r6-bisect-ov", "synth_dense", 2, 1000, ov_bisect_sites)
+    res_b = plan(
+        bank_b, BudgetSpec(disk_budget_bytes=2, resident_cap_bytes=3), kappa=kappa_1, cell_bytes=1
+    )
+    assert res_b.objective == pytest.approx(6e307, rel=1e-12)
+    assert res_b.provenance["dual_lower_bound"] <= 6e307
+
+    # 6c. [P1] Tier-2 overflow: 17 sites [1e308]*2 + [1.0]*15, caps (2500,34), cell 1 -> opt 0.0.
+    t2_costs = [1e308, 1e308] + [1.0] * 15
+    t2_sites = tuple(
+        Site(
+            f"trunk_L{i:02d}",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, c, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 0, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=i,
+        )
+        for i, c in enumerate(t2_costs)
+    )
+    bank_t2 = CurveBank("synth/r6-tier2-ov", "synth_dense", len(t2_costs), 1000, t2_sites)
+    res_t2 = plan(
+        bank_t2,
+        BudgetSpec(disk_budget_bytes=2500, resident_cap_bytes=34),
+        kappa=kappa_1,
+        cell_bytes=1,
+    )
+    assert res_t2.objective == 0.0
+    assert res_t2.provenance["optimality_certified"] is True
+    assert res_t2.provenance["dual_lower_bound"] == 0.0
+
+    # 6d. [P2] Tier-1 overflow: 2 sites of 1e308, caps (20000,4), cell 1 -> opt 0.0.
+    t1_sites = tuple(
+        Site(
+            f"trunk_L{i:02d}",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 1e308, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 0, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=i,
+        )
+        for i in range(2)
+    )
+    bank_t1 = CurveBank("synth/r6-tier1-ov", "synth_dense", 2, 1000, t1_sites)
+    res_t1 = plan(
+        bank_t1,
+        BudgetSpec(disk_budget_bytes=20000, resident_cap_bytes=4),
+        kappa=kappa_1,
+        cell_bytes=1,
+    )
+    assert res_t1.objective == 0.0
+    assert res_t1.provenance["optimality_certified"] is True
+    assert res_t1.provenance["dual_lower_bound"] == 0.0
+
+    # 6e. Even when optimal objective itself overflows float64 (2e308), plan() stays finite-safe.
+    res_all_ov = plan(
+        bank_t1,
+        BudgetSpec(disk_budget_bytes=1, resident_cap_bytes=1),
+        kappa=kappa_1,
+        cell_bytes=1,
+    )
+    assert res_all_ov.disk_bytes == 0
+    assert res_all_ov.provenance["dual_lower_bound"] <= res_all_ov.objective
+
+
 def test_r2_p1_embed_group_size_propagated_and_fail_closed(tmp_path: Path) -> None:
     """Round 2 [P1]: affine embed group_size=128 propagates into plan/policy and fails closed at export."""
     emb_site = Site(

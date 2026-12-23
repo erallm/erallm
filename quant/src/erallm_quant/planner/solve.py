@@ -21,6 +21,7 @@ from ._dp import (
     _ExactBound,
     _floor_fraction_to_float,
     _is_feasible,
+    _safe_float_from_fraction,
     _SiteProblem,
     _solve_1d_dp,
     _to_exact_bound,
@@ -419,20 +420,15 @@ def plan(
             break
 
     probs: list[_SiteProblem] = []
-    site_shifts: list[float] = []
+    site_shifts: list[Fraction] = []
     for s, pruned in zip(bank.sites, pruned_by_site, strict=True):
-        mult = kappa_norm[s.group] * site_weights[s.site_id]
-        raw_objs = tuple(mult * o.distortion for o in pruned)
-        site_min_obj = min(raw_objs)
-        if site_min_obj != 0.0 and all(
-            Fraction(v - site_min_obj) == Fraction(v) - Fraction(site_min_obj) for v in raw_objs
-        ):
-            shift_i = site_min_obj
-            shifted_objs = tuple(v - site_min_obj for v in raw_objs)
-        else:
-            shift_i = 0.0
-            shifted_objs = raw_objs
-        site_shifts.append(shift_i)
+        k_frac = Fraction(kappa_norm[s.group])
+        w_frac = Fraction(site_weights[s.site_id])
+        raw_exact = tuple(k_frac * w_frac * Fraction(o.distortion) for o in pruned)
+        site_min_exact = min(raw_exact)
+        shifted_exact = tuple(v - site_min_exact for v in raw_exact)
+        shifted_f64 = tuple(_safe_float_from_fraction(v) for v in shifted_exact)
+        site_shifts.append(site_min_exact)
         probs.append(
             _SiteProblem(
                 site=s,
@@ -440,10 +436,11 @@ def plan(
                 b=tuple(o.disk_bytes for o in pruned),
                 a=tuple(o.resident_bytes for o in pruned),
                 r=tuple(o.read_bytes_per_tok for o in pruned),
-                obj=shifted_objs,
+                obj=shifted_f64,
+                exact_obj=shifted_exact,
             )
         )
-    const_shift_frac = sum((Fraction(v) for v in site_shifts), Fraction(0))
+    const_shift_frac = sum(site_shifts, Fraction(0))
 
     min_b = sum(min(p.b) for p in probs)
     if min_b > b_avail:
@@ -478,6 +475,7 @@ def plan(
     bb_exhausted = False
 
     dual_lb: _ExactBound
+    exact_obj_rows = [p.exact_obj for p in probs]
     if a_avail is None and r_avail is None:
         if exact_cells:
             res_dp = _solve_1d_dp(
@@ -487,6 +485,7 @@ def plan(
                 cell_bytes,
                 rounding="ceil",
                 exact_int_cell_limit=60_000,
+                exact_costs=exact_obj_rows,
             )
             if res_dp is None:
                 raise BudgetInfeasibleError("disk DP found no feasible assignment")
@@ -501,6 +500,7 @@ def plan(
                 cell_bytes,
                 rounding="floor",
                 exact_int_cell_limit=60_000,
+                exact_costs=exact_obj_rows,
             )
             if res_lb is None:
                 raise BudgetInfeasibleError("disk DP found no feasible assignment")
@@ -513,7 +513,12 @@ def plan(
             else:
                 primal_cands: list[_Candidate] = []
                 res_primal = _solve_1d_dp(
-                    probs, [p.obj for p in probs], b_avail, cell_bytes, rounding="ceil"
+                    probs,
+                    [p.obj for p in probs],
+                    b_avail,
+                    cell_bytes,
+                    rounding="ceil",
+                    exact_costs=exact_obj_rows,
                 )
                 if res_primal is not None:
                     primal_cands.append(_eval_choices(probs, res_primal[0]))
@@ -683,7 +688,7 @@ def plan(
     tot_res = int(bank.fixed_resident_bytes + best_cand.a)
     tot_read = int(bank.fixed_read_bytes_per_tok + best_cand.r)
     tot_obj_frac = const_shift_frac + best_cand.exact_obj
-    tot_obj = float(tot_obj_frac)
+    tot_obj = _safe_float_from_fraction(tot_obj_frac)
     dual_lb_ex = _to_exact_bound(dual_lb)
     if isinstance(dual_lb_ex, Fraction):
         reported_lb_frac = min(tot_obj_frac, const_shift_frac + dual_lb_ex)
@@ -710,7 +715,7 @@ def plan(
         "disk_bytes": tot_disk,
         "resident_bytes": tot_res,
         "read_bytes_per_tok": tot_read,
-        "objective": round(tot_obj, 12),
+        "objective": (round(tot_obj, 12) if math.isfinite(tot_obj) else str(tot_obj_frac)),
         "kappa": {g: float(kappa_norm[g]) for g in VALID_GROUPS},
         "rho": float(eff_rho),
         "requested_rho": float(req_rho),

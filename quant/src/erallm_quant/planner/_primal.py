@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from fractions import Fraction
 
@@ -10,6 +11,8 @@ from ._dp import (
     _Candidate,
     _eval_choices,
     _is_feasible,
+    _safe_float_from_fraction,
+    _site_exact_obj,
     _SiteProblem,
     _strictly_better,
     _violation,
@@ -44,7 +47,7 @@ def _greedy_repair(
                     continue
                 na = cur.a - p.a[cur_k] + p.a[k]
                 nr = cur.r - p.r[cur_k] + p.r[k]
-                nobj = cur.obj - p.obj[cur_k] + p.obj[k]
+                nobj = cur.obj - p.obj[cur_k] + p.obj[k] if math.isfinite(cur.obj) else cur.obj
                 nc = _Candidate(
                     choices=(*cur.choices[:i], k, *cur.choices[i + 1 :]),
                     b=nb,
@@ -55,8 +58,11 @@ def _greedy_repair(
                 dv = cur_v - _violation(nc, b_cap, a_cap, r_cap)
                 if dv <= 1e-15:
                     continue
-                ratio = max(0.0, nobj - cur.obj) / dv
-                key = (ratio, nobj, i, k, nc)
+                delta_f = (
+                    (nobj - cur.obj) if (math.isfinite(nobj) and math.isfinite(cur.obj)) else 0.0
+                )
+                ratio = max(0.0, delta_f) / dv
+                key = (ratio, nobj if math.isfinite(nobj) else 0.0, i, k, nc)
                 if best_move is None or key[:4] < best_move[:4]:
                     best_move = key
         if best_move is None:
@@ -86,8 +92,14 @@ def _polish_feasible(
         for i, p in enumerate(probs):
             cur_k = cur.choices[i]
             cur_ok = p.obj[cur_k]
+            cur_ex = _site_exact_obj(p, cur_k)
             for k in allowed_by_site[i]:
-                if k == cur_k or p.obj[k] >= cur_ok:
+                if k == cur_k:
+                    continue
+                if math.isfinite(p.obj[k]) and math.isfinite(cur_ok) and p.obj[k] > cur_ok:
+                    continue
+                k_ex = _site_exact_obj(p, k)
+                if k_ex >= cur_ex:
                     continue
                 nb = cur.b - p.b[cur_k] + p.b[k]
                 if nb > b_cap:
@@ -98,12 +110,17 @@ def _polish_feasible(
                 nr = cur.r - p.r[cur_k] + p.r[k]
                 if r_cap is not None and nr > r_cap:
                     continue
-                new_exact = cur.exact_obj - Fraction(cur_ok) + Fraction(p.obj[k])
+                new_exact = cur.exact_obj - cur_ex + k_ex
                 if not _strictly_better(new_exact, cur.exact_obj):
                     continue
                 new_ch = (*cur.choices[:i], k, *cur.choices[i + 1 :])
                 nc = _Candidate(
-                    choices=new_ch, b=nb, a=na, r=nr, obj=float(new_exact), exact_obj=new_exact
+                    choices=new_ch,
+                    b=nb,
+                    a=na,
+                    r=nr,
+                    obj=_safe_float_from_fraction(new_exact),
+                    exact_obj=new_exact,
                 )
                 key = (nc.exact_obj, i, k, nc)
                 if best_single is None or key[:3] < best_single[:3]:
@@ -140,11 +157,15 @@ def _polish_feasible(
         for i, ki, dbi, dai, dri, doi in ups[:64]:
             pi = probs[i]
             cki = cur.choices[i]
-            d_ex_i = Fraction(pi.obj[ki]) - Fraction(pi.obj[cki])
+            d_ex_i = _site_exact_obj(pi, ki) - _site_exact_obj(pi, cki)
             for j, kj, dbj, daj, drj, doj in downs[:64]:
                 if i == j:
                     continue
-                if doi + doj > 1e-12 * max(abs(doi), abs(doj), 1.0):
+                if (
+                    math.isfinite(doi)
+                    and math.isfinite(doj)
+                    and doi + doj > 1e-12 * max(abs(doi), abs(doj), 1.0)
+                ):
                     continue
                 if cur.b + dbi + dbj > b_cap:
                     continue
@@ -154,7 +175,7 @@ def _polish_feasible(
                     continue
                 pj = probs[j]
                 ckj = cur.choices[j]
-                delta_ex = d_ex_i + (Fraction(pj.obj[kj]) - Fraction(pj.obj[ckj]))
+                delta_ex = d_ex_i + (_site_exact_obj(pj, kj) - _site_exact_obj(pj, ckj))
                 if delta_ex >= 0:
                     continue
                 new_exact = cur.exact_obj + delta_ex
@@ -166,7 +187,7 @@ def _polish_feasible(
                     b=cur.b + dbi + dbj,
                     a=cur.a + dai + daj,
                     r=cur.r + dri + drj,
-                    obj=float(new_exact),
+                    obj=_safe_float_from_fraction(new_exact),
                     exact_obj=new_exact,
                 )
                 key = (nc.exact_obj, i, ki, j, kj, nc)

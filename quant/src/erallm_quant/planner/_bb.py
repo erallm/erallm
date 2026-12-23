@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import heapq
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -16,6 +17,7 @@ from ._dp import (
     _is_feasible,
     _is_finite_bound,
     _lagrangian_dp,
+    _safe_float_from_fraction,
     _SiteProblem,
     _solve_1d_dp,
     _strictly_better,
@@ -59,7 +61,8 @@ def _bisect_single_multiplier(
     max_iters: int,
 ) -> None:
     lo = 0.0
-    hi = obj_span / float(max(1, c0_val - cap)) if obj_span > 0.0 else 1e-12
+    hi_raw = obj_span / float(max(1, c0_val - cap)) if obj_span > 0.0 else 1e-12
+    hi = min(hi_raw, 1e150) if math.isfinite(hi_raw) else 1e150
     for _ in range(36):
         c_hi = record_fn(hi, 0.0) if is_resident else record_fn(0.0, hi)
         if c_hi is None:
@@ -68,12 +71,13 @@ def _bisect_single_multiplier(
         if metric <= cap:
             break
         lo = hi
-        hi *= 2.0
-        if hi > 1e30:
+        nxt_hi = hi * 2.0
+        if not math.isfinite(nxt_hi) or nxt_hi > 1e150:
             break
+        hi = nxt_hi
     for _ in range(max_iters):
-        mid = 0.5 * (lo + hi)
-        if hi - lo <= 1e-15 * max(1.0, hi):
+        mid = lo + 0.5 * (hi - lo)
+        if not math.isfinite(mid) or hi - lo <= 1e-15 * max(1.0, hi):
             break
         cm = record_fn(mid, 0.0) if is_resident else record_fn(0.0, mid)
         if cm is None:
@@ -168,8 +172,20 @@ def _solve_dual_and_repair(
     if (init_lam_a > 0.0 or init_lam_r > 0.0) and _can_call():
         _record(init_lam_a, init_lam_r)
 
-    raw_span = sum(max(p.obj) - min(p.obj) for p in probs)
-    obj_span = raw_span if raw_span > 0.0 else 1.0
+    raw_span = 0.0
+    for p in probs:
+        lo_p = min(p.obj)
+        hi_p = max(p.obj)
+        if math.isfinite(lo_p) and math.isfinite(hi_p):
+            raw_span += hi_p - lo_p
+        else:
+            raw_span = float("inf")
+            break
+    obj_span = (
+        min(raw_span, 1e150)
+        if (math.isfinite(raw_span) and raw_span > 0.0)
+        else (1e150 if not math.isfinite(raw_span) else 1.0)
+    )
 
     if a_cap is None and r_cap is None:
         pass
@@ -278,19 +294,27 @@ def _solve_dual_and_repair(
                 g_norm2 = (ga * scale_a) ** 2 + (gr * scale_r) ** 2
                 if g_norm2 <= 1e-24:
                     break
-                best_lb_f = float(best_lb)
+                best_lb_f = _safe_float_from_fraction(best_lb)
+                if not math.isfinite(best_lb_f):
+                    break
                 target_ub = (
                     best_feas.obj
-                    if best_feas is not None
+                    if (best_feas is not None and math.isfinite(best_feas.obj))
                     else (best_lb_f + obj_span / float(it + 1))
                 )
+                if not math.isfinite(target_ub):
+                    break
                 gap_floor = max(
                     _dual_tol(max(abs(target_ub), abs(best_lb_f), obj_span)),
                     1e-30 * obj_span,
                 )
                 gap_est = max(gap_floor, target_ub - best_lb_f)
-                la = max(0.0, la + step_scale * gap_est * (ga * scale_a) / g_norm2 * scale_a)
-                lr = max(0.0, lr + step_scale * gap_est * (gr * scale_r) / g_norm2 * scale_r)
+                nxt_la = max(0.0, la + step_scale * gap_est * (ga * scale_a) / g_norm2 * scale_a)
+                nxt_lr = max(0.0, lr + step_scale * gap_est * (gr * scale_r) / g_norm2 * scale_r)
+                if not (math.isfinite(nxt_la) and math.isfinite(nxt_lr)):
+                    break
+                la = min(nxt_la, 1e150)
+                lr = min(nxt_lr, 1e150)
 
     # Primal-only conservative ceil seeding when cells are non-exact (never modifies dual lower bound).
     if (

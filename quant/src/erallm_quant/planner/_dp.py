@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
@@ -32,6 +33,16 @@ def _is_finite_bound(val: _ExactBound) -> bool:
     return isinstance(val, Fraction) or math.isfinite(val)
 
 
+def _safe_float_from_fraction(val: _ExactBound) -> float:
+    """Convert `Fraction` or `float` to float64 without raising `OverflowError`."""
+    if isinstance(val, float):
+        return val
+    try:
+        return float(val)
+    except OverflowError:
+        return float("inf") if val > 0 else -float("inf")
+
+
 def _dual_tol(scale: float) -> float:
     """Scale-relative tolerance ONLY for dual-search convergence (never pruning/certification)."""
     s = abs(float(scale))
@@ -42,8 +53,8 @@ def _dual_converged(upper: _ExactBound, lower: _ExactBound) -> bool:
     """Approximate convergence test ONLY for stopping dual ascent early (never certifies optimality)."""
     if not (_is_finite_bound(upper) and _is_finite_bound(lower)):
         return False
-    u_f = float(upper)
-    l_f = float(lower)
+    u_f = _safe_float_from_fraction(upper)
+    l_f = _safe_float_from_fraction(lower)
     if not (math.isfinite(u_f) and math.isfinite(l_f)):
         return False
     return (u_f - l_f) <= _dual_tol(max(abs(u_f), abs(l_f)))
@@ -71,8 +82,10 @@ def _strictly_greater(new_val: _ExactBound, cur_val: _ExactBound) -> bool:
         return False
     if not _is_finite_bound(cur_val):
         return True
-    nv_f = float(new_val)
-    cv_f = float(cur_val)
+    nv_f = _safe_float_from_fraction(new_val)
+    cv_f = _safe_float_from_fraction(cur_val)
+    if not (math.isfinite(nv_f) and math.isfinite(cv_f)):
+        return _to_exact_bound(new_val) > _to_exact_bound(cur_val)
     return nv_f > cv_f + _dual_tol(max(abs(nv_f), abs(cv_f)))
 
 
@@ -84,6 +97,14 @@ class _SiteProblem:
     a: tuple[int, ...]
     r: tuple[int, ...]
     obj: tuple[float, ...]
+    exact_obj: tuple[Fraction, ...] = ()
+
+
+def _site_exact_obj(p: _SiteProblem, idx: int) -> Fraction:
+    """Return exact rational objective of `(p, idx)` (falls back to `Fraction(p.obj[idx])`)."""
+    if p.exact_obj:
+        return p.exact_obj[idx]
+    return Fraction(p.obj[idx])
 
 
 @dataclass(frozen=True)
@@ -105,13 +126,13 @@ def _eval_choices(probs: Sequence[_SiteProblem], choices: Sequence[int]) -> _Can
         tb += p.b[idx]
         ta += p.a[idx]
         tr += p.r[idx]
-        exact_obj += Fraction(p.obj[idx])
+        exact_obj += _site_exact_obj(p, idx)
     return _Candidate(
         choices=tuple(int(c) for c in choices),
         b=tb,
         a=ta,
         r=tr,
-        obj=float(exact_obj),
+        obj=_safe_float_from_fraction(exact_obj),
         exact_obj=exact_obj,
     )
 
@@ -153,9 +174,12 @@ def _allowed_indices(
 
 def _floor_fraction_to_float(val: Fraction) -> float:
     """Convert an exact `Fraction` to the largest IEEE-754 float64 `<= val`."""
-    f = float(val)
+    try:
+        f = float(val)
+    except OverflowError:
+        return sys.float_info.max if val > 0 else -float("inf")
     if not math.isfinite(f):
-        return f
+        return sys.float_info.max if val > 0 else f
     if Fraction(f) > val:
         f = math.nextafter(f, -math.inf)
     return f
@@ -163,47 +187,46 @@ def _floor_fraction_to_float(val: Fraction) -> float:
 
 def _two_sum_np(a: np.ndarray, b: float | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Knuth error-free transformation: `s + e == a + b` exactly for finite float64."""
-    s = a + b
-    v = s - a
-    e = (a - (s - v)) + (b - v)
+    with np.errstate(over="ignore", invalid="ignore"):
+        s = a + b
+        v = s - a
+        e = (a - (s - v)) + (b - v)
     return s, e
 
 
-def _solve_1d_dp_exact_int(
+def _solve_1d_dp_exact_rational(
     probs: Sequence[_SiteProblem],
-    option_costs: Sequence[Sequence[float]],
+    exact_costs: Sequence[Sequence[Fraction]],
     allowed_by_site: Sequence[tuple[int, ...]],
     delta_c_by_site: Sequence[dict[int, int]],
     c_cap: int,
 ) -> tuple[tuple[int, ...], Fraction, bool] | None:
-    """Exact arbitrary-precision dyadic integer 1D DP (zero floating-point rounding error)."""
+    """Exact arbitrary-precision rational 1D DP (zero FP rounding error and zero float64 overflow)."""
     n_sites = len(probs)
-    min_exp = 0
-    has_finite = False
-    ratios: list[dict[int, tuple[int, int]]] = []
+    common_den = 1
+    has_any = False
     for i in range(n_sites):
-        rmap: dict[int, tuple[int, int]] = {}
-        costs_i = option_costs[i]
+        costs_i = exact_costs[i]
         dmap = delta_c_by_site[i]
         for k in allowed_by_site[i]:
             if dmap[k] > c_cap:
                 continue
-            c = float(costs_i[k])
-            if not math.isfinite(c):
-                continue
-            num, den = c.as_integer_ratio()
-            exp = -(den.bit_length() - 1)
-            rmap[k] = (num, exp)
-            if not has_finite or exp < min_exp:
-                min_exp = exp
-                has_finite = True
-        ratios.append(rmap)
-    if not has_finite:
+            common_den = math.lcm(common_den, costs_i[k].denominator)
+            has_any = True
+    if not has_any:
         return None
 
     int_costs: list[dict[int, int]] = []
-    for rmap in ratios:
-        int_costs.append({k: num << (exp - min_exp) for k, (num, exp) in rmap.items()})
+    for i in range(n_sites):
+        costs_i = exact_costs[i]
+        dmap = delta_c_by_site[i]
+        imap: dict[int, int] = {}
+        for k in allowed_by_site[i]:
+            if dmap[k] > c_cap:
+                continue
+            fk = costs_i[k]
+            imap[k] = fk.numerator * (common_den // fk.denominator)
+        int_costs.append(imap)
 
     dp_cur: list[int | None] = [None] * (c_cap + 1)
     dp_cur[0] = 0
@@ -274,12 +297,53 @@ def _solve_1d_dp_exact_int(
         chosen[i] = k
         cur_c -= delta_c_by_site[i][k]
 
-    tot_int = best_int + fixed_offset
-    if min_exp >= 0:
-        exact_frac = Fraction(tot_int << min_exp, 1)
+    return tuple(chosen), Fraction(best_int + fixed_offset, common_den), True
+
+
+def _backtrack_dp_choices(
+    n_sites: int,
+    best_c: int,
+    back_opt: np.ndarray,
+    fixed_singletons: Mapping[int, int],
+    delta_c_by_site: Sequence[dict[int, int]],
+) -> tuple[int, ...] | None:
+    chosen = [0] * n_sites
+    cur_c = best_c
+    for i in range(n_sites - 1, -1, -1):
+        if i in fixed_singletons:
+            chosen[i] = fixed_singletons[i]
+            continue
+        k = int(back_opt[i, cur_c])
+        if k < 0:
+            return None
+        chosen[i] = k
+        cur_c -= delta_c_by_site[i][k]
+    return tuple(chosen)
+
+
+def _overflow_fallback_lb(
+    allowed_by_site: Sequence[tuple[int, ...]],
+    delta_c_by_site: Sequence[dict[int, int]],
+    c_cap: int,
+    option_costs: Sequence[Sequence[float]],
+    exact_costs: Sequence[Sequence[Fraction]] | None,
+) -> _ExactBound:
+    """When float64 DP overflows, return `Fraction(0)` if all reachable costs are >= 0 else `-inf`."""
+    if exact_costs is not None:
+        all_nonneg = all(
+            exact_costs[i][k] >= 0
+            for i, al in enumerate(allowed_by_site)
+            for k in al
+            if delta_c_by_site[i][k] <= c_cap
+        )
     else:
-        exact_frac = Fraction(tot_int, 1 << (-min_exp))
-    return tuple(chosen), exact_frac, True
+        all_nonneg = all(
+            float(option_costs[i][k]) >= 0.0
+            for i, al in enumerate(allowed_by_site)
+            for k in al
+            if delta_c_by_site[i][k] <= c_cap
+        )
+    return Fraction(0) if all_nonneg else -float("inf")
 
 
 def _solve_1d_dp_fast_f64(
@@ -288,6 +352,10 @@ def _solve_1d_dp_fast_f64(
     allowed_by_site: Sequence[tuple[int, ...]],
     delta_c_by_site: Sequence[dict[int, int]],
     c_cap: int,
+    *,
+    exact_costs: Sequence[Sequence[Fraction]] | None = None,
+    prod_err_frac: Fraction = Fraction(0),
+    cost_overflow: bool = False,
 ) -> tuple[tuple[int, ...], _ExactBound, bool] | None:
     """Fast vectorized float64 1D DP with rigorous scalar IEEE-754 ULP error-bound induction."""
     n_sites = len(probs)
@@ -298,21 +366,24 @@ def _solve_1d_dp_fast_f64(
     back_dtype = np.int16 if max_n_opts <= 32767 else np.int32
     back_opt = np.full((n_sites, c_cap + 1), -1, dtype=back_dtype)
     hi_prev = 0
-    fixed_costs: list[float] = []
+    fixed_costs: list[Fraction] = []
     fixed_singletons: dict[int, int] = {}
     abs_bound = Fraction(0)
     err_frac = Fraction(0)
-    overflowed = False
+    overflowed = bool(cost_overflow)
 
     for i in range(n_sites):
         allowed_i = allowed_by_site[i]
         costs_i = option_costs[i]
         if len(allowed_i) == 1:
             k0 = allowed_i[0]
-            c0 = float(costs_i[k0])
-            if not math.isfinite(c0):
-                return None
-            fixed_costs.append(c0)
+            if exact_costs is not None:
+                fixed_costs.append(exact_costs[i][k0])
+            else:
+                c0 = float(costs_i[k0])
+                if not math.isfinite(c0):
+                    return None
+                fixed_costs.append(Fraction(c0))
             fixed_singletons[i] = k0
             continue
 
@@ -329,12 +400,14 @@ def _solve_1d_dp_fast_f64(
                     ac = abs(Fraction(ck))
                     if ac > max_c_abs:
                         max_c_abs = ac
+                elif exact_costs is not None:
+                    overflowed = True
         hi_next = min(c_cap, hi_prev + max_dc)
         dp_nxt[: hi_next + 1] = np.inf
 
         cand_abs = abs_bound + max_c_abs
-        if cand_abs > 0:
-            u_f = float(cand_abs)
+        if cand_abs > 0 and not overflowed:
+            u_f = _safe_float_from_fraction(cand_abs)
             if not math.isfinite(u_f):
                 overflowed = True
             else:
@@ -357,7 +430,8 @@ def _solve_1d_dp_fast_f64(
             src_end = min(hi_prev, c_cap - dc) + 1
             if src_end <= 0:
                 continue
-            cand = dp_cur[:src_end] + cost
+            with np.errstate(over="ignore", invalid="ignore"):
+                cand = dp_cur[:src_end] + cost
             dst = dp_nxt[dc : dc + src_end]
             better = cand < dst
             if bool(better.any()):
@@ -366,35 +440,42 @@ def _solve_1d_dp_fast_f64(
         dp_cur, dp_nxt = dp_nxt, dp_cur
         hi_prev = hi_next
 
-    if overflowed:
-        min_ch = tuple(
-            min(allowed_by_site[i], key=lambda k: (probs[i].b[k], option_costs[i][k]))
-            for i in range(n_sites)
-        )
-        return min_ch, -float("inf"), False
-
     valid = dp_cur[: hi_prev + 1]
     best_c = int(np.argmin(valid))
     best_val = float(valid[best_c])
+    if overflowed:
+        lb_ov = _overflow_fallback_lb(
+            allowed_by_site, delta_c_by_site, c_cap, option_costs, exact_costs
+        )
+        if math.isfinite(best_val):
+            ch_fin = _backtrack_dp_choices(
+                n_sites, best_c, back_opt, fixed_singletons, delta_c_by_site
+            )
+            if ch_fin is not None:
+                return ch_fin, lb_ov, False
+        min_ch = tuple(
+            min(
+                allowed_by_site[i],
+                key=lambda k: (
+                    probs[i].b[k],
+                    exact_costs[i][k] if exact_costs is not None else option_costs[i][k],
+                ),
+            )
+            for i in range(n_sites)
+        )
+        return min_ch, lb_ov, False
+
     if not math.isfinite(best_val):
         return None
+    chosen = _backtrack_dp_choices(n_sites, best_c, back_opt, fixed_singletons, delta_c_by_site)
+    if chosen is None:
+        return None
 
-    chosen = [0] * n_sites
-    cur_c = best_c
-    for i in range(n_sites - 1, -1, -1):
-        if i in fixed_singletons:
-            chosen[i] = fixed_singletons[i]
-            continue
-        k = int(back_opt[i, cur_c])
-        if k < 0:
-            return None
-        chosen[i] = k
-        cur_c -= delta_c_by_site[i][k]
-
-    exact_val_frac = Fraction(best_val) + sum((Fraction(c) for c in fixed_costs), Fraction(0))
-    if err_frac == 0:
-        return tuple(chosen), exact_val_frac, True
-    return tuple(chosen), exact_val_frac - 2 * err_frac, False
+    exact_val_frac = Fraction(best_val) + sum(fixed_costs, Fraction(0))
+    tot_err = err_frac + prod_err_frac
+    if tot_err == 0:
+        return chosen, exact_val_frac, True
+    return chosen, exact_val_frac - 2 * tot_err, False
 
 
 def _solve_1d_dp(
@@ -406,8 +487,9 @@ def _solve_1d_dp(
     bounds: Mapping[int, tuple[int, int]] | None = None,
     rounding: str = "ceil",
     exact_int_cell_limit: int = 0,
+    exact_costs: Sequence[Sequence[Fraction]] | None = None,
 ) -> tuple[tuple[int, ...], _ExactBound, bool] | None:
-    """1D multiple-choice knapsack DP over disk cells with exact double-double & dyadic fallback.
+    """1D multiple-choice knapsack DP over disk cells with exact double-double & rational fallback.
 
     Returns `(chosen_indices, rigorous_lower_bound, dp_exact)`:
     - `rounding="ceil"`: conservative inner approximation (`ceil(delta_B / cell_bytes)`),
@@ -415,7 +497,7 @@ def _solve_1d_dp(
     - `rounding="floor"`: relaxed outer approximation (`floor(delta_B / cell_bytes)`),
       guaranteed valid exact `Fraction` lower bound (`rigorous_lower_bound <= opt_exact`).
     - `dp_exact`: True iff the DP accumulated zero rounding loss (either exact double-double
-      with `err_frac == 0` or exact dyadic integer DP fallback).
+      with `err_frac + prod_err_frac == 0` or exact rational integer DP fallback).
     """
     _req(rounding in _VALID_ROUNDING, f"invalid DP rounding={rounding!r}")
     n_sites = len(probs)
@@ -442,8 +524,50 @@ def _solve_1d_dp(
         else:
             delta_c_by_site.append({k: (p.b[k] - mb) // cell_bytes for k in allowed_by_site[i]})
 
+    prod_err_frac = Fraction(0)
+    cost_overflow = False
+    if exact_costs is not None:
+        for i in range(n_sites):
+            allowed_i = allowed_by_site[i]
+            if len(allowed_i) == 1:
+                continue
+            dmap = delta_c_by_site[i]
+            c_row = option_costs[i]
+            ex_row = exact_costs[i]
+            site_err = Fraction(0)
+            for k in allowed_i:
+                if dmap[k] > c_cap:
+                    continue
+                ck = float(c_row[k])
+                if not math.isfinite(ck):
+                    cost_overflow = True
+                    break
+                ek = abs(ex_row[k] - Fraction(ck))
+                if ek > site_err:
+                    site_err = ek
+            prod_err_frac += site_err
+
+    if (
+        (cost_overflow or prod_err_frac > 0)
+        and exact_costs is not None
+        and exact_int_cell_limit > 0
+        and (n_sites * (c_cap + 1) <= exact_int_cell_limit)
+    ):
+        return _solve_1d_dp_exact_rational(
+            probs, exact_costs, allowed_by_site, delta_c_by_site, c_cap
+        )
+
     if exact_int_cell_limit == 0 and (n_sites * (c_cap + 1)) > 40_000:
-        return _solve_1d_dp_fast_f64(probs, option_costs, allowed_by_site, delta_c_by_site, c_cap)
+        return _solve_1d_dp_fast_f64(
+            probs,
+            option_costs,
+            allowed_by_site,
+            delta_c_by_site,
+            c_cap,
+            exact_costs=exact_costs,
+            prod_err_frac=prod_err_frac,
+            cost_overflow=cost_overflow,
+        )
 
     dp_hi = np.full((c_cap + 1,), np.inf, dtype=np.float64)
     dp_lo = np.zeros((c_cap + 1,), dtype=np.float64)
@@ -454,20 +578,23 @@ def _solve_1d_dp(
     back_dtype = np.int16 if max_n_opts <= 32767 else np.int32
     back_opt = np.full((n_sites, c_cap + 1), -1, dtype=back_dtype)
     hi_prev = 0
-    fixed_costs: list[float] = []
+    fixed_costs: list[Fraction] = []
     fixed_singletons: dict[int, int] = {}
     step_max_errs: list[float] = []
-    overflowed = False
+    overflowed = bool(cost_overflow)
 
     for i in range(n_sites):
         allowed_i = allowed_by_site[i]
         costs_i = option_costs[i]
         if len(allowed_i) == 1:
             k0 = allowed_i[0]
-            c0 = float(costs_i[k0])
-            if not math.isfinite(c0):
-                return None
-            fixed_costs.append(c0)
+            if exact_costs is not None:
+                fixed_costs.append(exact_costs[i][k0])
+            else:
+                c0 = float(costs_i[k0])
+                if not math.isfinite(c0):
+                    return None
+                fixed_costs.append(Fraction(c0))
             fixed_singletons[i] = k0
             continue
 
@@ -524,50 +651,67 @@ def _solve_1d_dp(
         hi_prev = hi_next
 
     err_frac = sum((Fraction(e) for e in step_max_errs), Fraction(0))
+    tot_err = err_frac + prod_err_frac
     if (
-        (overflowed or err_frac > 0)
+        (overflowed or tot_err > 0)
         and exact_int_cell_limit > 0
         and (n_sites * (c_cap + 1) <= exact_int_cell_limit)
     ):
-        return _solve_1d_dp_exact_int(probs, option_costs, allowed_by_site, delta_c_by_site, c_cap)
-
-    if overflowed:
-        min_ch = tuple(
-            min(allowed_by_site[i], key=lambda k: (probs[i].b[k], option_costs[i][k]))
-            for i in range(n_sites)
+        eff_exact = (
+            exact_costs
+            if exact_costs is not None
+            else [
+                [Fraction(float(c)) if math.isfinite(float(c)) else Fraction(0) for c in row]
+                for row in option_costs
+            ]
         )
-        return min_ch, -float("inf"), False
+        return _solve_1d_dp_exact_rational(
+            probs, eff_exact, allowed_by_site, delta_c_by_site, c_cap
+        )
 
     valid_hi = dp_hi[: hi_prev + 1]
     valid_lo = dp_lo[: hi_prev + 1]
     min_hi = float(np.min(valid_hi))
+    if overflowed:
+        lb_ov = _overflow_fallback_lb(
+            allowed_by_site, delta_c_by_site, c_cap, option_costs, exact_costs
+        )
+        if math.isfinite(min_hi):
+            ties = np.flatnonzero(valid_hi == min_hi)
+            best_c = int(ties[int(np.argmin(valid_lo[ties]))])
+            ch_fin = _backtrack_dp_choices(
+                n_sites, best_c, back_opt, fixed_singletons, delta_c_by_site
+            )
+            if ch_fin is not None:
+                return ch_fin, lb_ov, False
+        min_ch = tuple(
+            min(
+                allowed_by_site[i],
+                key=lambda k: (
+                    probs[i].b[k],
+                    exact_costs[i][k] if exact_costs is not None else option_costs[i][k],
+                ),
+            )
+            for i in range(n_sites)
+        )
+        return min_ch, lb_ov, False
+
     if not math.isfinite(min_hi):
         return None
     ties = np.flatnonzero(valid_hi == min_hi)
     best_c = int(ties[int(np.argmin(valid_lo[ties]))])
-
-    chosen = [0] * n_sites
-    cur_c = best_c
-    for i in range(n_sites - 1, -1, -1):
-        if i in fixed_singletons:
-            chosen[i] = fixed_singletons[i]
-            continue
-        k = int(back_opt[i, cur_c])
-        if k < 0:
-            return None
-        chosen[i] = k
-        cur_c -= delta_c_by_site[i][k]
+    chosen = _backtrack_dp_choices(n_sites, best_c, back_opt, fixed_singletons, delta_c_by_site)
+    if chosen is None:
+        return None
 
     exact_val_frac = (
         Fraction(float(valid_hi[best_c]))
         + Fraction(float(valid_lo[best_c]))
-        + sum((Fraction(c) for c in fixed_costs), Fraction(0))
+        + sum(fixed_costs, Fraction(0))
     )
-    if err_frac == 0:
-        return tuple(chosen), exact_val_frac, True
-    # Rigorous exact Fraction lower bound: by induction |D_dd - D_true| <= err_frac everywhere,
-    # subtracting 2 * err_frac guarantees a strictly sound lower bound (never falsely certifies).
-    return tuple(chosen), exact_val_frac - 2 * err_frac, False
+    if tot_err == 0:
+        return chosen, exact_val_frac, True
+    return chosen, exact_val_frac - 2 * tot_err, False
 
 
 def _lagrangian_dp(
@@ -584,6 +728,13 @@ def _lagrangian_dp(
 ) -> tuple[_Candidate, _ExactBound] | None:
     """Solve Lagrangian subproblem; `rounding='floor'` yields a guaranteed valid exact dual LB."""
     allowed_by_site = _allowed_indices(probs, bounds)
+    if not (math.isfinite(lam_a) and math.isfinite(lam_r)):
+        min_ch = tuple(
+            min(allowed_by_site[i], key=lambda k: (probs[i].b[k], _site_exact_obj(probs[i], k)))
+            for i in range(len(probs))
+        )
+        return _eval_choices(probs, min_ch), -float("inf")
+
     min_a = [
         min(p.a[k] for k in al) if a_cap is not None else 0
         for p, al in zip(probs, allowed_by_site, strict=True)
@@ -592,15 +743,24 @@ def _lagrangian_dp(
         min(p.r[k] for k in al) if r_cap is not None else 0
         for p, al in zip(probs, allowed_by_site, strict=True)
     ]
-    costs = [
-        [
-            p.obj[k]
-            + (lam_a * float(p.a[k] - ma) if a_cap is not None else 0.0)
-            + (lam_r * float(p.r[k] - mr) if r_cap is not None else 0.0)
-            for k in range(len(p.options))
-        ]
-        for p, ma, mr in zip(probs, min_a, min_r, strict=True)
-    ]
+    fa = Fraction(lam_a) if (a_cap is not None and lam_a != 0.0) else Fraction(0)
+    fr = Fraction(lam_r) if (r_cap is not None and lam_r != 0.0) else Fraction(0)
+    exact_costs: list[list[Fraction]] = []
+    costs: list[list[float]] = []
+    for p, ma, mr in zip(probs, min_a, min_r, strict=True):
+        ex_row: list[Fraction] = []
+        f_row: list[float] = []
+        for k in range(len(p.options)):
+            ec = _site_exact_obj(p, k)
+            if fa:
+                ec += fa * (p.a[k] - ma)
+            if fr:
+                ec += fr * (p.r[k] - mr)
+            ex_row.append(ec)
+            f_row.append(_safe_float_from_fraction(ec))
+        exact_costs.append(ex_row)
+        costs.append(f_row)
+
     small_exact_cap = 4_096 if len(probs) <= 16 else 0
     res = _solve_1d_dp(
         probs,
@@ -610,6 +770,7 @@ def _lagrangian_dp(
         bounds=bounds,
         rounding=rounding,
         exact_int_cell_limit=small_exact_cap,
+        exact_costs=exact_costs,
     )
     if res is None:
         return None
@@ -617,29 +778,10 @@ def _lagrangian_dp(
     cand = _eval_choices(probs, choices)
     if not _is_finite_bound(dp_lb_val):
         return cand, -float("inf")
-    lam_round_err = Fraction(0)
-    if (a_cap is not None and lam_a != 0.0) or (r_cap is not None and lam_r != 0.0):
-        fa = Fraction(lam_a) if (a_cap is not None and lam_a != 0.0) else Fraction(0)
-        fr = Fraction(lam_r) if (r_cap is not None and lam_r != 0.0) else Fraction(0)
-        for p, al, ma, mr, c_row in zip(probs, allowed_by_site, min_a, min_r, costs, strict=True):
-            site_err = Fraction(0)
-            for k in al:
-                exact_c = Fraction(p.obj[k])
-                if fa:
-                    exact_c += fa * (p.a[k] - ma)
-                if fr:
-                    exact_c += fr * (p.r[k] - mr)
-                err_k = abs(exact_c - Fraction(c_row[k]))
-                if err_k > site_err:
-                    site_err = err_k
-            lam_round_err += site_err
-    # For every feasible x: obj(x) >= L_exact(x) + lam*(min - cap) >= L_approx(x) - lam_round_err + lam*(min - cap)
-    # >= dp_lb_val - lam_round_err + lam*(min - cap). Holds unconditionally in exact Fraction arithmetic.
     dual_lb = _to_exact_bound(dp_lb_val)
     assert isinstance(dual_lb, Fraction)
-    dual_lb -= lam_round_err
-    if a_cap is not None and lam_a != 0.0:
-        dual_lb += Fraction(lam_a) * (sum(min_a) - a_cap)
-    if r_cap is not None and lam_r != 0.0:
-        dual_lb += Fraction(lam_r) * (sum(min_r) - r_cap)
+    if fa and a_cap is not None:
+        dual_lb += fa * (sum(min_a) - a_cap)
+    if fr and r_cap is not None:
+        dual_lb += fr * (sum(min_r) - r_cap)
     return cand, dual_lb
