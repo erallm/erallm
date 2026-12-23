@@ -15,16 +15,16 @@ from erallm_quant.dense.policy import DenseExportPolicy
 from erallm_quant.planner import BudgetSpec, CurveBank, Site, SiteOption, plan
 
 
-def _tiny_scale_counterexample_bank() -> CurveBank:
-    """Astra R2 counterexample: deltas (2, 2, 3), downgrade costs (2, 2, 3.5)*1e-12, slack 4, cell 10."""
+def _tiny_scale_counterexample_bank(shift: float = 0.0) -> CurveBank:
+    """Astra R2/R3 counterexample: deltas (2, 2, 3), downgrade costs (2, 2, 3.5)*1e-12 + shift."""
     sites = (
         Site(
             "trunk_L00",
             "trunk_l",
             "dense",
             (
-                SiteOption("lo", "dense", 0, 0, 0, 2.0e-12, {"codec": "affine"}),
-                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+                SiteOption("lo", "dense", 0, 0, 0, shift + 2.0e-12, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, shift, {"codec": "raw"}),
             ),
             layer_idx=0,
         ),
@@ -33,8 +33,8 @@ def _tiny_scale_counterexample_bank() -> CurveBank:
             "trunk_l",
             "dense",
             (
-                SiteOption("lo", "dense", 0, 0, 0, 2.0e-12, {"codec": "affine"}),
-                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+                SiteOption("lo", "dense", 0, 0, 0, shift + 2.0e-12, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, shift, {"codec": "raw"}),
             ),
             layer_idx=1,
         ),
@@ -43,13 +43,13 @@ def _tiny_scale_counterexample_bank() -> CurveBank:
             "trunk_l",
             "dense",
             (
-                SiteOption("lo", "dense", 0, 0, 0, 3.5e-12, {"codec": "affine"}),
-                SiteOption("hi", "dense", 3, 3, 3, 0.0, {"codec": "raw"}),
+                SiteOption("lo", "dense", 0, 0, 0, shift + 3.5e-12, {"codec": "affine"}),
+                SiteOption("hi", "dense", 3, 3, 3, shift, {"codec": "raw"}),
             ),
             layer_idx=2,
         ),
     )
-    return CurveBank("synth/tiny-scale-ce", "synth_dense", 3, 1000, sites)
+    return CurveBank(f"synth/tiny-scale-ce-{shift}", "synth_dense", 3, 1000, sites)
 
 
 def test_r2_p1_tiny_scale_optimality_certification_soundness() -> None:
@@ -83,6 +83,30 @@ def test_r2_p1_tiny_scale_optimality_certification_soundness() -> None:
     assert res_2d.disk_bytes <= 4 and res_2d.resident_bytes <= 4
     assert res_2d.objective == pytest.approx(3.5e-12, rel=1e-9, abs=0.0)
     assert res_2d.provenance["optimality_certified"] is True
+
+
+def test_r3_p1_translation_invariance_with_constant_shift() -> None:
+    """Round 3 [P1]: adding constant +1.0 to every option distortion preserves exact optimum and LB soundness."""
+    kappa = {"ple": 0.0, "lm_head": 0.0, "dense": 1.0, "experts": 0.0}
+    expected_sel = {"trunk_L00": "hi", "trunk_L01": "hi", "trunk_L02": "lo"}
+    for shift in (0.0, 1.0, 10.0):
+        bank = _tiny_scale_counterexample_bank(shift=shift)
+        expected_obj = 3.0 * shift + 3.5e-12
+        for bud in (
+            BudgetSpec(disk_budget_bytes=4),
+            BudgetSpec(disk_budget_bytes=4, resident_cap_bytes=4),
+        ):
+            res = plan(bank, bud, kappa=kappa, cell_bytes=10)
+            assert dict(res.selected_options) == expected_sel
+            assert res.objective == pytest.approx(expected_obj, rel=0.0, abs=1e-14)
+            assert res.provenance["optimality_certified"] is True
+            assert res.provenance["dual_lower_bound"] <= expected_obj + 1e-15
+        res_tight = plan(
+            bank, BudgetSpec(disk_budget_bytes=4), kappa=kappa, cell_bytes=10, max_bb_dp_calls=1
+        )
+        assert res_tight.provenance["dual_lower_bound"] <= expected_obj + 1e-15
+        if dict(res_tight.selected_options) != expected_sel:
+            assert res_tight.provenance["optimality_certified"] is False
 
 
 def test_r2_p1_embed_group_size_propagated_and_fail_closed(tmp_path: Path) -> None:

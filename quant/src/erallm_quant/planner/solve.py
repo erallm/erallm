@@ -346,6 +346,7 @@ def plan(
         )
 
     probs: list[_SiteProblem] = []
+    const_obj_shift = 0.0
     for s in bank.sites:
         pruned = pareto_prune_options(
             s.options,
@@ -353,6 +354,9 @@ def plan(
             include_read=(r_avail is not None),
         )
         mult = kappa_norm[s.group] * site_weights[s.site_id]
+        raw_objs = tuple(mult * o.distortion for o in pruned)
+        site_min_obj = min(raw_objs)
+        const_obj_shift += site_min_obj
         probs.append(
             _SiteProblem(
                 site=s,
@@ -360,7 +364,7 @@ def plan(
                 b=tuple(o.disk_bytes for o in pruned),
                 a=tuple(o.resident_bytes for o in pruned),
                 r=tuple(o.read_bytes_per_tok for o in pruned),
-                obj=tuple(mult * o.distortion for o in pruned),
+                obj=tuple(v - site_min_obj for v in raw_objs),
             )
         )
 
@@ -590,6 +594,8 @@ def plan(
     tot_disk = int(bank.fixed_disk_bytes + best_cand.b)
     tot_res = int(bank.fixed_resident_bytes + best_cand.a)
     tot_read = int(bank.fixed_read_bytes_per_tok + best_cand.r)
+    tot_obj = float(const_obj_shift + best_cand.obj)
+    reported_dual_lb = min(tot_obj, float(const_obj_shift + dual_lb))
     eff_bpw = 8.0 * float(tot_disk) / float(bank.total_params)
     caps_dict = budget.to_dict()
 
@@ -610,7 +616,7 @@ def plan(
         "disk_bytes": tot_disk,
         "resident_bytes": tot_res,
         "read_bytes_per_tok": tot_read,
-        "objective": round(float(best_cand.obj), 12),
+        "objective": round(tot_obj, 12),
         "kappa": {g: float(kappa_norm[g]) for g in VALID_GROUPS},
         "rho": float(eff_rho),
         "requested_rho": float(req_rho),
@@ -626,7 +632,7 @@ def plan(
             "solver_mode": solver_mode,
             "exact_cells": bool(exact_cells),
             "optimality_certified": bool(opt_cert),
-            "dual_lower_bound": float(dual_lb),
+            "dual_lower_bound": reported_dual_lb,
             "lambda_resident": float(lam_a_out),
             "lambda_read": float(lam_r_out),
             "bb_nodes": int(bb_nodes),
@@ -655,7 +661,7 @@ def plan(
         resident_bytes=tot_res,
         read_bytes_per_tok=tot_read,
         effective_bpw=eff_bpw,
-        objective=float(best_cand.obj),
+        objective=tot_obj,
         kappa=MappingProxyType(dict(kappa_norm)),
         rho=eff_rho,
         requested_rho=req_rho,
