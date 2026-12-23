@@ -52,7 +52,8 @@ def _format_plan_text(result: Any) -> str:
         f"resident: {result.resident_bytes / _GIB:.3f} GiB",
         f"read_per_tok: {result.read_bytes_per_tok / _GIB:.4f} GiB/tok",
         f"objective: {result.objective:.6g} (rho={result.rho}, fisher_available={result.fisher_available})",
-        f"ple_bits: {result.ple_bits}  lm_head_codec: {result.lm_head_codec}",
+        f"ple_bits: {result.ple_bits}  lm_head_codec: {result.lm_head_codec}  "
+        f"embed: {result.embed_codec}({result.embed_bits}b)",
     ]
     if result.trunk_codecs is not None:
         counts: dict[str, int] = {}
@@ -127,7 +128,7 @@ def run_plan_bank_cmd(
 
     kappa = _parse_kappa_arg(kappa_json, allowed_read_roots=allowed_r)
     result = plan(bank, budget, kappa=kappa, rho=rho, cell_bytes=cell_bytes)
-    payload_text = json.dumps(result.to_dict(), indent=2, allow_nan=False) + "\n"
+    payload_text = json.dumps(result.to_cli_json_dict(), indent=2, allow_nan=False) + "\n"
 
     if out_path is not None:
         out_p = Path(out_path).expanduser()

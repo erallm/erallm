@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,16 +17,12 @@ from .guards import (
     REQUIRED_FAST_ENV_KEYS,
     REQUIRED_LAUNCH_ENV_KEYS,
     VALID_ALLOCATION_MODES,
-    VALID_AUX_CODECS,
     VALID_COST_MODES,
     VALID_CROSS_LAYER_KINDS,
     VALID_CS_MODES,
     VALID_CURV_TRANSFORMS,
     VALID_H_IN_MODES,
-    VALID_LM_HEAD_CODECS,
     VALID_PAIR_GRIDS,
-    VALID_PLE_BITS,
-    VALID_TRUNK_CODECS,
     _check_bools,
     _check_nonneg,
     _check_strs,
@@ -43,15 +38,7 @@ from .guards import (
     validate_candidate_root,
     validate_safe_component,
 )
-
-_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
-_PLANNER_GROUPS: tuple[str, ...] = ("ple", "lm_head", "dense", "experts")
-_PLANNER_CAP_KEYS: tuple[str, ...] = (
-    "disk_budget_bytes",
-    "resident_cap_bytes",
-    "read_cap_bytes_per_tok",
-)
-_PLANNER_RHOS: tuple[float, ...] = (0.0, 0.5, 1.0)
+from .planner import PlannerConfig as PlannerConfig
 
 
 @dataclass(frozen=True)
@@ -373,121 +360,6 @@ class DenseConfig:
             for key in _DENSE_POLICY_FIELDS:
                 d.pop(key, None)
         return d
-
-
-@dataclass(frozen=True)
-class PlannerConfig:
-    """Typed `schema_version=3` joint-allocation planner section bound to a CurveBank plan."""
-
-    plan_sha256: str
-    bank_sha256: str
-    units_by_layer: tuple[int, ...] | None = None
-    trunk_codecs: tuple[str, ...] | None = None
-    aux_codecs: tuple[str, ...] | None = None
-    lm_head_codec: str | None = None
-    ple_bits: int | None = None
-    kappa: tuple[tuple[str, float], ...] = ()
-    rho: float = 0.0
-    budget_caps: tuple[tuple[str, int | None], ...] = ()
-
-    def __post_init__(self) -> None:
-        for nm in ("plan_sha256", "bank_sha256"):
-            val = getattr(self, nm)
-            _req(
-                isinstance(val, str) and _SHA256_HEX_RE.match(val) is not None,
-                f"planner.{nm} must be a 64-char lowercase hex SHA-256, got {val!r}",
-            )
-        if self.units_by_layer is not None:
-            _req(
-                isinstance(self.units_by_layer, tuple)
-                and len(self.units_by_layer) >= 1
-                and all(_is_int(u) and u > 0 for u in self.units_by_layer),
-                "planner.units_by_layer must be a non-empty tuple of positive ints or null",
-            )
-        if self.trunk_codecs is not None:
-            _req(
-                isinstance(self.trunk_codecs, tuple)
-                and len(self.trunk_codecs) >= 1
-                and all(isinstance(c, str) and c in VALID_TRUNK_CODECS for c in self.trunk_codecs),
-                f"planner.trunk_codecs entries must be in {VALID_TRUNK_CODECS}",
-            )
-        if self.aux_codecs is not None:
-            _req(
-                isinstance(self.aux_codecs, tuple)
-                and len(self.aux_codecs) >= 1
-                and all(isinstance(c, str) and c in VALID_AUX_CODECS for c in self.aux_codecs),
-                f"planner.aux_codecs entries must be in {VALID_AUX_CODECS}",
-            )
-        if self.lm_head_codec is not None:
-            _req(
-                isinstance(self.lm_head_codec, str) and self.lm_head_codec in VALID_LM_HEAD_CODECS,
-                f"planner.lm_head_codec={self.lm_head_codec!r} not in {VALID_LM_HEAD_CODECS}",
-            )
-        if self.ple_bits is not None:
-            _req(
-                _is_int(self.ple_bits) and self.ple_bits in VALID_PLE_BITS,
-                f"planner.ple_bits must be in {VALID_PLE_BITS} or null, got {self.ple_bits!r}",
-            )
-        _req(isinstance(self.kappa, tuple), "planner.kappa must be a mapping of group weights")
-        seen_k: set[str] = set()
-        for item in self.kappa:
-            _req(isinstance(item, tuple) and len(item) == 2, f"invalid planner.kappa item {item!r}")
-            g, w = item
-            _req(
-                isinstance(g, str) and g in _PLANNER_GROUPS and g not in seen_k,
-                f"planner.kappa invalid or duplicate group {g!r}",
-            )
-            _req(
-                _is_finite_num(w) and float(w) >= 0.0,
-                f"planner.kappa[{g!r}] must be finite >= 0, got {w!r}",
-            )
-            seen_k.add(g)
-        _req(
-            _is_finite_num(self.rho) and float(self.rho) in _PLANNER_RHOS,
-            f"planner.rho must be in {_PLANNER_RHOS}, got {self.rho!r}",
-        )
-        _req(
-            isinstance(self.budget_caps, tuple),
-            "planner.budget_caps must be a mapping of byte caps",
-        )
-        seen_c: set[str] = set()
-        for item in self.budget_caps:
-            _req(
-                isinstance(item, tuple) and len(item) == 2,
-                f"invalid planner.budget_caps item {item!r}",
-            )
-            ck, cv = item
-            _req(
-                isinstance(ck, str) and ck in _PLANNER_CAP_KEYS and ck not in seen_c,
-                f"planner.budget_caps invalid or duplicate key {ck!r}",
-            )
-            _req(
-                cv is None or (_is_int(cv) and cv >= 0),
-                f"planner.budget_caps[{ck!r}] must be int >= 0 or null, got {cv!r}",
-            )
-            seen_c.add(ck)
-
-    def kappa_dict(self) -> dict[str, float]:
-        return {k: float(v) for k, v in self.kappa}
-
-    def budget_caps_dict(self) -> dict[str, int | None]:
-        return {k: (int(v) if v is not None else None) for k, v in self.budget_caps}
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "plan_sha256": self.plan_sha256,
-            "bank_sha256": self.bank_sha256,
-            "units_by_layer": (
-                list(self.units_by_layer) if self.units_by_layer is not None else None
-            ),
-            "trunk_codecs": (list(self.trunk_codecs) if self.trunk_codecs is not None else None),
-            "aux_codecs": (list(self.aux_codecs) if self.aux_codecs is not None else None),
-            "lm_head_codec": self.lm_head_codec,
-            "ple_bits": (int(self.ple_bits) if self.ple_bits is not None else None),
-            "kappa": self.kappa_dict(),
-            "rho": float(self.rho),
-            "budget_caps": self.budget_caps_dict(),
-        }
 
 
 @dataclass(frozen=True)

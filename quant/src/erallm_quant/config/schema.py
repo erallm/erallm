@@ -42,6 +42,7 @@ from .guards import (
     validate_candidate_root,
     validate_safe_component,
 )
+from .planner import PlannerConfig, parse_planner_section, validate_v3_planner_binding
 from .site import (
     SiteProfile,
     load_site_profile,
@@ -59,7 +60,6 @@ from .types import (
     DenseConfig,
     ExpertsConfig,
     LaunchConfig,
-    PlannerConfig,
     RuntimeConfig,
 )
 
@@ -276,6 +276,9 @@ class RecipeConfig:
             self.dense.bf16_prefix_layers <= self.n_layers,
             f"dense.bf16_prefix_layers={self.dense.bf16_prefix_layers} exceeds n_layers={self.n_layers}",
         )
+        _req(
+            isinstance(self.allocation, AllocationConfig), "allocation must be an AllocationConfig"
+        )
         if self.schema_version == UNIFIED_SCHEMA_VERSION:
             _req(
                 self.dense.norm_convention == "zero_centred",
@@ -291,65 +294,7 @@ class RecipeConfig:
             )
             _req(self.planner is None, "schema_version=2 forbids 'planner' section")
         elif self.schema_version == PLANNER_SCHEMA_VERSION:
-            _req(
-                isinstance(self.planner, PlannerConfig),
-                "schema_version=3 requires 'planner' section",
-            )
-            assert self.planner is not None
-            _req(
-                self.dense.norm_convention == "zero_centred",
-                "schema_version=3 requires dense.norm_convention='zero_centred'",
-            )
-            if self.planner.units_by_layer is not None:
-                _req(
-                    len(self.planner.units_by_layer) == self.n_layers,
-                    f"planner.units_by_layer len {len(self.planner.units_by_layer)} != n_layers={self.n_layers}",
-                )
-                if self.experts.units_by_layer is not None:
-                    _req(
-                        self.experts.units_by_layer == self.planner.units_by_layer,
-                        "experts.units_by_layer conflicts with planner.units_by_layer",
-                    )
-            if self.planner.trunk_codecs is not None:
-                _req(
-                    len(self.planner.trunk_codecs) == self.n_layers,
-                    f"planner.trunk_codecs len {len(self.planner.trunk_codecs)} != n_layers={self.n_layers}",
-                )
-                if self.dense.trunk_codecs is not None:
-                    _req(
-                        self.dense.trunk_codecs == self.planner.trunk_codecs,
-                        "dense.trunk_codecs conflicts with planner.trunk_codecs",
-                    )
-            if self.planner.aux_codecs is not None:
-                _req(
-                    len(self.planner.aux_codecs) == self.n_layers,
-                    f"planner.aux_codecs len {len(self.planner.aux_codecs)} != n_layers={self.n_layers}",
-                )
-                if self.dense.aux_codecs is not None:
-                    _req(
-                        self.dense.aux_codecs == self.planner.aux_codecs,
-                        "dense.aux_codecs conflicts with planner.aux_codecs",
-                    )
-            if self.dense.trunk_codecs is not None:
-                _req(
-                    len(self.dense.trunk_codecs) == self.n_layers,
-                    f"dense.trunk_codecs len {len(self.dense.trunk_codecs)} != n_layers={self.n_layers}",
-                )
-            if self.dense.aux_codecs is not None:
-                _req(
-                    len(self.dense.aux_codecs) == self.n_layers,
-                    f"dense.aux_codecs len {len(self.dense.aux_codecs)} != n_layers={self.n_layers}",
-                )
-            if self.planner.lm_head_codec is not None:
-                _req(
-                    self.dense.lm_head_codec == self.planner.lm_head_codec,
-                    f"dense.lm_head_codec={self.dense.lm_head_codec!r} conflicts with planner.lm_head_codec={self.planner.lm_head_codec!r}",
-                )
-            if self.planner.ple_bits is not None:
-                _req(
-                    self.dense.ple_bits == self.planner.ple_bits,
-                    f"dense.ple_bits={self.dense.ple_bits!r} conflicts with planner.ple_bits={self.planner.ple_bits!r}",
-                )
+            validate_v3_planner_binding(self)
         else:
             _req(
                 not self.dense.has_unified_overrides(),
@@ -365,9 +310,6 @@ class RecipeConfig:
                 len(self.experts.units_by_layer) == self.n_layers,
                 "experts.units_by_layer len != n_layers",
             )
-        _req(
-            isinstance(self.allocation, AllocationConfig), "allocation must be an AllocationConfig"
-        )
         if self.budget is not None:
             _req(isinstance(self.budget, BudgetConfig), "budget must be a BudgetConfig or null")
             _req(
@@ -501,7 +443,11 @@ class RecipeConfig:
                 list(self.dense.aux_codecs) if self.dense.aux_codecs is not None else None
             )
             out["plan_sha256"] = self.planner.plan_sha256
+            out["provenance_kind"] = self.planner.provenance_kind
+            out["provenance_sha256"] = self.planner.provenance_sha256
             out["bank_sha256"] = self.planner.bank_sha256
+            out["embed_codec"] = self.planner.embed_codec
+            out["embed_bits"] = self.planner.embed_bits
             out["rho"] = float(self.planner.rho)
         return out
 
@@ -616,40 +562,7 @@ def parse_config(
             "planner" in top and top["planner"] is not None,
             "schema_version=3 requires 'planner' section",
         )
-        pl_raw = dict(_check_keys(top["planner"], PlannerConfig, "planner"))
-        for req in ("plan_sha256", "bank_sha256"):
-            _req(req in pl_raw, f"planner: missing required key {req!r}")
-        for seq_k in ("units_by_layer", "trunk_codecs", "aux_codecs"):
-            if pl_raw.get(seq_k) is not None:
-                _req(isinstance(pl_raw[seq_k], list), f"planner.{seq_k} must be a JSON array")
-                pl_raw[seq_k] = tuple(pl_raw[seq_k])
-        if "kappa" in pl_raw:
-            _req(isinstance(pl_raw["kappa"], dict), "planner.kappa must be a JSON object")
-            pl_raw["kappa"] = tuple(sorted((str(k), v) for k, v in pl_raw["kappa"].items()))
-        if "budget_caps" in pl_raw:
-            _req(
-                isinstance(pl_raw["budget_caps"], dict), "planner.budget_caps must be a JSON object"
-            )
-            pl_raw["budget_caps"] = tuple(
-                sorted((str(k), v) for k, v in pl_raw["budget_caps"].items())
-            )
-        planner_cfg = PlannerConfig(**pl_raw)
-
-        for seq_k in ("trunk_codecs", "aux_codecs"):
-            if den_raw.get(seq_k) is not None:
-                _req(isinstance(den_raw[seq_k], list), f"dense.{seq_k} must be a JSON array")
-                den_raw[seq_k] = tuple(den_raw[seq_k])
-            elif getattr(planner_cfg, seq_k) is not None:
-                den_raw[seq_k] = getattr(planner_cfg, seq_k)
-        if planner_cfg.lm_head_codec is not None and den_raw.get("lm_head_codec") is None:
-            den_raw["lm_head_codec"] = planner_cfg.lm_head_codec
-        if planner_cfg.ple_bits is not None and den_raw.get("ple_bits") is None:
-            den_raw["ple_bits"] = planner_cfg.ple_bits
-        if planner_cfg.units_by_layer is not None and all(
-            exp_raw.get(k) is None
-            for k in ("units_per_layer", "units_by_layer", "units_by_layer_json")
-        ):
-            exp_raw["units_by_layer"] = planner_cfg.units_by_layer
+        planner_cfg = parse_planner_section(top["planner"], exp_raw, den_raw)
     lau_raw = dict(_check_keys(top["launch"], RuntimeConfig, "launch"))
     for req in ("lock_path", "candidate_root", "env"):
         _req(req in lau_raw, f"launch: missing required key {req!r}")

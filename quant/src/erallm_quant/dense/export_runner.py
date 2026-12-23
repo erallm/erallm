@@ -335,6 +335,7 @@ def run_export_inprocess(
             )
     if isinstance(embed_bits, bool) or not isinstance(embed_bits, int) or embed_bits != 8:
         raise ValueError(f"embed_bits must be integer 8, got {embed_bits!r}")
+    policy.validate_runtime_embed(embed_bits)
     if isinstance(calib_seqs, bool) or not isinstance(calib_seqs, int) or calib_seqs < 0:
         raise ValueError(f"calib_seqs must be a non-negative int, got {calib_seqs!r}")
     if budget is not None and calib_seqs < budget.min_calib_seqs:

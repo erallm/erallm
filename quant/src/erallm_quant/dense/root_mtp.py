@@ -66,6 +66,7 @@ def _export_root_stage_b(
     policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
 ) -> dict[str, Any]:
     F = require_torch_nn_functional()
+    policy.validate_runtime_embed(embed_bits)
 
     dev_t = torch_mod.device(device)
     hessian._check_cuda_tf32_off(dev_t, H_lm)

@@ -81,7 +81,10 @@ VALID_CURV_TRANSFORMS = ("linear", "sqrt", "log1p")
 VALID_NORM_CONVENTIONS: tuple[str, ...] = ("plus_one_bf16", "zero_centred")
 VALID_TRUNK_CODECS: tuple[str, ...] = ("trellis-w15", "affine", "raw")
 VALID_LM_HEAD_CODECS: tuple[str, ...] = ("trellis-w15", "affine", "raw")
+VALID_EMBED_CODECS: tuple[str, ...] = ("trellis-w15", "affine", "raw")
+VALID_EMBED_BITS: tuple[int, ...] = (4, 8)
 VALID_AUX_CODECS: tuple[str, ...] = ("affine", "raw")
+VALID_PLANNER_PROVENANCE_KINDS: tuple[str, ...] = ("curve_bank", "streaming")
 # Canonical PLE table variant identifier for each supported uniform bit-width (2-6).
 _ALL_PLE_ARM_BY_BITS: dict[int, str] = {
     2: "u_2p10_f2",
@@ -257,6 +260,8 @@ def _is_legacy_dense_policy(obj: Any) -> bool:
         all(getattr(obj, k) == v for k, v in _LEGACY_DENSE_POLICY_DEFAULTS.items())
         and getattr(obj, "trunk_codecs", None) is None
         and getattr(obj, "aux_codecs", None) is None
+        and getattr(obj, "embed_codec", "affine") == "affine"
+        and getattr(obj, "embed_bits", 8) == 8
     )
 
 
@@ -309,6 +314,17 @@ def _validate_dense_policy_fields(
                 obj.trunk_group_size == 64,
                 f"{prefix}trunk_group_size must be 64 when trunk_codecs uses affine, got {obj.trunk_group_size!r}",
             )
+        if pref > 0:
+            _req(
+                pref <= len(t_codecs),
+                f"{prefix}bf16_prefix_layers={pref} exceeds len({prefix}trunk_codecs)={len(t_codecs)}",
+            )
+            for idx in range(pref):
+                _req(
+                    t_codecs[idx] == "raw",
+                    f"{prefix}trunk_codecs[{idx}]={t_codecs[idx]!r} conflicts with "
+                    f"{prefix}bf16_prefix_layers={pref} (expected 'raw' for prefix layers 0..{pref - 1})",
+                )
     a_codecs = getattr(obj, "aux_codecs", None)
     if a_codecs is not None:
         _req(
@@ -325,6 +341,17 @@ def _validate_dense_policy_fields(
                 obj.aux_group_size == 64,
                 f"{prefix}aux_group_size must be 64 when aux_codecs uses affine, got {obj.aux_group_size!r}",
             )
+        if pref > 0:
+            _req(
+                pref <= len(a_codecs),
+                f"{prefix}bf16_prefix_layers={pref} exceeds len({prefix}aux_codecs)={len(a_codecs)}",
+            )
+            for idx in range(pref):
+                _req(
+                    a_codecs[idx] == "raw",
+                    f"{prefix}aux_codecs[{idx}]={a_codecs[idx]!r} conflicts with "
+                    f"{prefix}bf16_prefix_layers={pref} (expected 'raw' for prefix layers 0..{pref - 1})",
+                )
 
 
 def _resolve(path: str | Path) -> Path:

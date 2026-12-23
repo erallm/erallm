@@ -12,15 +12,16 @@ from typing import Any
 
 from erallm_quant.config.guards import _is_finite_num, _is_int, _req
 
+from ._bb import _bounded_branch_and_bound, _solve_dual_and_repair
 from ._dp import (
     _OPT_TOL,
-    _bounded_branch_and_bound,
+    _Candidate,
     _eval_choices,
+    _greedy_repair,
     _is_feasible,
     _polish_feasible,
     _SiteProblem,
     _solve_1d_dp,
-    _solve_dual_and_repair,
 )
 from .bank import CurveBank, pareto_prune_options
 from .sites import VALID_GROUPS, SiteOption, compute_site_weights
@@ -31,6 +32,10 @@ _GIB = float(1024**3)
 
 class BudgetInfeasibleError(ValueError):
     """Raised fail-closed when no option assignment satisfies the requested `(B, A, R)` caps."""
+
+
+class SearchBudgetExhaustedError(RuntimeError):
+    """Raised when B&B exhausts its search cap before finding a feasible plan or proving infeasibility."""
 
 
 @dataclass(frozen=True)
@@ -120,6 +125,8 @@ class AllocationPlan:
     trunk_codecs: tuple[str, ...] | None
     aux_codecs: tuple[str, ...] | None
     lm_head_codec: str | None
+    embed_codec: str | None
+    embed_bits: int | None
     ple_bits: int | None
     disk_bytes: int
     resident_bytes: int
@@ -138,6 +145,8 @@ class AllocationPlan:
     def to_dict(self) -> dict[str, Any]:
         return {
             "plan_sha256": self.plan_sha256,
+            "provenance_kind": "curve_bank",
+            "provenance_sha256": self.bank_sha256,
             "bank_sha256": self.bank_sha256,
             "model_id": self.model_id,
             "architecture": self.architecture,
@@ -149,6 +158,8 @@ class AllocationPlan:
             "trunk_codecs": (list(self.trunk_codecs) if self.trunk_codecs is not None else None),
             "aux_codecs": (list(self.aux_codecs) if self.aux_codecs is not None else None),
             "lm_head_codec": self.lm_head_codec,
+            "embed_codec": self.embed_codec,
+            "embed_bits": (int(self.embed_bits) if self.embed_bits is not None else None),
             "ple_bits": (int(self.ple_bits) if self.ple_bits is not None else None),
             "disk_bytes": int(self.disk_bytes),
             "resident_bytes": int(self.resident_bytes),
@@ -165,21 +176,50 @@ class AllocationPlan:
             "provenance": dict(self.provenance),
         }
 
-    def to_planner_config_dict(self) -> dict[str, Any]:
-        """Materialize the `planner` section dict for a `schema_version = 3` recipe config."""
+    def to_recipe_planner_section(self) -> dict[str, Any]:
+        """Materialize the canonical `schema_version=3` recipe `planner` section dict."""
         return {
             "plan_sha256": self.plan_sha256,
-            "bank_sha256": self.bank_sha256,
+            "provenance_kind": "curve_bank",
+            "provenance_sha256": self.bank_sha256,
             "units_by_layer": (
                 list(self.units_by_layer) if self.units_by_layer is not None else None
             ),
             "trunk_codecs": (list(self.trunk_codecs) if self.trunk_codecs is not None else None),
             "aux_codecs": (list(self.aux_codecs) if self.aux_codecs is not None else None),
             "lm_head_codec": self.lm_head_codec,
+            "embed_codec": self.embed_codec,
+            "embed_bits": (int(self.embed_bits) if self.embed_bits is not None else None),
             "ple_bits": (int(self.ple_bits) if self.ple_bits is not None else None),
             "kappa": {g: float(self.kappa[g]) for g in VALID_GROUPS},
             "rho": float(self.rho),
             "budget_caps": dict(self.caps),
+        }
+
+    def to_planner_config_dict(self) -> dict[str, Any]:
+        """Alias for `to_recipe_planner_section()`."""
+        return self.to_recipe_planner_section()
+
+    def to_cli_json_dict(self) -> dict[str, Any]:
+        """Emit exact `schema_version=3` `planner` section cleanly separated from plan diagnostics."""
+        return {
+            "planner": self.to_recipe_planner_section(),
+            "metadata": {
+                "model_id": self.model_id,
+                "architecture": self.architecture,
+                "n_layers": int(self.n_layers),
+                "selected_options": {k: str(v) for k, v in sorted(self.selected_options.items())},
+                "disk_bytes": int(self.disk_bytes),
+                "resident_bytes": int(self.resident_bytes),
+                "read_bytes_per_tok": int(self.read_bytes_per_tok),
+                "effective_bpw": float(self.effective_bpw),
+                "objective": float(self.objective),
+                "requested_rho": float(self.requested_rho),
+                "fisher_available": bool(self.fisher_available),
+                "rho_forced_zero": bool(self.rho_forced_zero),
+                "cell_bytes": int(self.cell_bytes),
+                "provenance": dict(self.provenance),
+            },
         }
 
 
@@ -188,6 +228,7 @@ def _extract_layered_vector(
     selected: Mapping[str, SiteOption],
     kind: str,
     extractor: Any,
+    field_name: str,
 ) -> tuple[Any, ...] | None:
     sites = bank.sites_by_kind(kind)
     if not sites:
@@ -195,12 +236,21 @@ def _extract_layered_vector(
     by_layer: dict[int, Any] = {}
     for s in sites:
         assert s.layer_idx is not None
-        val = extractor(selected[s.site_id])
+        opt = selected[s.site_id]
+        val = extractor(opt)
         if val is None:
-            return None
+            raise ValueError(
+                f"site {s.site_id!r} selected option {opt.option_id!r} "
+                f"is missing required {field_name!r} metadata"
+            )
         by_layer[int(s.layer_idx)] = val
-    if set(by_layer) != set(range(bank.n_layers)):
-        return None
+    expected_layers = set(range(bank.n_layers))
+    if set(by_layer) != expected_layers:
+        missing = sorted(expected_layers - set(by_layer))
+        raise ValueError(
+            f"partial {kind!r} coverage in CurveBank: missing layers {missing} "
+            f"out of 0..{bank.n_layers - 1}"
+        )
     return tuple(by_layer[l_idx] for l_idx in range(bank.n_layers))
 
 
@@ -244,6 +294,7 @@ def plan(
     kappa: Mapping[str, float] | None = None,
     rho: float = 0.0,
     cell_bytes: int = DEFAULT_CELL_BYTES,
+    max_bb_dp_calls: int | None = None,
 ) -> AllocationPlan:
     """Solve unified joint allocation across all sites in `bank` under `budget` `(B, A, R)` caps."""
     _req(isinstance(bank, CurveBank), "bank must be a CurveBank")
@@ -252,6 +303,11 @@ def plan(
         _is_int(cell_bytes) and cell_bytes >= 1, f"cell_bytes must be int >= 1, got {cell_bytes!r}"
     )
     _req(_is_finite_num(rho) and float(rho) >= 0.0, f"rho must be finite >= 0.0, got {rho!r}")
+    if max_bb_dp_calls is not None:
+        _req(
+            _is_int(max_bb_dp_calls) and max_bb_dp_calls >= 1,
+            f"max_bb_dp_calls must be int >= 1 or None, got {max_bb_dp_calls!r}",
+        )
 
     kappa_norm = _normalize_kappa(bank, kappa)
     req_rho = float(rho)
@@ -330,29 +386,73 @@ def plan(
     lam_a_out = 0.0
     lam_r_out = 0.0
     bb_nodes = 0
+    bb_open_nodes = 0
+    bb_exhausted = False
 
     if a_avail is None and r_avail is None:
-        res_dp = _solve_1d_dp(probs, [p.obj for p in probs], b_avail, cell_bytes)
-        if res_dp is None:
-            raise BudgetInfeasibleError("disk DP found no feasible assignment")
-        best_cand = _eval_choices(probs, res_dp[0])
-        if not exact_cells:
-            best_cand = _polish_feasible(probs, best_cand, b_avail, None, None, allow_pairwise=True)
-        dual_lb = best_cand.obj if exact_cells else float(res_dp[1])
-        opt_cert = exact_cells
+        if exact_cells:
+            res_dp = _solve_1d_dp(
+                probs, [p.obj for p in probs], b_avail, cell_bytes, rounding="ceil"
+            )
+            if res_dp is None:
+                raise BudgetInfeasibleError("disk DP found no feasible assignment")
+            best_cand = _eval_choices(probs, res_dp[0])
+            dual_lb = best_cand.obj
+            opt_cert = True
+        else:
+            res_lb = _solve_1d_dp(
+                probs, [p.obj for p in probs], b_avail, cell_bytes, rounding="floor"
+            )
+            if res_lb is None:
+                raise BudgetInfeasibleError("disk DP found no feasible assignment")
+            lb_cand = _eval_choices(probs, res_lb[0])
+            dual_lb = lb_cand.obj
+            if _is_feasible(lb_cand, b_avail, None, None):
+                best_cand = lb_cand
+                dual_lb = best_cand.obj
+                opt_cert = True
+            else:
+                primal_cands: list[_Candidate] = []
+                res_primal = _solve_1d_dp(
+                    probs, [p.obj for p in probs], b_avail, cell_bytes, rounding="ceil"
+                )
+                if res_primal is not None:
+                    primal_cands.append(_eval_choices(probs, res_primal[0]))
+                rep = _greedy_repair(probs, lb_cand, b_avail, None, None)
+                if rep is not None:
+                    primal_cands.append(rep)
+                if not primal_cands:
+                    min_ch = [
+                        min(range(len(p.options)), key=lambda k: (p.b[k], p.obj[k])) for p in probs
+                    ]
+                    primal_cands.append(_eval_choices(probs, min_ch))
+                best_cand = min(primal_cands, key=lambda c: (c.obj, c.b, c.choices))
+                best_cand = _polish_feasible(
+                    probs, best_cand, b_avail, None, None, allow_pairwise=True
+                )
+                dual_lb = min(best_cand.obj, dual_lb)
+                opt_cert = (best_cand.obj - dual_lb) <= _OPT_TOL
     else:
-        feas, lb_cand, dual_lb, lam_a_out, lam_r_out = _solve_dual_and_repair(
-            probs, b_avail, a_avail, r_avail, cell_bytes
+        dual_res = _solve_dual_and_repair(
+            probs, b_avail, a_avail, r_avail, cell_bytes, exact_cells=exact_cells
         )
+        if dual_res.proven_infeasible:
+            raise BudgetInfeasibleError(f"no feasible assignment under caps {budget.to_dict()}")
+        feas = dual_res.best_feas
+        lb_cand = dual_res.lb_cand
+        dual_lb = dual_res.lower_bound
+        lam_a_out = dual_res.lam_a
+        lam_r_out = dual_res.lam_r
         if feas is not None:
             feas = _polish_feasible(probs, feas, b_avail, a_avail, r_avail, allow_pairwise=True)
         if feas is not None and (feas.obj - dual_lb <= _OPT_TOL):
             best_cand = feas
+            dual_lb = min(best_cand.obj, dual_lb)
             solver_mode = "exact_dp" if (lam_a_out == 0.0 and lam_r_out == 0.0) else "lagrangian_dp"
-            opt_cert = exact_cells
+            opt_cert = True
         else:
             solver_mode = "lagrangian_bb"
-            bb_best, bb_lb, bb_cert, bb_nodes = _bounded_branch_and_bound(
+            bb_res = _bounded_branch_and_bound(
                 probs,
                 b_avail,
                 a_avail,
@@ -363,14 +463,26 @@ def plan(
                 root_lb=dual_lb,
                 root_lam_a=lam_a_out,
                 root_lam_r=lam_r_out,
+                exact_cells=exact_cells,
+                max_dp_calls=max_bb_dp_calls,
             )
-            if bb_best is None:
-                raise BudgetInfeasibleError(f"no feasible assignment under caps {budget.to_dict()}")
+            bb_nodes = bb_res.nodes
+            bb_open_nodes = bb_res.open_nodes
+            bb_exhausted = bb_res.exhausted
+            if bb_res.best is None:
+                if bb_res.proven_infeasible:
+                    raise BudgetInfeasibleError(
+                        f"no feasible assignment under caps {budget.to_dict()}"
+                    )
+                raise SearchBudgetExhaustedError(
+                    f"branch-and-bound search exhausted with {bb_res.open_nodes} open node(s) "
+                    f"remaining and no feasible assignment found under caps {budget.to_dict()}"
+                )
             best_cand = _polish_feasible(
-                probs, bb_best, b_avail, a_avail, r_avail, allow_pairwise=True
+                probs, bb_res.best, b_avail, a_avail, r_avail, allow_pairwise=True
             )
-            dual_lb = min(best_cand.obj, bb_lb)
-            opt_cert = bool(bb_cert and exact_cells)
+            dual_lb = min(best_cand.obj, bb_res.lower_bound)
+            opt_cert = bool(bb_res.proven_optimal and bb_res.open_nodes == 0)
 
     if not _is_feasible(best_cand, b_avail, a_avail, r_avail):
         raise BudgetInfeasibleError(
@@ -384,21 +496,51 @@ def plan(
         selected_opts[p.site.site_id] = opt
         selected_ids[p.site.site_id] = opt.option_id
 
-    units_vec = _extract_layered_vector(bank, selected_opts, "experts_l", lambda o: o.units)
-    trunk_vec = _extract_layered_vector(bank, selected_opts, "trunk_l", lambda o: o.codec)
-    aux_vec = _extract_layered_vector(bank, selected_opts, "aux_l", lambda o: o.codec)
+    units_vec = _extract_layered_vector(
+        bank, selected_opts, "experts_l", lambda o: o.units, "units"
+    )
+    trunk_vec = _extract_layered_vector(bank, selected_opts, "trunk_l", lambda o: o.codec, "codec")
+    aux_vec = _extract_layered_vector(bank, selected_opts, "aux_l", lambda o: o.codec, "codec")
+
+    emb_sites = bank.sites_by_kind("embed")
+    embed_codec: str | None = None
+    embed_bits: int | None = None
+    if emb_sites:
+        emb_opt = selected_opts[emb_sites[0].site_id]
+        if emb_opt.codec is None:
+            raise ValueError(
+                f"site {emb_sites[0].site_id!r} selected option {emb_opt.option_id!r} "
+                "is missing required 'codec' metadata"
+            )
+        embed_codec = emb_opt.codec
+        if embed_codec == "affine":
+            embed_bits = emb_opt.bits if emb_opt.bits is not None else 8
 
     lm_sites = bank.sites_by_kind("lm_head")
     if lm_sites:
-        lm_head_codec = selected_opts[lm_sites[0].site_id].codec
+        lm_opt = selected_opts[lm_sites[0].site_id]
+        if lm_opt.codec is None:
+            raise ValueError(
+                f"site {lm_sites[0].site_id!r} selected option {lm_opt.option_id!r} "
+                "is missing required 'codec' metadata"
+            )
+        lm_head_codec: str | None = lm_opt.codec
     elif bank.tied_embeddings:
-        emb_sites = bank.sites_by_kind("embed")
-        lm_head_codec = selected_opts[emb_sites[0].site_id].codec if emb_sites else None
+        lm_head_codec = embed_codec
     else:
         lm_head_codec = None
 
     ple_sites = bank.sites_by_kind("ple")
-    ple_bits = selected_opts[ple_sites[0].site_id].ple_bits if ple_sites else None
+    if ple_sites:
+        ple_opt = selected_opts[ple_sites[0].site_id]
+        if ple_opt.ple_bits is None:
+            raise ValueError(
+                f"site {ple_sites[0].site_id!r} selected option {ple_opt.option_id!r} "
+                "is missing required 'ple_bits' metadata"
+            )
+        ple_bits: int | None = ple_opt.ple_bits
+    else:
+        ple_bits = None
 
     tot_disk = int(bank.fixed_disk_bytes + best_cand.b)
     tot_res = int(bank.fixed_resident_bytes + best_cand.a)
@@ -416,6 +558,8 @@ def plan(
         "trunk_codecs": (list(trunk_vec) if trunk_vec is not None else None),
         "aux_codecs": (list(aux_vec) if aux_vec is not None else None),
         "lm_head_codec": lm_head_codec,
+        "embed_codec": embed_codec,
+        "embed_bits": (int(embed_bits) if embed_bits is not None else None),
         "ple_bits": (int(ple_bits) if ple_bits is not None else None),
         "disk_bytes": tot_disk,
         "resident_bytes": tot_res,
@@ -440,6 +584,8 @@ def plan(
             "lambda_resident": float(lam_a_out),
             "lambda_read": float(lam_r_out),
             "bb_nodes": int(bb_nodes),
+            "open_bb_nodes": int(bb_open_nodes),
+            "search_exhausted": bool(bb_exhausted),
             "bank_pruned_options": int(bank.pruned_option_count),
         }
     )
@@ -455,6 +601,8 @@ def plan(
         trunk_codecs=(tuple(str(c) for c in trunk_vec) if trunk_vec is not None else None),
         aux_codecs=(tuple(str(c) for c in aux_vec) if aux_vec is not None else None),
         lm_head_codec=lm_head_codec,
+        embed_codec=embed_codec,
+        embed_bits=(int(embed_bits) if embed_bits is not None else None),
         ple_bits=(int(ple_bits) if ple_bits is not None else None),
         disk_bytes=tot_disk,
         resident_bytes=tot_res,

@@ -170,6 +170,7 @@ def run_stage_b_trunk_and_assembly(
         )
     if policy.aux_codecs is not None and len(policy.aux_codecs) != n_layers:
         raise ValueError(f"policy.aux_codecs len {len(policy.aux_codecs)} != n_layers={n_layers}")
+    policy.validate_runtime_embed(embed_bits)
     t0 = time.perf_counter()
 
     if dense_fisher is not None:

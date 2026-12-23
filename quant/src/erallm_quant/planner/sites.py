@@ -10,6 +10,7 @@ from typing import Any
 
 from erallm_quant.config.guards import (
     VALID_AUX_CODECS,
+    VALID_EMBED_CODECS,
     VALID_LM_HEAD_CODECS,
     VALID_TRUNK_CODECS,
     _is_finite_num,
@@ -168,6 +169,13 @@ class SiteOption:
     @property
     def ple_bits(self) -> int | None:
         raw = self.metadata.get("ple_bits")
+        return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+    @property
+    def bits(self) -> int | None:
+        raw = self.metadata.get("bits")
+        if raw is None:
+            raw = self.metadata.get("embed_bits")
         return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else None
 
     @property
@@ -344,6 +352,24 @@ class Site:
                     codec in VALID_LM_HEAD_CODECS,
                     f"site {self.site_id!r}: lm_head option {opt.option_id!r} codec={codec!r} not in {VALID_LM_HEAD_CODECS}",
                 )
+            if self.kind == "embed":
+                if codec is not None:
+                    _req(
+                        codec in VALID_EMBED_CODECS,
+                        f"site {self.site_id!r}: embed option {opt.option_id!r} codec={codec!r} not in {VALID_EMBED_CODECS}",
+                    )
+                for bkey in ("bits", "embed_bits"):
+                    if bkey in opt.metadata:
+                        eb = opt.metadata[bkey]
+                        _req(
+                            _is_int(eb) and eb >= 1,
+                            f"site {self.site_id!r}: embed option {opt.option_id!r} invalid {bkey}={eb!r}",
+                        )
+                        if codec is not None and codec != "affine":
+                            raise ValueError(
+                                f"site {self.site_id!r}: embed option {opt.option_id!r} sets {bkey}={eb!r} "
+                                f"with non-affine codec={codec!r}"
+                            )
             if self.kind == "ple" and "ple_bits" in opt.metadata:
                 pb = opt.metadata["ple_bits"]
                 _req(

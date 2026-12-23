@@ -15,9 +15,12 @@ from erallm_quant.config.guards import (
     _ALL_PLE_ARM_BY_BITS,
     _DENSE_POLICY_FIELDS,
     _LEGACY_DENSE,
+    VALID_EMBED_BITS,
+    VALID_EMBED_CODECS,
     VALID_PLE_BITS,
     _is_int,
     _is_legacy_dense_policy,
+    _req,
     _validate_dense_policy_fields,
 )
 from erallm_quant.config.types import DenseConfig
@@ -44,9 +47,31 @@ class DenseExportPolicy:
     ple_bits: int | None = _LEGACY_DENSE.ple_bits
     trunk_codecs: tuple[str, ...] | None = None
     aux_codecs: tuple[str, ...] | None = None
+    embed_codec: str = "affine"
+    embed_bits: int = 8
 
     def __post_init__(self) -> None:
         _validate_dense_policy_fields(self)
+        _req(
+            isinstance(self.embed_codec, str) and self.embed_codec in VALID_EMBED_CODECS,
+            f"invalid embed_codec={self.embed_codec!r}",
+        )
+        _req(
+            _is_int(self.embed_bits) and self.embed_bits in VALID_EMBED_BITS,
+            f"invalid embed_bits={self.embed_bits!r} (expected one of {VALID_EMBED_BITS})",
+        )
+
+    def validate_runtime_embed(self, embed_bits: int) -> None:
+        """Fail closed if policy embed codec or bit-width conflicts with Stage B / runtime export."""
+        if self.embed_codec != "affine":
+            raise ValueError(
+                f"unsupported policy.embed_codec={self.embed_codec!r} for export runtime "
+                "(only 'affine' embeddings are supported)"
+            )
+        if not _is_int(embed_bits) or int(embed_bits) != int(self.embed_bits):
+            raise ValueError(
+                f"embed_bits={embed_bits!r} conflicts with policy.embed_bits={self.embed_bits!r}"
+            )
 
     @property
     def norm_delta(self) -> bool:
@@ -101,15 +126,17 @@ class DenseExportPolicy:
     def root_policy_sig(self) -> str | None:
         if self.is_legacy_v1():
             return None
-        return self._sig_of(
-            {
-                "norm_convention": self.norm_convention,
-                "lm_head_codec": self.lm_head_codec,
-                "lm_head_group_size": self.lm_head_group_size,
-                "aux_codec": self.aux_codec,
-                "aux_group_size": self.aux_group_size,
-            }
-        )
+        payload: dict[str, Any] = {
+            "norm_convention": self.norm_convention,
+            "lm_head_codec": self.lm_head_codec,
+            "lm_head_group_size": self.lm_head_group_size,
+            "aux_codec": self.aux_codec,
+            "aux_group_size": self.aux_group_size,
+        }
+        if self.embed_codec != "affine" or self.embed_bits != 8:
+            payload["embed_codec"] = self.embed_codec
+            payload["embed_bits"] = int(self.embed_bits)
+        return self._sig_of(payload)
 
     def mtp_policy_sig(self) -> str | None:
         if self.norm_convention == "plus_one_bf16":
@@ -122,6 +149,9 @@ class DenseExportPolicy:
             d["trunk_codecs"] = list(self.trunk_codecs)
         if self.aux_codecs is not None:
             d["aux_codecs"] = list(self.aux_codecs)
+        if self.embed_codec != "affine" or self.embed_bits != 8:
+            d["embed_codec"] = self.embed_codec
+            d["embed_bits"] = int(self.embed_bits)
         return d
 
     @classmethod
@@ -138,6 +168,8 @@ class DenseExportPolicy:
             ple_bits=(int(d_cfg.ple_bits) if d_cfg.ple_bits is not None else None),
             trunk_codecs=getattr(d_cfg, "trunk_codecs", None),
             aux_codecs=getattr(d_cfg, "aux_codecs", None),
+            embed_codec="affine",
+            embed_bits=int(d_cfg.embed_bits),
         )
 
     @classmethod
@@ -170,6 +202,14 @@ class DenseExportPolicy:
                 d_cfg.aux_codecs
                 if d_cfg.aux_codecs is not None
                 else (pl.aux_codecs if pl is not None else None)
+            ),
+            embed_codec=str(
+                pl.embed_codec if (pl is not None and pl.embed_codec is not None) else "affine"
+            ),
+            embed_bits=(
+                int(pl.embed_bits)
+                if (pl is not None and pl.embed_bits is not None)
+                else int(d_cfg.embed_bits)
             ),
         )
 

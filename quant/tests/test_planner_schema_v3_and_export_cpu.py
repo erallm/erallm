@@ -355,10 +355,12 @@ def test_cli_plan_bank_json_text_out_and_infeasible(
     )
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["bank_sha256"] == bank.bank_sha256
-    assert payload["disk_bytes"] <= 1850
-    assert payload["rho"] == 0.5
-    assert len(payload["plan_sha256"]) == 64
+    assert set(payload) == {"planner", "metadata"}
+    assert payload["planner"]["provenance_kind"] == "curve_bank"
+    assert payload["planner"]["provenance_sha256"] == bank.bank_sha256
+    assert payload["planner"]["rho"] == 0.5
+    assert len(payload["planner"]["plan_sha256"]) == 64
+    assert payload["metadata"]["disk_bytes"] <= 1850
     assert json.loads(out_p.read_text(encoding="utf-8")) == payload
 
     # Text summary mode also works cleanly.

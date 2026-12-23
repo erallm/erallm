@@ -1,10 +1,9 @@
-"""Internal DP, Lagrangian dual search, deterministic greedy repair, and bounded B&B core."""
+"""Internal 1D DP (conservative primal vs relaxed dual), greedy repair, and feasible polish."""
 
 from __future__ import annotations
 
-import heapq
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -15,6 +14,7 @@ from .sites import Site, SiteOption
 
 _MAX_DP_CELLS = 2_000_000
 _OPT_TOL = 1e-11
+_VALID_ROUNDING = ("ceil", "floor")
 
 
 @dataclass(frozen=True)
@@ -91,8 +91,17 @@ def _solve_1d_dp(
     cell_bytes: int,
     *,
     bounds: Mapping[int, tuple[int, int]] | None = None,
+    rounding: str = "ceil",
 ) -> tuple[tuple[int, ...], float] | None:
-    """Exact 1D multiple-choice knapsack DP over conservative `ceil(delta_B / cell_bytes)` cells."""
+    """1D multiple-choice knapsack DP over disk cells.
+
+    - `rounding="ceil"`: conservative inner approximation (`ceil(delta_B / cell_bytes)`),
+      guaranteed disk-feasible (`sum(b) <= b_cap`).
+    - `rounding="floor"`: relaxed outer approximation (`floor(delta_B / cell_bytes)`),
+      guaranteed valid lower bound (`opt_floor <= opt_exact`) because every feasible assignment
+      satisfies `sum(floor(d_i / C)) <= floor(sum(d_i) / C) <= floor(slack_B / C)`.
+    """
+    _req(rounding in _VALID_ROUNDING, f"invalid DP rounding={rounding!r}")
     n_sites = len(probs)
     allowed_by_site = _allowed_indices(probs, bounds)
     min_b_by_site = [min(probs[i].b[k] for k in allowed_by_site[i]) for i in range(n_sites)]
@@ -110,9 +119,12 @@ def _solve_1d_dp(
     delta_c_by_site: list[dict[int, int]] = []
     for i, p in enumerate(probs):
         mb = min_b_by_site[i]
-        delta_c_by_site.append(
-            {k: (p.b[k] - mb + cell_bytes - 1) // cell_bytes for k in allowed_by_site[i]}
-        )
+        if rounding == "ceil":
+            delta_c_by_site.append(
+                {k: (p.b[k] - mb + cell_bytes - 1) // cell_bytes for k in allowed_by_site[i]}
+            )
+        else:
+            delta_c_by_site.append({k: (p.b[k] - mb) // cell_bytes for k in allowed_by_site[i]})
 
     dp_cur = np.full((c_cap + 1,), np.inf, dtype=np.float64)
     dp_nxt = np.empty((c_cap + 1,), dtype=np.float64)
@@ -195,21 +207,38 @@ def _lagrangian_dp(
     cell_bytes: int,
     *,
     bounds: Mapping[int, tuple[int, int]] | None = None,
+    rounding: str = "floor",
 ) -> tuple[_Candidate, float] | None:
-    costs = [
-        [p.obj[k] + lam_a * float(p.a[k]) + lam_r * float(p.r[k]) for k in range(len(p.options))]
-        for p in probs
+    """Solve Lagrangian subproblem; `rounding='floor'` yields a guaranteed valid dual lower bound."""
+    allowed_by_site = _allowed_indices(probs, bounds)
+    min_a = [
+        min(p.a[k] for k in al) if a_cap is not None else 0
+        for p, al in zip(probs, allowed_by_site, strict=True)
     ]
-    res = _solve_1d_dp(probs, costs, b_cap, cell_bytes, bounds=bounds)
+    min_r = [
+        min(p.r[k] for k in al) if r_cap is not None else 0
+        for p, al in zip(probs, allowed_by_site, strict=True)
+    ]
+    costs = [
+        [
+            p.obj[k]
+            + (lam_a * float(p.a[k] - ma) if a_cap is not None else 0.0)
+            + (lam_r * float(p.r[k] - mr) if r_cap is not None else 0.0)
+            for k in range(len(p.options))
+        ]
+        for p, ma, mr in zip(probs, min_a, min_r, strict=True)
+    ]
+    res = _solve_1d_dp(probs, costs, b_cap, cell_bytes, bounds=bounds, rounding=rounding)
     if res is None:
         return None
-    choices, dp_val = res
+    choices, _dp_val = res
     cand = _eval_choices(probs, choices)
-    dual_lb = dp_val
+    # Exact integer (cand.a - a_cap) / (cand.r - r_cap) prevents float64 cancellation on GiB caps.
+    dual_lb = cand.obj
     if a_cap is not None:
-        dual_lb -= lam_a * float(a_cap)
+        dual_lb += lam_a * float(cand.a - a_cap)
     if r_cap is not None:
-        dual_lb -= lam_r * float(r_cap)
+        dual_lb += lam_r * float(cand.r - r_cap)
     return cand, dual_lb
 
 
@@ -219,10 +248,13 @@ def _greedy_repair(
     b_cap: int,
     a_cap: int | None,
     r_cap: int | None,
+    *,
+    bounds: Mapping[int, tuple[int, int]] | None = None,
 ) -> _Candidate | None:
     """Deterministically repair an infeasible candidate into `(B, A, R)` feasibility."""
+    allowed_by_site = _allowed_indices(probs, bounds)
     cur = start
-    max_iters = sum(len(p.options) for p in probs) + 16
+    max_iters = sum(len(al) for al in allowed_by_site) + 16
     for _ in range(max_iters):
         cur_v = _violation(cur, b_cap, a_cap, r_cap)
         if cur_v <= 0.0:
@@ -230,7 +262,7 @@ def _greedy_repair(
         best_move: tuple[float, float, int, int, _Candidate] | None = None
         for i, p in enumerate(probs):
             cur_k = cur.choices[i]
-            for k in range(len(p.options)):
+            for k in allowed_by_site[i]:
                 if k == cur_k:
                     continue
                 nb = cur.b - p.b[cur_k] + p.b[k]
@@ -267,8 +299,10 @@ def _polish_feasible(
     r_cap: int | None,
     *,
     allow_pairwise: bool = True,
+    bounds: Mapping[int, tuple[int, int]] | None = None,
 ) -> _Candidate:
     """Deterministically improve a feasible candidate via single-site upgrades and 1-for-1 swaps."""
+    allowed_by_site = _allowed_indices(probs, bounds)
     cur = start
     n_sites = len(probs)
 
@@ -276,7 +310,7 @@ def _polish_feasible(
         best_single: tuple[float, int, int, _Candidate] | None = None
         for i, p in enumerate(probs):
             cur_k = cur.choices[i]
-            for k in range(len(p.options)):
+            for k in allowed_by_site[i]:
                 if k == cur_k:
                     continue
                 nobj = cur.obj - p.obj[cur_k] + p.obj[k]
@@ -313,7 +347,7 @@ def _polish_feasible(
         downs: list[tuple[int, int, int, int, int, float]] = []
         for i, p in enumerate(probs):
             ck = cur.choices[i]
-            for k in range(len(p.options)):
+            for k in allowed_by_site[i]:
                 if k == ck:
                     continue
                 db = p.b[k] - p.b[ck]
@@ -352,366 +386,3 @@ def _polish_feasible(
         new_ch[j] = kj
         cur = _eval_choices(probs, new_ch)
     return cur
-
-
-def _bisect_single_multiplier(
-    record_fn: Callable[[float, float], _Candidate | None],
-    cap: int,
-    c0_val: int,
-    obj_span: float,
-    *,
-    is_resident: bool,
-    max_iters: int,
-) -> None:
-    lo = 0.0
-    hi = max(obj_span / float(max(1, c0_val - cap)), 1e-12)
-    for _ in range(36):
-        c_hi = record_fn(hi, 0.0) if is_resident else record_fn(0.0, hi)
-        if c_hi is None:
-            return
-        metric = c_hi.a if is_resident else c_hi.r
-        if metric <= cap:
-            break
-        lo = hi
-        hi *= 2.0
-        if hi > 1e30:
-            break
-    for _ in range(max_iters):
-        mid = 0.5 * (lo + hi)
-        if hi - lo <= 1e-15 * max(1.0, hi):
-            break
-        cm = record_fn(mid, 0.0) if is_resident else record_fn(0.0, mid)
-        if cm is None:
-            break
-        metric = cm.a if is_resident else cm.r
-        if metric > cap:
-            lo = mid
-        else:
-            hi = mid
-
-
-def _solve_dual_and_repair(
-    probs: Sequence[_SiteProblem],
-    b_cap: int,
-    a_cap: int | None,
-    r_cap: int | None,
-    cell_bytes: int,
-    *,
-    bounds: Mapping[int, tuple[int, int]] | None = None,
-    init_lam_a: float = 0.0,
-    init_lam_r: float = 0.0,
-    max_iters: int = 36,
-) -> tuple[_Candidate | None, _Candidate | None, float, float, float]:
-    """Solve Lagrangian dual over `(lam_a, lam_r) >= 0` + repair."""
-    best_feas: _Candidate | None = None
-    best_lb_cand: _Candidate | None = None
-    best_lb = -float("inf")
-    best_la = float(init_lam_a)
-    best_lr = float(init_lam_r)
-    repair_seeds: list[_Candidate] = []
-
-    def _record(lam_a: float, lam_r: float) -> _Candidate | None:
-        nonlocal best_feas, best_lb_cand, best_lb, best_la, best_lr
-        out = _lagrangian_dp(probs, b_cap, a_cap, r_cap, lam_a, lam_r, cell_bytes, bounds=bounds)
-        if out is None:
-            return None
-        cand, lb = out
-        if lb > best_lb + 1e-14:
-            best_lb = lb
-            best_lb_cand = cand
-            best_la = lam_a
-            best_lr = lam_r
-        if _is_feasible(cand, b_cap, a_cap, r_cap):
-            if best_feas is None or cand.obj < best_feas.obj - 1e-14:
-                best_feas = cand
-        else:
-            repair_seeds.append(cand)
-        return cand
-
-    c0 = _record(0.0, 0.0)
-    if c0 is None:
-        return None, None, float("inf"), 0.0, 0.0
-    if _is_feasible(c0, b_cap, a_cap, r_cap):
-        return c0, c0, c0.obj, 0.0, 0.0
-    if init_lam_a > 0.0 or init_lam_r > 0.0:
-        _record(init_lam_a, init_lam_r)
-
-    obj_span = max(1e-9, sum(max(p.obj) - min(p.obj) for p in probs))
-
-    if a_cap is not None and r_cap is None:
-        min_a_res = _solve_1d_dp(
-            probs, [[float(v) for v in p.a] for p in probs], b_cap, cell_bytes, bounds=bounds
-        )
-        if min_a_res is None:
-            return None, None, float("inf"), 0.0, 0.0
-        cand_min_a = _eval_choices(probs, min_a_res[0])
-        if cand_min_a.a > a_cap:
-            return None, None, float("inf"), 0.0, 0.0
-        if best_feas is None or cand_min_a.obj < best_feas.obj - 1e-14:
-            best_feas = cand_min_a
-        _bisect_single_multiplier(
-            _record, a_cap, c0.a, obj_span, is_resident=True, max_iters=max_iters
-        )
-    elif r_cap is not None and a_cap is None:
-        min_r_res = _solve_1d_dp(
-            probs, [[float(v) for v in p.r] for p in probs], b_cap, cell_bytes, bounds=bounds
-        )
-        if min_r_res is None:
-            return None, None, float("inf"), 0.0, 0.0
-        cand_min_r = _eval_choices(probs, min_r_res[0])
-        if cand_min_r.r > r_cap:
-            return None, None, float("inf"), 0.0, 0.0
-        if best_feas is None or cand_min_r.obj < best_feas.obj - 1e-14:
-            best_feas = cand_min_r
-        _bisect_single_multiplier(
-            _record, r_cap, c0.r, obj_span, is_resident=False, max_iters=max_iters
-        )
-    else:
-        assert a_cap is not None and r_cap is not None
-        for wa, wr in (
-            (1.0, 0.0),
-            (0.0, 1.0),
-            (1.0 / float(max(1, a_cap)), 1.0 / float(max(1, r_cap))),
-        ):
-            fc = [
-                [wa * float(p.a[k]) + wr * float(p.r[k]) for k in range(len(p.options))]
-                for p in probs
-            ]
-            fres = _solve_1d_dp(probs, fc, b_cap, cell_bytes, bounds=bounds)
-            if fres is None:
-                return None, None, float("inf"), 0.0, 0.0
-            cf = _eval_choices(probs, fres[0])
-            if wa == 1.0 and wr == 0.0 and cf.a > a_cap:
-                return None, None, float("inf"), 0.0, 0.0
-            if wa == 0.0 and wr == 1.0 and cf.r > r_cap:
-                return None, None, float("inf"), 0.0, 0.0
-            if _is_feasible(cf, b_cap, a_cap, r_cap):
-                if best_feas is None or cf.obj < best_feas.obj - 1e-14:
-                    best_feas = cf
-            else:
-                repair_seeds.append(cf)
-
-        # Fast 1D coordinate bisection along each violated axis before 2D subgradient.
-        if c0.a > a_cap:
-            _bisect_single_multiplier(
-                _record, a_cap, c0.a, obj_span, is_resident=True, max_iters=min(20, max_iters)
-            )
-        if c0.r > r_cap and (best_feas is None or best_feas.obj - best_lb > _OPT_TOL):
-            _bisect_single_multiplier(
-                _record, r_cap, c0.r, obj_span, is_resident=False, max_iters=min(20, max_iters)
-            )
-
-        if best_feas is None or best_feas.obj - best_lb > _OPT_TOL:
-            la = max(best_la, 0.0)
-            lr = max(best_lr, 0.0)
-            scale_a = 1.0 / float(max(1, a_cap))
-            scale_r = 1.0 / float(max(1, r_cap))
-            step_scale = 2.0
-            no_improve = 0
-            prev_best_lb = best_lb
-            for it in range(max_iters):
-                cand = _record(la, lr)
-                if cand is None:
-                    break
-                if best_lb > prev_best_lb + 1e-12:
-                    prev_best_lb = best_lb
-                    no_improve = 0
-                else:
-                    no_improve += 1
-                    if no_improve >= 6:
-                        step_scale *= 0.5
-                        no_improve = 0
-                ga = float(cand.a - a_cap)
-                gr = float(cand.r - r_cap)
-                if (
-                    ga <= 0.0
-                    and gr <= 0.0
-                    and (la == 0.0 or ga == 0.0)
-                    and (lr == 0.0 or gr == 0.0)
-                ):
-                    break
-                g_norm2 = (ga * scale_a) ** 2 + (gr * scale_r) ** 2
-                if g_norm2 <= 1e-24:
-                    break
-                target_ub = (
-                    best_feas.obj if best_feas is not None else (best_lb + obj_span / float(it + 1))
-                )
-                gap_est = max(1e-9, target_ub - best_lb)
-                la = max(0.0, la + step_scale * gap_est * (ga * scale_a) / g_norm2 * scale_a)
-                lr = max(0.0, lr + step_scale * gap_est * (gr * scale_r) / g_norm2 * scale_r)
-
-    if bounds is None and repair_seeds:
-        dedup = {s.choices: s for s in repair_seeds}
-        ranked = sorted(
-            dedup.values(),
-            key=lambda c: (_violation(c, b_cap, a_cap, r_cap), c.obj, c.choices),
-        )[:8]
-        for seed in ranked:
-            rep = _greedy_repair(probs, seed, b_cap, a_cap, r_cap)
-            if rep is not None and (best_feas is None or rep.obj < best_feas.obj - 1e-14):
-                best_feas = rep
-
-    return best_feas, best_lb_cand, best_lb, best_la, best_lr
-
-
-def _choose_branch_site(
-    probs: Sequence[_SiteProblem],
-    bounds: Mapping[int, tuple[int, int]],
-    lb_cand: _Candidate | None,
-    incumbent: _Candidate | None,
-) -> tuple[int, int, int] | None:
-    """Choose `(site_idx, lo, hi)` with `lo < hi` for binary interval branching."""
-    free: list[tuple[int, int, int]] = []
-    for i, p in enumerate(probs):
-        lo, hi = bounds.get(i, (0, len(p.options) - 1))
-        if lo < hi:
-            free.append((i, lo, hi))
-    if not free:
-        return None
-    if lb_cand is not None and incumbent is not None:
-        disagree = [item for item in free if lb_cand.choices[item[0]] != incumbent.choices[item[0]]]
-        if disagree:
-            return max(
-                disagree,
-                key=lambda t: (
-                    probs[t[0]].obj[t[1]] - probs[t[0]].obj[t[2]],
-                    -(t[2] - t[1]),
-                    -t[0],
-                ),
-            )
-    return max(
-        free,
-        key=lambda t: (
-            max(probs[t[0]].obj[t[1] : t[2] + 1]) - min(probs[t[0]].obj[t[1] : t[2] + 1]),
-            -(t[2] - t[1]),
-            -t[0],
-        ),
-    )
-
-
-def _child_bounds_min_feasible(
-    probs: Sequence[_SiteProblem],
-    bounds: Mapping[int, tuple[int, int]],
-    b_cap: int,
-    a_cap: int | None,
-    r_cap: int | None,
-) -> bool:
-    min_b = 0
-    min_a = 0
-    min_r = 0
-    for i, p in enumerate(probs):
-        lo, hi = bounds.get(i, (0, len(p.options) - 1))
-        min_b += min(p.b[lo : hi + 1])
-        if a_cap is not None:
-            min_a += min(p.a[lo : hi + 1])
-        if r_cap is not None:
-            min_r += min(p.r[lo : hi + 1])
-    if min_b > b_cap:
-        return False
-    if a_cap is not None and min_a > a_cap:
-        return False
-    return not (r_cap is not None and min_r > r_cap)
-
-
-def _bounded_branch_and_bound(
-    probs: Sequence[_SiteProblem],
-    b_cap: int,
-    a_cap: int | None,
-    r_cap: int | None,
-    cell_bytes: int,
-    *,
-    incumbent: _Candidate | None,
-    root_lb_cand: _Candidate | None,
-    root_lb: float,
-    root_lam_a: float,
-    root_lam_r: float,
-) -> tuple[_Candidate | None, float, bool, int]:
-    """Binary-interval best-first branch-and-bound with warm-started Lagrangian bounds."""
-    best = incumbent
-    min_b = sum(min(p.b) for p in probs)
-    c_cap_est = max(1, (b_cap - min_b) // cell_bytes)
-    large_problem = (len(probs) * c_cap_est) > 400_000
-    max_dp_calls = 40 if large_problem else 4000
-    child_dual_iters = 0 if large_problem else 6
-
-    # Heap item: (node_lb, tie_id, bounds_tuple, lb_cand, lam_a, lam_r)
-    heap: list[
-        tuple[float, int, tuple[tuple[int, tuple[int, int]], ...], _Candidate | None, float, float]
-    ] = [(root_lb, 0, (), root_lb_cand, root_lam_a, root_lam_r)]
-    next_id = 1
-    nodes = 0
-    dp_calls = 0
-
-    while heap and dp_calls < max_dp_calls:
-        node_lb, _, b_items, lb_cand, lam_a, lam_r = heapq.heappop(heap)
-        if best is not None and node_lb >= best.obj - _OPT_TOL:
-            return best, best.obj, True, nodes
-        bounds = dict(b_items)
-        br = _choose_branch_site(probs, bounds, lb_cand, best)
-        if br is None:
-            continue
-        br_site, lo, hi = br
-        if lb_cand is not None and lo <= lb_cand.choices[br_site] < hi:
-            mid = lb_cand.choices[br_site]
-        else:
-            mid = (lo + hi) // 2
-        nodes += 1
-
-        for sub_lo, sub_hi in ((lo, mid), (mid + 1, hi)):
-            if dp_calls >= max_dp_calls:
-                break
-            child_bounds = {**bounds, br_site: (sub_lo, sub_hi)}
-            if not _child_bounds_min_feasible(probs, child_bounds, b_cap, a_cap, r_cap):
-                continue
-
-            # Fast 1-call warm-started Lagrangian lower bound check before refining dual.
-            dp_calls += 1
-            warm = _lagrangian_dp(
-                probs, b_cap, a_cap, r_cap, lam_a, lam_r, cell_bytes, bounds=child_bounds
-            )
-            if warm is None:
-                continue
-            c_lb_cand, c_lb = warm
-            c_la, c_lr = lam_a, lam_r
-            if _is_feasible(c_lb_cand, b_cap, a_cap, r_cap) and (
-                best is None or c_lb_cand.obj < best.obj - 1e-14
-            ):
-                best = c_lb_cand
-            if best is not None and c_lb >= best.obj - _OPT_TOL:
-                continue
-
-            if child_dual_iters > 0 and dp_calls < max_dp_calls:
-                c_feas, ref_cand, ref_lb, ref_la, ref_lr = _solve_dual_and_repair(
-                    probs,
-                    b_cap,
-                    a_cap,
-                    r_cap,
-                    cell_bytes,
-                    bounds=child_bounds,
-                    init_lam_a=lam_a,
-                    init_lam_r=lam_r,
-                    max_iters=child_dual_iters,
-                )
-                dp_calls += child_dual_iters + 2
-                if c_feas is not None and (best is None or c_feas.obj < best.obj - 1e-14):
-                    best = c_feas
-                if ref_cand is None or not math.isfinite(ref_lb):
-                    continue
-                if ref_lb > c_lb:
-                    c_lb, c_lb_cand, c_la, c_lr = ref_lb, ref_cand, ref_la, ref_lr
-                if best is not None and c_lb >= best.obj - _OPT_TOL:
-                    continue
-
-            heapq.heappush(
-                heap,
-                (c_lb, next_id, tuple(sorted(child_bounds.items())), c_lb_cand, c_la, c_lr),
-            )
-            next_id += 1
-
-    if not heap:
-        if best is None:
-            return None, float("inf"), True, nodes
-        return best, best.obj, True, nodes
-    remaining_lb = min(item[0] for item in heap)
-    certified = best is not None and (best.obj - remaining_lb <= _OPT_TOL)
-    return best, max(root_lb, remaining_lb), certified, nodes

@@ -207,14 +207,19 @@ def solve_nnls_exact(
         y_aug = y_vec
 
     best_x = np.zeros((k,), dtype=np.float64)
-    best_obj = float(np.dot(y_aug, y_aug))
+    y_norm2 = float(np.dot(y_aug, y_aug))
+    if y_norm2 == 0.0:
+        return best_x
+    best_obj = y_norm2
     best_norm2 = 0.0
+    obj_tol = 1e-12 * y_norm2
 
     for r in range(1, k + 1):
         for subset in itertools.combinations(range(k), r):
             idx = list(subset)
             x_sub, _, _, _ = np.linalg.lstsq(x_aug[:, idx], y_aug, rcond=None)
-            if bool(np.any(x_sub < -1e-11)):
+            x_scale = float(np.max(np.abs(x_sub))) if x_sub.size else 0.0
+            if bool(np.any(x_sub < -1e-11 * x_scale)):
                 continue
             x_sub_pos = np.maximum(x_sub, 0.0)
             cand = np.zeros((k,), dtype=np.float64)
@@ -222,8 +227,9 @@ def solve_nnls_exact(
             resid = x_aug @ cand - y_aug
             obj = float(np.dot(resid, resid))
             norm2 = float(np.dot(cand, cand))
-            if (obj < best_obj - 1e-14) or (
-                abs(obj - best_obj) <= 1e-14 and norm2 < best_norm2 - 1e-14
+            norm_tol = 1e-12 * max(best_norm2, norm2)
+            if (obj < best_obj - obj_tol) or (
+                abs(obj - best_obj) <= obj_tol and norm2 < best_norm2 - norm_tol
             ):
                 best_obj = obj
                 best_norm2 = norm2

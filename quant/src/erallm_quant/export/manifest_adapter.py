@@ -240,11 +240,21 @@ def expected_affine_specs(
     """Return explicit `(bits, group_size)` map for all Qwen4 affine tensors."""
     nl, layer_types = int(cfg["num_hidden_layers"]), list(cfg["layer_types"])
     ple_lids = {int(x) for x in cfg.get("ple_layer_ids", [])}
+    if policy is not None and hasattr(policy, "validate_runtime_embed"):
+        policy.validate_runtime_embed(embed_bits)
     p_tc = getattr(policy, "trunk_codecs", None) if policy is not None else trunk_codecs
     p_ac = getattr(policy, "aux_codecs", None) if policy is not None else aux_codecs
+    pref = int(bf16_prefix_layers)
     for nm, vec in (("trunk_codecs", p_tc), ("aux_codecs", p_ac)):
         if vec is not None and len(vec) != nl:
             raise ValueError(f"{nm} len {len(vec)} != num_hidden_layers={nl}")
+        if (
+            policy is None
+            and vec is not None
+            and pref > 0
+            and (pref > nl or any(str(vec[i]) != "raw" for i in range(pref)))
+        ):
+            raise ValueError(f"{nm} conflicts with bf16_prefix_layers={pref}")
     eff_lm_codec = str(policy.lm_head_codec if policy is not None else lm_head_codec)
     eff_lm_gs = int(policy.lm_head_group_size if policy is not None else lm_head_group_size)
     eff_root_aux = str(policy.aux_codec if policy is not None else aux_codec)
@@ -260,9 +270,17 @@ def expected_affine_specs(
                 8,
                 eff_aux_gs,
             )
+    full_projs = (
+        *(
+            f"self_attn.{s}"
+            for s in ("q_proj", "k_proj", "v_proj", "o_proj", "indexer.index_qk_proj")
+        ),
+    )
+    sh_projs = tuple(f"mlp.shared_expert.{s}" for s in ("gate_proj", "up_proj", "down_proj"))
+    lin_projs = ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out_proj")
     for l_idx in range(nl):
         lp = f"language_model.model.layers.{l_idx}."
-        pfx = l_idx < int(bf16_prefix_layers)
+        pfx = l_idx < pref
         l_aux = (
             str(policy.layer_aux_codec(l_idx))
             if policy is not None
@@ -282,46 +300,24 @@ def expected_affine_specs(
             if (l_idx + 1) in ple_lids:
                 specs[f"{lp}ple.key_proj"] = specs[f"{lp}ple.value_proj"] = (8, eff_aux_gs)
         if l_trunk == "affine":
-            projs = (
-                ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out_proj")
-                if layer_types[l_idx] == "linear_attention"
-                else (
-                    "self_attn.q_proj",
-                    "self_attn.k_proj",
-                    "self_attn.v_proj",
-                    "self_attn.o_proj",
-                    "self_attn.indexer.index_qk_proj",
-                )
-            )
-            for p in (
-                *projs,
-                *(f"mlp.shared_expert.{s}" for s in ("gate_proj", "up_proj", "down_proj")),
-            ):
+            projs = lin_projs if layer_types[l_idx] == "linear_attention" else full_projs
+            for p in (*projs, *sh_projs):
                 specs[f"{lp}{p}"] = (8, eff_trunk_gs)
     mtp, ml0 = "language_model.mtp.", "language_model.mtp.layers.0."
     for rel in (
         f"{mtp}fc_embedding",
         f"{mtp}fc_hidden",
-        f"{mtp}hyper_connection_mixer.input_mix_weight_down",
-        f"{mtp}hyper_connection_mixer.input_mix_weight_up",
-        f"{ml0}attn_hyper_connection.input_mix_weight_down",
-        f"{ml0}attn_hyper_connection.input_mix_weight_up",
-        f"{ml0}mlp_hyper_connection.input_mix_weight_down",
-        f"{ml0}mlp_hyper_connection.input_mix_weight_up",
+        *(f"{mtp}hyper_connection_mixer.input_mix_weight_{s}" for s in ("down", "up")),
+        *(
+            f"{ml0}{b}_hyper_connection.input_mix_weight_{s}"
+            for b in ("attn", "mlp")
+            for s in ("down", "up")
+        ),
     ):
         specs[rel] = (8, 64)
     if mtp_layer0_dense == "affine8":
-        for name, gs in (
-            ("self_attn.q_proj", 128),
-            ("self_attn.k_proj", 128),
-            ("self_attn.v_proj", 128),
-            ("self_attn.o_proj", 64),
-            ("self_attn.indexer.index_qk_proj", 128),
-            ("mlp.shared_expert.gate_proj", 128),
-            ("mlp.shared_expert.up_proj", 128),
-            ("mlp.shared_expert.down_proj", 128),
-        ):
-            specs[f"{ml0}{name}"] = (8, gs)
+        for name in (*full_projs, *sh_projs):
+            specs[f"{ml0}{name}"] = (8, 64 if name == "self_attn.o_proj" else 128)
     return specs
 
 
