@@ -7,6 +7,7 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from types import MappingProxyType
 from typing import Any
@@ -28,10 +29,27 @@ from ._dp import (
 )
 from ._primal import _greedy_repair, _polish_feasible
 from .bank import CurveBank, pareto_prune_options
-from .sites import VALID_GROUPS, SiteOption, compute_site_weights
+from .sites import VALID_GROUPS, SiteOption, compute_site_weights_exact
 
 DEFAULT_CELL_BYTES = 1_048_576  # 1 MiB
 _GIB = float(1024**3)
+
+
+def _format_fraction_sci(val: Fraction) -> str:
+    """Format an exact `Fraction` as a finite JSON-safe scientific string."""
+    with localcontext() as ctx:
+        ctx.prec = 24
+        ctx.Emin = -999_999
+        ctx.Emax = 999_999
+        dec = Decimal(val.numerator) / Decimal(val.denominator)
+        return f"{dec:.12e}"
+
+
+def _json_safe_float(val: float, fallback_str: str | None = None) -> float | str:
+    f = float(val)
+    if math.isfinite(f):
+        return f
+    return fallback_str if fallback_str is not None else str(f)
 
 
 class BudgetInfeasibleError(ValueError):
@@ -173,7 +191,12 @@ class AllocationPlan:
             "resident_bytes": int(self.resident_bytes),
             "read_bytes_per_tok": int(self.read_bytes_per_tok),
             "effective_bpw": float(self.effective_bpw),
-            "objective": float(self.objective),
+            "objective": _json_safe_float(
+                self.objective,
+                str(self.provenance.get("objective_overflow_str"))
+                if "objective_overflow_str" in self.provenance
+                else None,
+            ),
             "kappa": {g: float(self.kappa[g]) for g in VALID_GROUPS},
             "rho": float(self.rho),
             "requested_rho": float(self.requested_rho),
@@ -224,7 +247,12 @@ class AllocationPlan:
                 "resident_bytes": int(self.resident_bytes),
                 "read_bytes_per_tok": int(self.read_bytes_per_tok),
                 "effective_bpw": float(self.effective_bpw),
-                "objective": float(self.objective),
+                "objective": _json_safe_float(
+                    self.objective,
+                    str(self.provenance.get("objective_overflow_str"))
+                    if "objective_overflow_str" in self.provenance
+                    else None,
+                ),
                 "requested_rho": float(self.requested_rho),
                 "fisher_available": bool(self.fisher_available),
                 "rho_forced_zero": bool(self.rho_forced_zero),
@@ -322,7 +350,9 @@ def plan(
 
     kappa_norm = _normalize_kappa(bank, kappa)
     req_rho = float(rho)
-    site_weights, fisher_avail, rho_forced_zero = compute_site_weights(bank.sites, req_rho)
+    site_weights, fisher_avail, rho_forced_zero, weight_rel_err = compute_site_weights_exact(
+        bank.sites, req_rho
+    )
     eff_rho = 0.0 if (rho_forced_zero or req_rho == 0.0) else req_rho
 
     b_avail = int(budget.disk_budget_bytes) - int(bank.fixed_disk_bytes)
@@ -421,10 +451,12 @@ def plan(
 
     probs: list[_SiteProblem] = []
     site_shifts: list[Fraction] = []
+    max_raw_tot = Fraction(0)
     for s, pruned in zip(bank.sites, pruned_by_site, strict=True):
         k_frac = Fraction(kappa_norm[s.group])
-        w_frac = Fraction(site_weights[s.site_id])
+        w_frac = site_weights[s.site_id]
         raw_exact = tuple(k_frac * w_frac * Fraction(o.distortion) for o in pruned)
+        max_raw_tot += max(raw_exact)
         site_min_exact = min(raw_exact)
         shifted_exact = tuple(v - site_min_exact for v in raw_exact)
         shifted_f64 = tuple(_safe_float_from_fraction(v) for v in shifted_exact)
@@ -441,27 +473,7 @@ def plan(
             )
         )
     const_shift_frac = sum(site_shifts, Fraction(0))
-
     min_b = sum(min(p.b) for p in probs)
-    if min_b > b_avail:
-        raise BudgetInfeasibleError(
-            f"disk budget infeasible: minimum disk bytes {bank.fixed_disk_bytes + min_b} "
-            f"> disk_budget_bytes={budget.disk_budget_bytes}"
-        )
-    if a_avail is not None:
-        min_a = sum(min(p.a) for p in probs)
-        if min_a > a_avail:
-            raise BudgetInfeasibleError(
-                f"resident cap infeasible: minimum resident bytes {bank.fixed_resident_bytes + min_a} "
-                f"> resident_cap_bytes={budget.resident_cap_bytes}"
-            )
-    if r_avail is not None:
-        min_r = sum(min(p.r) for p in probs)
-        if min_r > r_avail:
-            raise BudgetInfeasibleError(
-                f"read cap infeasible: minimum read bytes/tok {bank.fixed_read_bytes_per_tok + min_r} "
-                f"> read_cap_bytes_per_tok={budget.read_cap_bytes_per_tok}"
-            )
 
     exact_cells = (b_avail - min_b) % cell_bytes == 0 and all(
         (bv - min(p.b)) % cell_bytes == 0 for p in probs for bv in p.b
@@ -689,11 +701,16 @@ def plan(
     tot_read = int(bank.fixed_read_bytes_per_tok + best_cand.r)
     tot_obj_frac = const_shift_frac + best_cand.exact_obj
     tot_obj = _safe_float_from_fraction(tot_obj_frac)
+    obj_overflow_str = None if math.isfinite(tot_obj) else _format_fraction_sci(tot_obj_frac)
     dual_lb_ex = _to_exact_bound(dual_lb)
     if isinstance(dual_lb_ex, Fraction):
         reported_lb_frac = min(tot_obj_frac, const_shift_frac + dual_lb_ex)
     else:
         reported_lb_frac = const_shift_frac
+    if weight_rel_err > 0:
+        reported_lb_frac = max(Fraction(0), reported_lb_frac - weight_rel_err * max_raw_tot)
+        if tot_obj_frac > 0:
+            opt_cert = False
     reported_dual_lb = min(tot_obj, _floor_fraction_to_float(reported_lb_frac))
     eff_bpw = 8.0 * float(tot_disk) / float(bank.total_params)
     caps_dict = budget.to_dict()
@@ -715,7 +732,7 @@ def plan(
         "disk_bytes": tot_disk,
         "resident_bytes": tot_res,
         "read_bytes_per_tok": tot_read,
-        "objective": (round(tot_obj, 12) if math.isfinite(tot_obj) else str(tot_obj_frac)),
+        "objective": (round(tot_obj, 12) if obj_overflow_str is None else obj_overflow_str),
         "kappa": {g: float(kappa_norm[g]) for g in VALID_GROUPS},
         "rho": float(eff_rho),
         "requested_rho": float(req_rho),
@@ -726,20 +743,21 @@ def plan(
     }
     plan_sha = _compute_plan_sha256(canon_for_hash)
 
-    provenance = MappingProxyType(
-        {
-            "solver_mode": solver_mode,
-            "exact_cells": bool(exact_cells),
-            "optimality_certified": bool(opt_cert),
-            "dual_lower_bound": reported_dual_lb,
-            "lambda_resident": float(lam_a_out),
-            "lambda_read": float(lam_r_out),
-            "bb_nodes": int(bb_nodes),
-            "open_bb_nodes": int(bb_open_nodes),
-            "search_exhausted": bool(bb_exhausted),
-            "bank_pruned_options": int(bank.pruned_option_count),
-        }
-    )
+    prov_dict: dict[str, Any] = {
+        "solver_mode": solver_mode,
+        "exact_cells": bool(exact_cells),
+        "optimality_certified": bool(opt_cert),
+        "dual_lower_bound": reported_dual_lb,
+        "lambda_resident": float(lam_a_out),
+        "lambda_read": float(lam_r_out),
+        "bb_nodes": int(bb_nodes),
+        "open_bb_nodes": int(bb_open_nodes),
+        "search_exhausted": bool(bb_exhausted),
+        "bank_pruned_options": int(bank.pruned_option_count),
+    }
+    if obj_overflow_str is not None:
+        prov_dict["objective_overflow_str"] = obj_overflow_str
+    provenance = MappingProxyType(prov_dict)
 
     return AllocationPlan(
         plan_sha256=plan_sha,

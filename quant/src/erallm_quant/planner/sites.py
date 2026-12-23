@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal, localcontext
+from fractions import Fraction
 from types import MappingProxyType
 from typing import Any
 
@@ -492,13 +494,49 @@ def collapse_tied_embeddings(
     return tuple(out)
 
 
-def compute_site_weights(
+def _decimal_power_weights(
+    fisher_vals: Sequence[float],
+    req_rho: float,
+) -> tuple[dict[int, Fraction], Fraction]:
+    """Compute normalized `f_i^rho / mean(f_j^rho)` using high-precision Decimal (no FP64 under/overflow)."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        ctx.Emin = -999_999
+        ctx.Emax = 999_999
+        decs = [Decimal.from_float(v) for v in fisher_vals]
+        max_d = max(decs)
+        rho_d = Decimal.from_float(req_rho)
+        ln_max = max_d.ln()
+        raw: list[Decimal] = []
+        dec_underflow = False
+        for d in decs:
+            exponent = (d.ln() - ln_max) * rho_d
+            if exponent < Decimal("-2000000"):
+                raw.append(Decimal(0))
+                dec_underflow = True
+            else:
+                rv = exponent.exp()
+                if rv <= 0:
+                    dec_underflow = True
+                raw.append(rv)
+        mean_d = sum(raw, Decimal(0)) / Decimal(len(raw))
+        _req(mean_d.is_finite() and mean_d > 0, f"degenerate Fisher weights at rho={req_rho}")
+        rel_err = Fraction(1) if dec_underflow else Fraction(1, 10**50)
+        return {i: Fraction(rv / mean_d) for i, rv in enumerate(raw)}, rel_err
+
+
+def compute_site_weights_exact(
     sites: Sequence[Site],
     rho: float,
-) -> tuple[dict[str, float], bool, bool]:
-    """Compute per-site layer weights `w_i(rho)` with graceful fallback to `rho=0.0` when Fisher is missing.
+) -> tuple[dict[str, Fraction], bool, bool, Fraction]:
+    """Compute per-site exact rational weights `w_i(rho)` immune to float64 underflow/overflow.
 
-    Returns `(weights_by_site_id, fisher_available, rho_forced_zero)`.
+    Returns `(weights_by_site_id, fisher_available, rho_forced_zero, max_rel_weight_err)`.
+    - For integer `rho` (`0 <= rho <= 16`): exact `Fraction` powers (`max_rel_weight_err == 0`).
+    - For non-integer `rho` without float64 underflow/overflow: exact `Fraction` of normalized
+      float64 weights (`max_rel_weight_err == 0`, bit-compatible with `compute_site_weights`).
+    - For non-integer `rho` (or `rho > 16`) with float64 underflow/overflow: 60-digit `Decimal`
+      normalized weights with conservative relative error bound.
     """
     _req(
         _is_finite_num(rho) and float(rho) >= 0.0,
@@ -513,27 +551,97 @@ def compute_site_weights(
     )
     if not fisher_available or req_rho == 0.0:
         rho_forced_zero = (req_rho != 0.0) and (not fisher_available)
-        return ({s.site_id: 1.0 for s in sites}, fisher_available, rho_forced_zero)
+        return (
+            {s.site_id: Fraction(1) for s in sites},
+            fisher_available,
+            rho_forced_zero,
+            Fraction(0),
+        )
 
     by_kind: dict[str, list[Site]] = {}
     for s in sites:
         by_kind.setdefault(s.kind, []).append(s)
 
-    weights: dict[str, float] = {}
+    weights: dict[str, Fraction] = {}
+    max_rel_err = Fraction(0)
+    is_small_int_rho = req_rho.is_integer() and 1 <= int(req_rho) <= 16
+    int_rho = int(req_rho) if is_small_int_rho else 0
+
     for kind, kind_sites in by_kind.items():
         if kind not in LAYERED_SITE_KINDS or len(kind_sites) == 1:
             for s in kind_sites:
-                weights[s.site_id] = 1.0
+                weights[s.site_id] = Fraction(1)
             continue
-        raw_vals: list[float] = []
+        f_vals: list[float] = []
         for s in kind_sites:
             assert s.fisher_weight is not None
-            raw_vals.append(float(s.fisher_weight) ** req_rho)
-        mean_val = sum(raw_vals) / float(len(raw_vals))
-        _req(
-            math.isfinite(mean_val) and mean_val > 0.0,
-            f"degenerate Fisher weights for kind={kind!r} at rho={req_rho}",
-        )
-        for s, rv in zip(kind_sites, raw_vals, strict=True):
-            weights[s.site_id] = rv / mean_val
-    return weights, True, False
+            f_vals.append(float(s.fisher_weight))
+
+        if is_small_int_rho:
+            raw_fracs = [Fraction(v) ** int_rho for v in f_vals]
+            sum_frac = sum(raw_fracs, Fraction(0))
+            _req(sum_frac > 0, f"degenerate Fisher weights for kind={kind!r} at rho={req_rho}")
+            n_k = len(raw_fracs)
+            for s, rv in zip(kind_sites, raw_fracs, strict=True):
+                weights[s.site_id] = (rv * n_k) / sum_frac
+            continue
+
+        max_f = max(f_vals)
+        log_max = math.log(max_f)
+        raw_f64: list[float] = []
+        under_or_over = False
+        for v in f_vals:
+            ratio = v / max_f
+            if ratio > 0.0 and math.isfinite(ratio):
+                try:
+                    rv_f = ratio**req_rho
+                except OverflowError:
+                    rv_f = float("inf")
+            else:
+                log_scaled = req_rho * (math.log(v) - log_max)
+                rv_f = math.exp(log_scaled) if log_scaled > -745.0 else 0.0
+            if not math.isfinite(rv_f) or rv_f <= 0.0:
+                under_or_over = True
+                break
+            raw_f64.append(rv_f)
+
+        if not under_or_over:
+            mean_val = sum(raw_f64) / float(len(raw_f64))
+            if math.isfinite(mean_val) and mean_val > 0.0:
+                norm_ok = True
+                w_f64: list[float] = []
+                for rv_f in raw_f64:
+                    wi = rv_f / mean_val
+                    if not math.isfinite(wi) or wi <= 0.0:
+                        norm_ok = False
+                        break
+                    w_f64.append(wi)
+                if norm_ok:
+                    for s, wi in zip(kind_sites, w_f64, strict=True):
+                        weights[s.site_id] = Fraction(wi)
+                    continue
+
+        dec_w, dec_err = _decimal_power_weights(f_vals, req_rho)
+        for idx, s in enumerate(kind_sites):
+            weights[s.site_id] = dec_w[idx]
+        max_rel_err = max(max_rel_err, dec_err)
+
+    return weights, True, False, max_rel_err
+
+
+def compute_site_weights(
+    sites: Sequence[Site],
+    rho: float,
+) -> tuple[dict[str, float], bool, bool]:
+    """Compute per-site layer weights `w_i(rho)` with graceful fallback to `rho=0.0` when Fisher is missing.
+
+    Returns `(weights_by_site_id, fisher_available, rho_forced_zero)`.
+    """
+    exact_w, fisher_available, rho_forced_zero, _ = compute_site_weights_exact(sites, rho)
+    out: dict[str, float] = {}
+    for sid, wf in exact_w.items():
+        try:
+            out[sid] = float(wf)
+        except OverflowError:
+            out[sid] = float("inf")
+    return out, fisher_available, rho_forced_zero

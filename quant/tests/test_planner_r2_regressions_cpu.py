@@ -409,7 +409,7 @@ def test_r6_p1_exact_weighted_products_and_float64_overflow_safety() -> None:
     assert res_t1.provenance["optimality_certified"] is True
     assert res_t1.provenance["dual_lower_bound"] == 0.0
 
-    # 6e. Even when optimal objective itself overflows float64 (2e308), plan() stays finite-safe.
+    # 6e. Even when optimal objective itself overflows float64 (2e308), plan() and JSON serialization stay finite-safe.
     res_all_ov = plan(
         bank_t1,
         BudgetSpec(disk_budget_bytes=1, resident_cap_bytes=1),
@@ -418,6 +418,117 @@ def test_r6_p1_exact_weighted_products_and_float64_overflow_safety() -> None:
     )
     assert res_all_ov.disk_bytes == 0
     assert res_all_ov.provenance["dual_lower_bound"] <= res_all_ov.objective
+    cli_json_str = json.dumps(res_all_ov.to_cli_json_dict(), allow_nan=False)
+    dict_json_str = json.dumps(res_all_ov.to_dict(), allow_nan=False)
+    assert "e+308" in cli_json_str and "e+308" in dict_json_str
+
+
+def test_r7_p1_fisher_exponentiation_underflow_and_overflow() -> None:
+    """Round 7 [P1]: Fisher w_i^rho normalization is exact/scale-invariant with zero under/overflow."""
+    kappa_1 = {"ple": 0.0, "lm_head": 0.0, "dense": 1.0, "experts": 0.0}
+    # 7a. Astra's R7 underflow reproducer: Fisher (1e-200, 1.0), distortions (1e308, 1e-100), rho=2, caps 2.
+    # Exact weights: w0 ~ 2e-400, w1 ~ 2.0 => weighted costs: site0 ~ 2e-92 >> site1 ~ 2e-100.
+    # Upgrading site 0 leaves cost ~2e-100 (true opt) vs upgrading site 1 leaving ~2e-92.
+    uf_sites = (
+        Site(
+            "trunk_L00",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 1e308, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=0,
+            fisher_weight=1e-200,
+        ),
+        Site(
+            "trunk_L01",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 1e-100, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=1,
+            fisher_weight=1.0,
+        ),
+    )
+    bank_uf = CurveBank("synth/r7-fisher-uf", "synth_dense", 2, 1000, uf_sites)
+    for bud in (
+        BudgetSpec(disk_budget_bytes=2),
+        BudgetSpec(disk_budget_bytes=2, resident_cap_bytes=2),
+        BudgetSpec(disk_budget_bytes=2, resident_cap_bytes=2, read_cap_bytes_per_tok=2),
+    ):
+        res_uf = plan(bank_uf, bud, kappa=kappa_1, rho=2.0, cell_bytes=1)
+        assert res_uf.selected_options["trunk_L00"] == "hi"
+        assert res_uf.selected_options["trunk_L01"] == "lo"
+        assert res_uf.objective == pytest.approx(2e-100, rel=1e-12)
+        assert res_uf.provenance["optimality_certified"] is True
+        assert res_uf.provenance["dual_lower_bound"] <= res_uf.objective
+
+    # 7b. Equal huge Fisher weights (1e200, 1e200) at rho=2 must NOT raise OverflowError.
+    ov_sites = (
+        Site(
+            "trunk_L00",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 1.0, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=0,
+            fisher_weight=1e200,
+        ),
+        Site(
+            "trunk_L01",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 2.0, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=1,
+            fisher_weight=1e200,
+        ),
+    )
+    bank_ov = CurveBank("synth/r7-fisher-ov", "synth_dense", 2, 1000, ov_sites)
+    res_ov = plan(bank_ov, BudgetSpec(disk_budget_bytes=2), kappa=kappa_1, rho=2.0, cell_bytes=1)
+    assert res_ov.selected_options["trunk_L00"] == "lo"
+    assert res_ov.selected_options["trunk_L01"] == "hi"
+    assert res_ov.objective == pytest.approx(1.0, rel=1e-12)
+    assert res_ov.provenance["optimality_certified"] is True
+
+    # 7c. Non-integer rho=1.5 with Fisher (1e-300, 1.0) triggers Decimal fallback (never underflows to 0).
+    uf_nonint_sites = (
+        Site(
+            "trunk_L00",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 1e308, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=0,
+            fisher_weight=1e-300,
+        ),
+        Site(
+            "trunk_L01",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 1e-200, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=1,
+            fisher_weight=1.0,
+        ),
+    )
+    bank_ni = CurveBank("synth/r7-fisher-nonint", "synth_dense", 2, 1000, uf_nonint_sites)
+    res_ni = plan(bank_ni, BudgetSpec(disk_budget_bytes=2), kappa=kappa_1, rho=1.5, cell_bytes=1)
+    assert res_ni.selected_options["trunk_L00"] == "hi"
+    assert res_ni.selected_options["trunk_L01"] == "lo"
+    assert res_ni.provenance["optimality_certified"] is False
+    assert res_ni.provenance["dual_lower_bound"] <= res_ni.objective
 
 
 def test_r2_p1_embed_group_size_propagated_and_fail_closed(tmp_path: Path) -> None:
