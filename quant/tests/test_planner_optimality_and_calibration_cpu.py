@@ -313,7 +313,11 @@ def test_bruteforce_optimality_moe_ple_across_bar_caps() -> None:
             if bud.read_cap_bytes_per_tok is not None:
                 assert res.read_bytes_per_tok <= bud.read_cap_bytes_per_tok
             assert res.objective == pytest.approx(bf_obj, abs=1e-10)
-            assert res.provenance["optimality_certified"] is True
+            if rho in (0.0, 1.0):
+                assert res.provenance["optimality_certified"] is True
+            else:
+                assert res.provenance["optimality_certified"] is False
+                assert res.provenance["dual_lower_bound"] <= bf_obj + 1e-15
             assert res.units_by_layer is not None and len(res.units_by_layer) == 2
             assert res.trunk_codecs is not None and len(res.trunk_codecs) == 2
             assert res.aux_codecs is not None and len(res.aux_codecs) == 2

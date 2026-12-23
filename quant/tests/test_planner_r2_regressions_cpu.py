@@ -582,6 +582,60 @@ def test_r7_p1_fisher_exponentiation_underflow_and_overflow() -> None:
     with pytest.raises(ValueError, match="underflows supported dynamic range"):
         plan(bank_ext_rho, BudgetSpec(disk_budget_bytes=2), kappa=kappa_1, rho=3e6, cell_bytes=1)
 
+    # 7f. Round 9 [P1]: large rho=1e16 amplifying near-1.0 float64 ratio rounding uses 160-digit Decimal.
+    import math
+    from decimal import Decimal, localcontext
+    from fractions import Fraction
+
+    from erallm_quant.planner.sites import compute_site_weights_exact
+
+    r9_sites = (
+        Site(
+            "trunk_L00",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 1.0, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=0,
+            fisher_weight=math.nextafter(1.5, 0.0),
+        ),
+        Site(
+            "trunk_L01",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 0.27, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=1,
+            fisher_weight=1.5,
+        ),
+    )
+    bank_r9 = CurveBank("synth/r9-large-rho-ratio", "synth_dense", 2, 1000, r9_sites)
+    res_r9 = plan(bank_r9, BudgetSpec(disk_budget_bytes=2), kappa=kappa_1, rho=1e16, cell_bytes=1)
+    assert res_r9.selected_options["trunk_L00"] == "lo"
+    assert res_r9.selected_options["trunk_L01"] == "hi"
+    assert res_r9.objective == pytest.approx(0.3707650162, abs=1e-9)
+    assert res_r9.provenance["optimality_certified"] is False
+    assert res_r9.provenance["dual_lower_bound"] <= res_r9.objective
+
+    # 7g. Round 9 [P1]: rho=7e18 with near-1.0 ratio has measured rel error << claimed max_rel_err (1e-100).
+    w_est, _, _, claimed_err = compute_site_weights_exact(r9_sites, 7e18)
+    assert claimed_err == Fraction(1, 10**100)
+    with localcontext() as ctx:
+        ctx.prec = 260
+        ctx.Emin = -999_999
+        ctx.Emax = 999_999
+        r_ref = Fraction(math.nextafter(1.5, 0.0)) / Fraction(1.5)
+        r_d = Decimal(r_ref.numerator) / Decimal(r_ref.denominator)
+        rv0 = (r_d.ln() * Decimal.from_float(7e18)).exp()
+        mean_ref = (rv0 + Decimal(1)) / Decimal(2)
+        w0_ref = Fraction(rv0 / mean_ref)
+    meas_rel_err = abs(w_est["trunk_L00"] - w0_ref) / w0_ref
+    assert meas_rel_err < claimed_err / 10**20
+
 
 def test_r2_p1_embed_group_size_propagated_and_fail_closed(tmp_path: Path) -> None:
     """Round 2 [P1]: affine embed group_size=128 propagates into plan/policy and fails closed at export."""

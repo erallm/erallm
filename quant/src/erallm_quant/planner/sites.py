@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
@@ -499,18 +498,36 @@ def _decimal_power_weights(
     fisher_vals: Sequence[float],
     req_rho: float,
 ) -> tuple[dict[int, Fraction], Fraction]:
-    """Compute normalized `f_i^rho / mean(f_j^rho)` using 60-digit Decimal; fail closed on extreme range."""
+    """Compute normalized `f_i^rho / mean(f_j^rho)` from exact rational ratios in 160-digit Decimal.
+
+    For any distinct positive float64 pair, `1 - f_i / f_max >= 2^-53 > 1e-16` and every surviving
+    exponent satisfies `|rho * ln(f_i / f_max)| <= 2300`, so 160-digit Decimal leaves >135 accurate
+    digits (`rel_err < 1e-130 << 1e-100`). Fails closed on `exponent < -2300`.
+    """
+    max_f = max(fisher_vals)
+    max_frac = Fraction(max_f)
+    ratios = [Fraction(v) / max_frac for v in fisher_vals]
+    # Fast mathematical guard: for 0 < r < 1, ln(r) <= -(1 - r), so rho * (1 - r) > 2500 implies exp < -2500.
+    rho_frac = Fraction(req_rho)
+    for r in ratios:
+        if r < 1:
+            _req(
+                rho_frac * (1 - r) <= 2500,
+                f"Fisher exponent rho={req_rho} underflows supported dynamic range",
+            )
+
     with localcontext() as ctx:
-        ctx.prec = 60
+        ctx.prec = 160
         ctx.Emin = -999_999
         ctx.Emax = 999_999
-        decs = [Decimal.from_float(v) for v in fisher_vals]
-        max_d = max(decs)
         rho_d = Decimal.from_float(req_rho)
-        ln_max = max_d.ln()
         raw: list[Decimal] = []
-        for d in decs:
-            exponent = (d.ln() - ln_max) * rho_d
+        for r in ratios:
+            if r == 1:
+                raw.append(Decimal(1))
+                continue
+            r_dec = Decimal(r.numerator) / Decimal(r.denominator)
+            exponent = r_dec.ln() * rho_d
             _req(
                 exponent >= Decimal("-2300"),
                 f"Fisher exponent rho={req_rho} underflows supported dynamic range (exp={float(exponent):.1f})",
@@ -523,21 +540,20 @@ def _decimal_power_weights(
             raw.append(rv)
         mean_d = sum(raw, Decimal(0)) / Decimal(len(raw))
         _req(mean_d.is_finite() and mean_d > 0, f"degenerate Fisher weights at rho={req_rho}")
-        return {i: Fraction(rv / mean_d) for i, rv in enumerate(raw)}, Fraction(1, 10**50)
+        return {i: Fraction(rv / mean_d) for i, rv in enumerate(raw)}, Fraction(1, 10**100)
 
 
 def compute_site_weights_exact(
     sites: Sequence[Site],
     rho: float,
 ) -> tuple[dict[str, Fraction], bool, bool, Fraction]:
-    """Compute per-site exact rational weights `w_i(rho)` immune to float64 underflow/overflow.
+    """Compute per-site exact/high-precision rational weights `w_i(rho)`.
 
     Returns `(weights_by_site_id, fisher_available, rho_forced_zero, max_rel_weight_err)`.
-    - For integer `rho` (`0 <= rho <= 16`): exact `Fraction` powers (`max_rel_weight_err == 0`).
-    - For non-integer `rho` without float64 underflow/overflow: exact `Fraction` of normalized
-      float64 weights (`max_rel_weight_err == 0`, bit-compatible with `compute_site_weights`).
-    - For non-integer `rho` (or `rho > 16`) with float64 underflow/overflow: 60-digit `Decimal`
-      normalized weights with conservative relative error bound.
+    - For `rho == 0`, identical Fisher weights, or integer `rho` in `1..16`: exact `Fraction`
+      (`max_rel_weight_err == 0`).
+    - For non-integer `rho` or `rho > 16`: 160-digit `Decimal` from exact rational `f_i / f_max`
+      ratios with conservative `max_rel_weight_err = 1e-100` (fails closed below `exp(-2300)`).
     """
     _req(
         _is_finite_num(rho) and float(rho) >= 0.0,
@@ -578,6 +594,11 @@ def compute_site_weights_exact(
             assert s.fisher_weight is not None
             f_vals.append(float(s.fisher_weight))
 
+        if all(v == f_vals[0] for v in f_vals):
+            for s in kind_sites:
+                weights[s.site_id] = Fraction(1)
+            continue
+
         if is_small_int_rho:
             raw_fracs = [Fraction(v) ** int_rho for v in f_vals]
             sum_frac = sum(raw_fracs, Fraction(0))
@@ -586,41 +607,6 @@ def compute_site_weights_exact(
             for s, rv in zip(kind_sites, raw_fracs, strict=True):
                 weights[s.site_id] = (rv * n_k) / sum_frac
             continue
-
-        max_f = max(f_vals)
-        min_normal = sys.float_info.min
-        raw_f64: list[float] = []
-        under_or_over = False
-        for v in f_vals:
-            ratio = v / max_f
-            if not math.isfinite(ratio) or ratio < min_normal:
-                under_or_over = True
-                break
-            try:
-                rv_f = ratio**req_rho
-            except OverflowError:
-                under_or_over = True
-                break
-            if not math.isfinite(rv_f) or rv_f < min_normal:
-                under_or_over = True
-                break
-            raw_f64.append(rv_f)
-
-        if not under_or_over:
-            mean_val = sum(raw_f64) / float(len(raw_f64))
-            if math.isfinite(mean_val) and mean_val >= min_normal:
-                norm_ok = True
-                w_f64: list[float] = []
-                for rv_f in raw_f64:
-                    wi = rv_f / mean_val
-                    if not math.isfinite(wi) or wi < min_normal:
-                        norm_ok = False
-                        break
-                    w_f64.append(wi)
-                if norm_ok:
-                    for s, wi in zip(kind_sites, w_f64, strict=True):
-                        weights[s.site_id] = Fraction(wi)
-                    continue
 
         dec_w, dec_err = _decimal_power_weights(f_vals, req_rho)
         for idx, s in enumerate(kind_sites):
