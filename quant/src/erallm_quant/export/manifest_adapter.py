@@ -233,58 +233,83 @@ def expected_affine_specs(
     bf16_prefix_layers: int = 0,
     aux_codec: str = "affine",
     aux_group_size: int = 64,
+    trunk_codecs: Sequence[str] | None = None,
+    aux_codecs: Sequence[str] | None = None,
+    policy: Any | None = None,
 ) -> dict[str, tuple[int, int]]:
     """Return explicit `(bits, group_size)` map for all Qwen4 affine tensors."""
-    nl = int(cfg["num_hidden_layers"])
-    layer_types = list(cfg["layer_types"])
+    nl, layer_types = int(cfg["num_hidden_layers"]), list(cfg["layer_types"])
     ple_lids = {int(x) for x in cfg.get("ple_layer_ids", [])}
-    specs: dict[str, tuple[int, int]] = {
-        "language_model.model.embed_tokens": (int(embed_bits), 64),
-    }
-    if lm_head_codec == "affine":
-        specs["language_model.lm_head"] = (8, int(lm_head_group_size))
-    if aux_codec == "affine":
-        specs["language_model.model.hyper_connection_mixer.input_mix_weight_down"] = (
-            8,
-            int(aux_group_size),
-        )
-        specs["language_model.model.hyper_connection_mixer.input_mix_weight_up"] = (
-            8,
-            int(aux_group_size),
-        )
+    p_tc = getattr(policy, "trunk_codecs", None) if policy is not None else trunk_codecs
+    p_ac = getattr(policy, "aux_codecs", None) if policy is not None else aux_codecs
+    for nm, vec in (("trunk_codecs", p_tc), ("aux_codecs", p_ac)):
+        if vec is not None and len(vec) != nl:
+            raise ValueError(f"{nm} len {len(vec)} != num_hidden_layers={nl}")
+    eff_lm_codec = str(policy.lm_head_codec if policy is not None else lm_head_codec)
+    eff_lm_gs = int(policy.lm_head_group_size if policy is not None else lm_head_group_size)
+    eff_root_aux = str(policy.aux_codec if policy is not None else aux_codec)
+    eff_aux_gs = int(policy.aux_group_size if policy is not None else aux_group_size)
+    eff_trunk_gs = int(policy.trunk_group_size if policy is not None else trunk_group_size)
+
+    specs: dict[str, tuple[int, int]] = {"language_model.model.embed_tokens": (int(embed_bits), 64)}
+    if eff_lm_codec == "affine":
+        specs["language_model.lm_head"] = (8, eff_lm_gs)
+    if eff_root_aux == "affine":
+        for sfx in ("down", "up"):
+            specs[f"language_model.model.hyper_connection_mixer.input_mix_weight_{sfx}"] = (
+                8,
+                eff_aux_gs,
+            )
     for l_idx in range(nl):
         lp = f"language_model.model.layers.{l_idx}."
-        is_prefix = l_idx < int(bf16_prefix_layers)
-        if not is_prefix and aux_codec == "affine":
-            specs[f"{lp}attn_hyper_connection.input_mix_weight_down"] = (8, int(aux_group_size))
-            specs[f"{lp}attn_hyper_connection.input_mix_weight_up"] = (8, int(aux_group_size))
-            specs[f"{lp}mlp_hyper_connection.input_mix_weight_down"] = (8, int(aux_group_size))
-            specs[f"{lp}mlp_hyper_connection.input_mix_weight_up"] = (8, int(aux_group_size))
+        pfx = l_idx < int(bf16_prefix_layers)
+        l_aux = (
+            str(policy.layer_aux_codec(l_idx))
+            if policy is not None
+            else (str(p_ac[l_idx]) if p_ac is not None else ("raw" if pfx else str(aux_codec)))
+        )
+        l_trunk = (
+            str(policy.layer_trunk_codec(l_idx))
+            if policy is not None
+            else (str(p_tc[l_idx]) if p_tc is not None else ("raw" if pfx else str(trunk_codec)))
+        )
+        if l_aux == "affine":
+            for blk in ("attn_hyper_connection", "mlp_hyper_connection"):
+                for sfx in ("down", "up"):
+                    specs[f"{lp}{blk}.input_mix_weight_{sfx}"] = (8, eff_aux_gs)
             if layer_types[l_idx] == "linear_attention":
-                specs[f"{lp}linear_attn.in_proj_a"] = (8, 128)
-                specs[f"{lp}linear_attn.in_proj_b"] = (8, 128)
+                specs[f"{lp}linear_attn.in_proj_a"] = specs[f"{lp}linear_attn.in_proj_b"] = (8, 128)
             if (l_idx + 1) in ple_lids:
-                specs[f"{lp}ple.key_proj"] = (8, int(aux_group_size))
-                specs[f"{lp}ple.value_proj"] = (8, int(aux_group_size))
-        if not is_prefix and trunk_codec == "affine":
-            if layer_types[l_idx] == "linear_attention":
-                for p in ("in_proj_qkv", "in_proj_z", "out_proj"):
-                    specs[f"{lp}linear_attn.{p}"] = (8, int(trunk_group_size))
-            else:
-                for p in ("q_proj", "k_proj", "v_proj", "o_proj", "indexer.index_qk_proj"):
-                    specs[f"{lp}self_attn.{p}"] = (8, int(trunk_group_size))
-            for p in ("gate_proj", "up_proj", "down_proj"):
-                specs[f"{lp}mlp.shared_expert.{p}"] = (8, int(trunk_group_size))
-    mtp = "language_model.mtp."
-    specs[f"{mtp}fc_embedding"] = (8, 64)
-    specs[f"{mtp}fc_hidden"] = (8, 64)
-    specs[f"{mtp}hyper_connection_mixer.input_mix_weight_down"] = (8, 64)
-    specs[f"{mtp}hyper_connection_mixer.input_mix_weight_up"] = (8, 64)
-    ml0 = f"{mtp}layers.0."
-    specs[f"{ml0}attn_hyper_connection.input_mix_weight_down"] = (8, 64)
-    specs[f"{ml0}attn_hyper_connection.input_mix_weight_up"] = (8, 64)
-    specs[f"{ml0}mlp_hyper_connection.input_mix_weight_down"] = (8, 64)
-    specs[f"{ml0}mlp_hyper_connection.input_mix_weight_up"] = (8, 64)
+                specs[f"{lp}ple.key_proj"] = specs[f"{lp}ple.value_proj"] = (8, eff_aux_gs)
+        if l_trunk == "affine":
+            projs = (
+                ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out_proj")
+                if layer_types[l_idx] == "linear_attention"
+                else (
+                    "self_attn.q_proj",
+                    "self_attn.k_proj",
+                    "self_attn.v_proj",
+                    "self_attn.o_proj",
+                    "self_attn.indexer.index_qk_proj",
+                )
+            )
+            for p in (
+                *projs,
+                *(f"mlp.shared_expert.{s}" for s in ("gate_proj", "up_proj", "down_proj")),
+            ):
+                specs[f"{lp}{p}"] = (8, eff_trunk_gs)
+    mtp, ml0 = "language_model.mtp.", "language_model.mtp.layers.0."
+    for rel in (
+        f"{mtp}fc_embedding",
+        f"{mtp}fc_hidden",
+        f"{mtp}hyper_connection_mixer.input_mix_weight_down",
+        f"{mtp}hyper_connection_mixer.input_mix_weight_up",
+        f"{ml0}attn_hyper_connection.input_mix_weight_down",
+        f"{ml0}attn_hyper_connection.input_mix_weight_up",
+        f"{ml0}mlp_hyper_connection.input_mix_weight_down",
+        f"{ml0}mlp_hyper_connection.input_mix_weight_up",
+    ):
+        specs[rel] = (8, 64)
     if mtp_layer0_dense == "affine8":
         for name, gs in (
             ("self_attn.q_proj", 128),

@@ -17,7 +17,12 @@ PRESETS_DIR = PKG_DIR / "presets"
 
 SCHEMA_VERSION = 1
 UNIFIED_SCHEMA_VERSION = 2
-SUPPORTED_SCHEMA_VERSIONS: tuple[int, ...] = (SCHEMA_VERSION, UNIFIED_SCHEMA_VERSION)
+PLANNER_SCHEMA_VERSION = 3
+SUPPORTED_SCHEMA_VERSIONS: tuple[int, ...] = (
+    SCHEMA_VERSION,
+    UNIFIED_SCHEMA_VERSION,
+    PLANNER_SCHEMA_VERSION,
+)
 PROD_N_LAYERS = 40
 PROD_WINDOW_LEN = 512
 PROD_MAX_GROUPS = 8
@@ -104,6 +109,7 @@ _LEGACY_DENSE = _LegacyDenseDefaults()
 _DENSE_POLICY_FIELDS: tuple[str, ...] = _LegacyDenseDefaults._fields
 _LEGACY_DENSE_POLICY_DEFAULTS: dict[str, str | int | None] = _LEGACY_DENSE._asdict()
 _V2_ONLY_DENSE_KEYS: frozenset[str] = frozenset(_DENSE_POLICY_FIELDS)
+_V3_ONLY_DENSE_KEYS: frozenset[str] = frozenset({"trunk_codecs", "aux_codecs"})
 _DENSE_ENUM_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("norm_convention", VALID_NORM_CONVENTIONS),
     ("trunk_codec", VALID_TRUNK_CODECS),
@@ -247,7 +253,11 @@ def _check_nonneg(obj: Any, ctx: str, names: tuple[str, ...]) -> None:
 
 def _is_legacy_dense_policy(obj: Any) -> bool:
     """Return True when every unified dense option equals its legacy schema_version=1 default."""
-    return all(getattr(obj, k) == v for k, v in _LEGACY_DENSE_POLICY_DEFAULTS.items())
+    return (
+        all(getattr(obj, k) == v for k, v in _LEGACY_DENSE_POLICY_DEFAULTS.items())
+        and getattr(obj, "trunk_codecs", None) is None
+        and getattr(obj, "aux_codecs", None) is None
+    )
 
 
 def _validate_dense_group_sizes(obj: Any, *, prefix: str = "") -> None:
@@ -283,6 +293,38 @@ def _validate_dense_policy_fields(
             _is_int(ple) and ple in VALID_PLE_BITS,
             f"{prefix}ple_bits must be in {VALID_PLE_BITS} or {null_label}, got {ple!r}",
         )
+    t_codecs = getattr(obj, "trunk_codecs", None)
+    if t_codecs is not None:
+        _req(
+            isinstance(t_codecs, tuple) and len(t_codecs) >= 1,
+            f"{prefix}trunk_codecs must be a non-empty tuple of codecs or None",
+        )
+        for idx, codec in enumerate(t_codecs):
+            _req(
+                isinstance(codec, str) and codec in VALID_TRUNK_CODECS,
+                f"{prefix}trunk_codecs[{idx}]={codec!r} not in {VALID_TRUNK_CODECS}",
+            )
+        if "affine" in t_codecs:
+            _req(
+                obj.trunk_group_size == 64,
+                f"{prefix}trunk_group_size must be 64 when trunk_codecs uses affine, got {obj.trunk_group_size!r}",
+            )
+    a_codecs = getattr(obj, "aux_codecs", None)
+    if a_codecs is not None:
+        _req(
+            isinstance(a_codecs, tuple) and len(a_codecs) >= 1,
+            f"{prefix}aux_codecs must be a non-empty tuple of codecs or None",
+        )
+        for idx, codec in enumerate(a_codecs):
+            _req(
+                isinstance(codec, str) and codec in VALID_AUX_CODECS,
+                f"{prefix}aux_codecs[{idx}]={codec!r} not in {VALID_AUX_CODECS}",
+            )
+        if "affine" in a_codecs:
+            _req(
+                obj.aux_group_size == 64,
+                f"{prefix}aux_group_size must be 64 when aux_codecs uses affine, got {obj.aux_group_size!r}",
+            )
 
 
 def _resolve(path: str | Path) -> Path:

@@ -6,7 +6,7 @@ Low-bit quantization recipes and native `erallm-checkpoint` v1 exporters for [Er
 
 - Core schema validation, preset and unified-policy inspection (`erallm-quant presets [--unified] [--json]`), allocation planning, and dry-run inspection require only `erallm-format` and `numpy`.
 - Install from PyPI with `uv pip install erallm-quant` (optional PyTorch extra: `uv pip install "erallm-quant[torch]"`; Linux CUDA extra with Triton and NVML: `uv pip install "erallm-quant[cuda]"`). From a repository checkout, run `uv sync --frozen --dev` (or `uv sync --frozen --dev --package erallm-quant --extra torch`).
-- Published Hugging Face v2 checkpoints (`3.3bpw`, `4.2bpw`, `6.1bpw`, locked in `eval/published/checkpoints.json`) use the unified `schema_version = 2` policy (`norm_convention = "zero_centred"`), while legacy `schema_version = 1` presets (`4.2bpw`, `3.3bpw` in `public_presets.json`) remain supported for backward compatibility; running either legacy presets or unified policy operating points requires a site profile (`--site <site.json>` or `ERALLM_QUANT_SITE`) and site variables (`--set KEY=VALUE`). Standalone BF16-to-checkpoint quantization without precomputed intermediates is on the roadmap.
+- Among published Hugging Face v2 checkpoints locked in `eval/published/checkpoints.json` (`norm_convention = "zero_centred"`, `erallm-checkpoint` `format_version = 1`), `3.3bpw` (`efee59b2`) was exported end-to-end via the unified `schema_version = 2` policy, while `4.2bpw` (`fc16d853`), `5.1bpw` (`a7cb3b23`), and `6.1bpw` (`78351087`) match the v2 zero-centred checkpoint format (`format_version = 1`) from pre-unification v1 export scripts (with `5.1bpw` using uniform `u=3584` repack). Legacy `schema_version = 1` presets (`4.2bpw`, `3.3bpw` in `public_presets.json`) remain supported for backward compatibility; running either legacy presets or unified policy operating points requires a site profile (`--site <site.json>` or `ERALLM_QUANT_SITE`) and site variables (`--set KEY=VALUE`). Standalone BF16-to-checkpoint quantization without precomputed intermediates is on the roadmap.
 
 ## Unified Quantization Policy (`schema_version = 2`)
 
@@ -21,7 +21,15 @@ Low-bit quantization recipes and native `erallm-checkpoint` v1 exporters for [Er
 
 All 4 unified operating points use `norm_convention = "zero_centred"` (storing raw HF RMSNorm weights and writing `architecture.topology.norm_convention = "zero_centred"` into `manifest.json`) and `DenseExportPolicy` (`erallm_quant.dense.policy`). `units_run` is the pass-1 per-layer candidate-envelope midpoint, while `u_ref` is the pass-2 cross-layer Fisher average budget per layer. Runtime probit routing defaults to OFF (`probit_default_enabled = false`); `3.3bpw` leaves `recommended_probit_sigma = None`.
 
+## Unified Automatic Joint-Allocation Planner (`schema_version = 3`)
+
+`erallm_quant.planner` (`CurveBank`, `Site`, `SiteOption`, `BudgetSpec`, `AllocationPlan`, `plan`, `fit_group_kappas`, `select_rho`, `BudgetInfeasibleError`) solves automatic cross-site allocation across `ple`, `lm_head`, `embed`, `trunk_l`, `aux_l`, and `experts_l` from a SHA-256 content-addressed `CurveBank` JSON under conservative disk (`B`) plus optional GPU-resident (`A`) and per-token read (`R`) caps. `schema_version = 3` recipes embed the resulting `planner` section (`plan_sha256`, `bank_sha256`, `units_by_layer`, per-layer `trunk_codecs` / `aux_codecs`, `lm_head_codec`, `ple_bits`, `kappa`, `rho`, `budget_caps`) and resolve directly into `DenseExportPolicy` and `units_by_layer` without altering frozen `schema_version = 1` or `schema_version = 2` fingerprints.
+
+Scope boundary: `erallm_quant.planner` provides planner-level model generality (omitting PLE or MoE sites when absent, collapsing tied embeddings to one site, restricting non-128-divisible shapes to `affine` / `raw`, and forcing `rho = 0.0` when Fisher weights are absent), while the native inference runtime still targets `qwen4_moe` / `qwen4_exp`.
+
 ## CLI Workflow and Preflight Guards
+
+- `erallm-quant plan-bank --bank <bank.json> --bpw <float> [--resident-cap-gib <float>] [--read-cap-gib <float>] [--rho 0.0|0.5|1.0] [--json]`: solve unified joint allocation from a `CurveBank` JSON (CPU-only; also accepts `--disk-cap-gib`, `--kappa-json`, `--cell-bytes`, `--out`).
 
 - `erallm-quant presets [--json]`: list published v1 presets (`4.2bpw`, `3.3bpw`).
 - `erallm-quant presets --unified [--json]`: list all 4 unified `schema_version = 2` operating points (`3.3`, `4.2`, `5.1`, `6.1` bpw) with predicted BPW (and policy fingerprints in `--json` output; CPU-only).

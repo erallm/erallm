@@ -164,6 +164,12 @@ def run_stage_b_trunk_and_assembly(
     n_layers = int(cfg["num_hidden_layers"])
     if policy.bf16_prefix_layers > n_layers:
         raise ValueError(f"bf16_prefix_layers={policy.bf16_prefix_layers} > n_layers={n_layers}")
+    if policy.trunk_codecs is not None and len(policy.trunk_codecs) != n_layers:
+        raise ValueError(
+            f"policy.trunk_codecs len {len(policy.trunk_codecs)} != n_layers={n_layers}"
+        )
+    if policy.aux_codecs is not None and len(policy.aux_codecs) != n_layers:
+        raise ValueError(f"policy.aux_codecs len {len(policy.aux_codecs)} != n_layers={n_layers}")
     t0 = time.perf_counter()
 
     if dense_fisher is not None:

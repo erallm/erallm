@@ -1,0 +1,472 @@
+"""Public joint-allocation solver (`plan`, `BudgetSpec`, `AllocationPlan`, `BudgetInfeasibleError`)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any
+
+from erallm_quant.config.guards import _is_finite_num, _is_int, _req
+
+from ._dp import (
+    _OPT_TOL,
+    _bounded_branch_and_bound,
+    _eval_choices,
+    _is_feasible,
+    _polish_feasible,
+    _SiteProblem,
+    _solve_1d_dp,
+    _solve_dual_and_repair,
+)
+from .bank import CurveBank, pareto_prune_options
+from .sites import VALID_GROUPS, SiteOption, compute_site_weights
+
+DEFAULT_CELL_BYTES = 1_048_576  # 1 MiB
+_GIB = float(1024**3)
+
+
+class BudgetInfeasibleError(ValueError):
+    """Raised fail-closed when no option assignment satisfies the requested `(B, A, R)` caps."""
+
+
+@dataclass(frozen=True)
+class BudgetSpec:
+    """Resource budget caps for `plan()` (exact disk budget + optional resident and read caps)."""
+
+    disk_budget_bytes: int
+    resident_cap_bytes: int | None = None
+    read_cap_bytes_per_tok: int | None = None
+
+    def __post_init__(self) -> None:
+        _req(
+            _is_int(self.disk_budget_bytes) and self.disk_budget_bytes >= 0,
+            f"disk_budget_bytes must be int >= 0, got {self.disk_budget_bytes!r}",
+        )
+        if self.resident_cap_bytes is not None:
+            _req(
+                _is_int(self.resident_cap_bytes) and self.resident_cap_bytes >= 0,
+                f"resident_cap_bytes must be int >= 0 or None, got {self.resident_cap_bytes!r}",
+            )
+        if self.read_cap_bytes_per_tok is not None:
+            _req(
+                _is_int(self.read_cap_bytes_per_tok) and self.read_cap_bytes_per_tok >= 0,
+                f"read_cap_bytes_per_tok must be int >= 0 or None, got {self.read_cap_bytes_per_tok!r}",
+            )
+
+    @classmethod
+    def from_bpw(
+        cls,
+        total_params: int,
+        target_bpw: float,
+        *,
+        resident_cap_gib: float | None = None,
+        read_cap_gib: float | None = None,
+    ) -> BudgetSpec:
+        _req(_is_int(total_params) and total_params >= 1, "total_params must be >= 1")
+        _req(
+            _is_finite_num(target_bpw) and float(target_bpw) > 0.0,
+            f"target_bpw must be positive finite, got {target_bpw!r}",
+        )
+        disk_b = math.floor(float(target_bpw) * float(total_params) / 8.0)
+        res_b: int | None = None
+        if resident_cap_gib is not None:
+            _req(
+                _is_finite_num(resident_cap_gib) and float(resident_cap_gib) > 0.0,
+                f"resident_cap_gib must be positive finite, got {resident_cap_gib!r}",
+            )
+            res_b = math.floor(float(resident_cap_gib) * _GIB)
+        read_b: int | None = None
+        if read_cap_gib is not None:
+            _req(
+                _is_finite_num(read_cap_gib) and float(read_cap_gib) > 0.0,
+                f"read_cap_gib must be positive finite, got {read_cap_gib!r}",
+            )
+            read_b = math.floor(float(read_cap_gib) * _GIB)
+        return cls(
+            disk_budget_bytes=disk_b,
+            resident_cap_bytes=res_b,
+            read_cap_bytes_per_tok=read_b,
+        )
+
+    def to_dict(self) -> dict[str, int | None]:
+        return {
+            "disk_budget_bytes": int(self.disk_budget_bytes),
+            "resident_cap_bytes": (
+                int(self.resident_cap_bytes) if self.resident_cap_bytes is not None else None
+            ),
+            "read_cap_bytes_per_tok": (
+                int(self.read_cap_bytes_per_tok)
+                if self.read_cap_bytes_per_tok is not None
+                else None
+            ),
+        }
+
+
+@dataclass(frozen=True)
+class AllocationPlan:
+    """Immutable joint-allocation plan emitted by `planner.solve.plan()`."""
+
+    plan_sha256: str
+    bank_sha256: str
+    model_id: str
+    architecture: str
+    n_layers: int
+    selected_options: Mapping[str, str]
+    units_by_layer: tuple[int, ...] | None
+    trunk_codecs: tuple[str, ...] | None
+    aux_codecs: tuple[str, ...] | None
+    lm_head_codec: str | None
+    ple_bits: int | None
+    disk_bytes: int
+    resident_bytes: int
+    read_bytes_per_tok: int
+    effective_bpw: float
+    objective: float
+    kappa: Mapping[str, float]
+    rho: float
+    requested_rho: float
+    fisher_available: bool
+    rho_forced_zero: bool
+    caps: Mapping[str, int | None]
+    cell_bytes: int
+    provenance: Mapping[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "plan_sha256": self.plan_sha256,
+            "bank_sha256": self.bank_sha256,
+            "model_id": self.model_id,
+            "architecture": self.architecture,
+            "n_layers": int(self.n_layers),
+            "selected_options": {k: str(v) for k, v in sorted(self.selected_options.items())},
+            "units_by_layer": (
+                list(self.units_by_layer) if self.units_by_layer is not None else None
+            ),
+            "trunk_codecs": (list(self.trunk_codecs) if self.trunk_codecs is not None else None),
+            "aux_codecs": (list(self.aux_codecs) if self.aux_codecs is not None else None),
+            "lm_head_codec": self.lm_head_codec,
+            "ple_bits": (int(self.ple_bits) if self.ple_bits is not None else None),
+            "disk_bytes": int(self.disk_bytes),
+            "resident_bytes": int(self.resident_bytes),
+            "read_bytes_per_tok": int(self.read_bytes_per_tok),
+            "effective_bpw": float(self.effective_bpw),
+            "objective": float(self.objective),
+            "kappa": {g: float(self.kappa[g]) for g in VALID_GROUPS},
+            "rho": float(self.rho),
+            "requested_rho": float(self.requested_rho),
+            "fisher_available": bool(self.fisher_available),
+            "rho_forced_zero": bool(self.rho_forced_zero),
+            "caps": dict(self.caps),
+            "cell_bytes": int(self.cell_bytes),
+            "provenance": dict(self.provenance),
+        }
+
+    def to_planner_config_dict(self) -> dict[str, Any]:
+        """Materialize the `planner` section dict for a `schema_version = 3` recipe config."""
+        return {
+            "plan_sha256": self.plan_sha256,
+            "bank_sha256": self.bank_sha256,
+            "units_by_layer": (
+                list(self.units_by_layer) if self.units_by_layer is not None else None
+            ),
+            "trunk_codecs": (list(self.trunk_codecs) if self.trunk_codecs is not None else None),
+            "aux_codecs": (list(self.aux_codecs) if self.aux_codecs is not None else None),
+            "lm_head_codec": self.lm_head_codec,
+            "ple_bits": (int(self.ple_bits) if self.ple_bits is not None else None),
+            "kappa": {g: float(self.kappa[g]) for g in VALID_GROUPS},
+            "rho": float(self.rho),
+            "budget_caps": dict(self.caps),
+        }
+
+
+def _extract_layered_vector(
+    bank: CurveBank,
+    selected: Mapping[str, SiteOption],
+    kind: str,
+    extractor: Any,
+) -> tuple[Any, ...] | None:
+    sites = bank.sites_by_kind(kind)
+    if not sites:
+        return None
+    by_layer: dict[int, Any] = {}
+    for s in sites:
+        assert s.layer_idx is not None
+        val = extractor(selected[s.site_id])
+        if val is None:
+            return None
+        by_layer[int(s.layer_idx)] = val
+    if set(by_layer) != set(range(bank.n_layers)):
+        return None
+    return tuple(by_layer[l_idx] for l_idx in range(bank.n_layers))
+
+
+def _compute_plan_sha256(payload: Mapping[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _normalize_kappa(bank: CurveBank, kappa: Mapping[str, float] | None) -> dict[str, float]:
+    if kappa is None:
+        return {g: 1.0 for g in VALID_GROUPS}
+    _req(isinstance(kappa, Mapping), "kappa must be a mapping or None")
+    unknown_g = sorted(set(kappa) - set(VALID_GROUPS))
+    _req(not unknown_g, f"kappa has unknown group(s): {unknown_g}")
+    present_groups = {s.group for s in bank.sites}
+    out: dict[str, float] = {}
+    for g in VALID_GROUPS:
+        if g in kappa:
+            val = kappa[g]
+            _req(
+                _is_finite_num(val) and float(val) >= 0.0,
+                f"kappa[{g!r}] must be finite >= 0, got {val!r}",
+            )
+            out[g] = float(val)
+        else:
+            _req(
+                g not in present_groups,
+                f"kappa missing weight for group {g!r} present in CurveBank",
+            )
+            out[g] = 0.0
+    return out
+
+
+def plan(
+    bank: CurveBank,
+    budget: BudgetSpec,
+    *,
+    kappa: Mapping[str, float] | None = None,
+    rho: float = 0.0,
+    cell_bytes: int = DEFAULT_CELL_BYTES,
+) -> AllocationPlan:
+    """Solve unified joint allocation across all sites in `bank` under `budget` `(B, A, R)` caps."""
+    _req(isinstance(bank, CurveBank), "bank must be a CurveBank")
+    _req(isinstance(budget, BudgetSpec), "budget must be a BudgetSpec")
+    _req(
+        _is_int(cell_bytes) and cell_bytes >= 1, f"cell_bytes must be int >= 1, got {cell_bytes!r}"
+    )
+    _req(_is_finite_num(rho) and float(rho) >= 0.0, f"rho must be finite >= 0.0, got {rho!r}")
+
+    kappa_norm = _normalize_kappa(bank, kappa)
+    req_rho = float(rho)
+    site_weights, fisher_avail, rho_forced_zero = compute_site_weights(bank.sites, req_rho)
+    eff_rho = 0.0 if (rho_forced_zero or req_rho == 0.0) else req_rho
+
+    b_avail = int(budget.disk_budget_bytes) - int(bank.fixed_disk_bytes)
+    a_avail = (
+        int(budget.resident_cap_bytes) - int(bank.fixed_resident_bytes)
+        if budget.resident_cap_bytes is not None
+        else None
+    )
+    r_avail = (
+        int(budget.read_cap_bytes_per_tok) - int(bank.fixed_read_bytes_per_tok)
+        if budget.read_cap_bytes_per_tok is not None
+        else None
+    )
+    if b_avail < 0:
+        raise BudgetInfeasibleError(
+            f"disk_budget_bytes={budget.disk_budget_bytes} < fixed_disk_bytes={bank.fixed_disk_bytes}"
+        )
+    if a_avail is not None and a_avail < 0:
+        raise BudgetInfeasibleError(
+            f"resident_cap_bytes={budget.resident_cap_bytes} < fixed_resident_bytes={bank.fixed_resident_bytes}"
+        )
+    if r_avail is not None and r_avail < 0:
+        raise BudgetInfeasibleError(
+            f"read_cap_bytes_per_tok={budget.read_cap_bytes_per_tok} < fixed_read_bytes_per_tok={bank.fixed_read_bytes_per_tok}"
+        )
+
+    probs: list[_SiteProblem] = []
+    for s in bank.sites:
+        pruned = pareto_prune_options(
+            s.options,
+            include_resident=(a_avail is not None),
+            include_read=(r_avail is not None),
+        )
+        mult = kappa_norm[s.group] * site_weights[s.site_id]
+        probs.append(
+            _SiteProblem(
+                site=s,
+                options=pruned,
+                b=tuple(o.disk_bytes for o in pruned),
+                a=tuple(o.resident_bytes for o in pruned),
+                r=tuple(o.read_bytes_per_tok for o in pruned),
+                obj=tuple(mult * o.distortion for o in pruned),
+            )
+        )
+
+    min_b = sum(min(p.b) for p in probs)
+    if min_b > b_avail:
+        raise BudgetInfeasibleError(
+            f"disk budget infeasible: minimum disk bytes {bank.fixed_disk_bytes + min_b} "
+            f"> disk_budget_bytes={budget.disk_budget_bytes}"
+        )
+    if a_avail is not None:
+        min_a = sum(min(p.a) for p in probs)
+        if min_a > a_avail:
+            raise BudgetInfeasibleError(
+                f"resident cap infeasible: minimum resident bytes {bank.fixed_resident_bytes + min_a} "
+                f"> resident_cap_bytes={budget.resident_cap_bytes}"
+            )
+    if r_avail is not None:
+        min_r = sum(min(p.r) for p in probs)
+        if min_r > r_avail:
+            raise BudgetInfeasibleError(
+                f"read cap infeasible: minimum read bytes/tok {bank.fixed_read_bytes_per_tok + min_r} "
+                f"> read_cap_bytes_per_tok={budget.read_cap_bytes_per_tok}"
+            )
+
+    exact_cells = (b_avail - min_b) % cell_bytes == 0 and all(
+        (bv - min(p.b)) % cell_bytes == 0 for p in probs for bv in p.b
+    )
+
+    solver_mode = "exact_dp"
+    lam_a_out = 0.0
+    lam_r_out = 0.0
+    bb_nodes = 0
+
+    if a_avail is None and r_avail is None:
+        res_dp = _solve_1d_dp(probs, [p.obj for p in probs], b_avail, cell_bytes)
+        if res_dp is None:
+            raise BudgetInfeasibleError("disk DP found no feasible assignment")
+        best_cand = _eval_choices(probs, res_dp[0])
+        if not exact_cells:
+            best_cand = _polish_feasible(probs, best_cand, b_avail, None, None, allow_pairwise=True)
+        dual_lb = best_cand.obj if exact_cells else float(res_dp[1])
+        opt_cert = exact_cells
+    else:
+        feas, lb_cand, dual_lb, lam_a_out, lam_r_out = _solve_dual_and_repair(
+            probs, b_avail, a_avail, r_avail, cell_bytes
+        )
+        if feas is not None:
+            feas = _polish_feasible(probs, feas, b_avail, a_avail, r_avail, allow_pairwise=True)
+        if feas is not None and (feas.obj - dual_lb <= _OPT_TOL):
+            best_cand = feas
+            solver_mode = "exact_dp" if (lam_a_out == 0.0 and lam_r_out == 0.0) else "lagrangian_dp"
+            opt_cert = exact_cells
+        else:
+            solver_mode = "lagrangian_bb"
+            bb_best, bb_lb, bb_cert, bb_nodes = _bounded_branch_and_bound(
+                probs,
+                b_avail,
+                a_avail,
+                r_avail,
+                cell_bytes,
+                incumbent=feas,
+                root_lb_cand=lb_cand,
+                root_lb=dual_lb,
+                root_lam_a=lam_a_out,
+                root_lam_r=lam_r_out,
+            )
+            if bb_best is None:
+                raise BudgetInfeasibleError(f"no feasible assignment under caps {budget.to_dict()}")
+            best_cand = _polish_feasible(
+                probs, bb_best, b_avail, a_avail, r_avail, allow_pairwise=True
+            )
+            dual_lb = min(best_cand.obj, bb_lb)
+            opt_cert = bool(bb_cert and exact_cells)
+
+    if not _is_feasible(best_cand, b_avail, a_avail, r_avail):
+        raise BudgetInfeasibleError(
+            f"internal feasibility invariant violated under {budget.to_dict()}"
+        )
+
+    selected_opts: dict[str, SiteOption] = {}
+    selected_ids: dict[str, str] = {}
+    for p, idx in zip(probs, best_cand.choices, strict=True):
+        opt = p.options[idx]
+        selected_opts[p.site.site_id] = opt
+        selected_ids[p.site.site_id] = opt.option_id
+
+    units_vec = _extract_layered_vector(bank, selected_opts, "experts_l", lambda o: o.units)
+    trunk_vec = _extract_layered_vector(bank, selected_opts, "trunk_l", lambda o: o.codec)
+    aux_vec = _extract_layered_vector(bank, selected_opts, "aux_l", lambda o: o.codec)
+
+    lm_sites = bank.sites_by_kind("lm_head")
+    if lm_sites:
+        lm_head_codec = selected_opts[lm_sites[0].site_id].codec
+    elif bank.tied_embeddings:
+        emb_sites = bank.sites_by_kind("embed")
+        lm_head_codec = selected_opts[emb_sites[0].site_id].codec if emb_sites else None
+    else:
+        lm_head_codec = None
+
+    ple_sites = bank.sites_by_kind("ple")
+    ple_bits = selected_opts[ple_sites[0].site_id].ple_bits if ple_sites else None
+
+    tot_disk = int(bank.fixed_disk_bytes + best_cand.b)
+    tot_res = int(bank.fixed_resident_bytes + best_cand.a)
+    tot_read = int(bank.fixed_read_bytes_per_tok + best_cand.r)
+    eff_bpw = 8.0 * float(tot_disk) / float(bank.total_params)
+    caps_dict = budget.to_dict()
+
+    canon_for_hash: dict[str, Any] = {
+        "bank_sha256": bank.bank_sha256,
+        "model_id": bank.model_id,
+        "architecture": bank.architecture,
+        "n_layers": int(bank.n_layers),
+        "selected_options": {k: selected_ids[k] for k in sorted(selected_ids)},
+        "units_by_layer": (list(units_vec) if units_vec is not None else None),
+        "trunk_codecs": (list(trunk_vec) if trunk_vec is not None else None),
+        "aux_codecs": (list(aux_vec) if aux_vec is not None else None),
+        "lm_head_codec": lm_head_codec,
+        "ple_bits": (int(ple_bits) if ple_bits is not None else None),
+        "disk_bytes": tot_disk,
+        "resident_bytes": tot_res,
+        "read_bytes_per_tok": tot_read,
+        "objective": round(float(best_cand.obj), 12),
+        "kappa": {g: float(kappa_norm[g]) for g in VALID_GROUPS},
+        "rho": float(eff_rho),
+        "requested_rho": float(req_rho),
+        "fisher_available": bool(fisher_avail),
+        "rho_forced_zero": bool(rho_forced_zero),
+        "caps": caps_dict,
+        "cell_bytes": int(cell_bytes),
+    }
+    plan_sha = _compute_plan_sha256(canon_for_hash)
+
+    provenance = MappingProxyType(
+        {
+            "solver_mode": solver_mode,
+            "exact_cells": bool(exact_cells),
+            "optimality_certified": bool(opt_cert),
+            "dual_lower_bound": float(dual_lb),
+            "lambda_resident": float(lam_a_out),
+            "lambda_read": float(lam_r_out),
+            "bb_nodes": int(bb_nodes),
+            "bank_pruned_options": int(bank.pruned_option_count),
+        }
+    )
+
+    return AllocationPlan(
+        plan_sha256=plan_sha,
+        bank_sha256=bank.bank_sha256,
+        model_id=bank.model_id,
+        architecture=bank.architecture,
+        n_layers=bank.n_layers,
+        selected_options=MappingProxyType(dict(sorted(selected_ids.items()))),
+        units_by_layer=(tuple(int(u) for u in units_vec) if units_vec is not None else None),
+        trunk_codecs=(tuple(str(c) for c in trunk_vec) if trunk_vec is not None else None),
+        aux_codecs=(tuple(str(c) for c in aux_vec) if aux_vec is not None else None),
+        lm_head_codec=lm_head_codec,
+        ple_bits=(int(ple_bits) if ple_bits is not None else None),
+        disk_bytes=tot_disk,
+        resident_bytes=tot_res,
+        read_bytes_per_tok=tot_read,
+        effective_bpw=eff_bpw,
+        objective=float(best_cand.obj),
+        kappa=MappingProxyType(dict(kappa_norm)),
+        rho=eff_rho,
+        requested_rho=req_rho,
+        fisher_available=fisher_avail,
+        rho_forced_zero=rho_forced_zero,
+        caps=MappingProxyType(caps_dict),
+        cell_bytes=int(cell_bytes),
+        provenance=provenance,
+    )

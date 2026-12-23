@@ -504,13 +504,7 @@ def run_export_inprocess(
                 cfg,
                 embed_bits=int(embed_bits),
                 mtp_layer0_dense="stq_k6",
-                trunk_codec=policy.trunk_codec,
-                trunk_group_size=policy.trunk_group_size,
-                lm_head_codec=policy.lm_head_codec,
-                lm_head_group_size=policy.lm_head_group_size,
-                bf16_prefix_layers=policy.bf16_prefix_layers,
-                aux_codec=policy.aux_codec,
-                aux_group_size=policy.aux_group_size,
+                policy=policy,
             )
             man_path, man_obj = export.write_and_validate_checkpoint_manifest(
                 stage_out_p,
