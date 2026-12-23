@@ -13,39 +13,46 @@ from erallm_quant.config.guards import _req
 from .sites import Site, SiteOption
 
 _MAX_DP_CELLS = 2_000_000
-_REL_OPT_TOL = 1e-12
+_DUAL_CONV_REL_TOL = 1e-12
 _VALID_ROUNDING = ("ceil", "floor")
 
 
-def _opt_tol(scale: float) -> float:
-    """Scale-relative floating-point tolerance (`0.0` when `scale == 0.0`)."""
+def _dual_tol(scale: float) -> float:
+    """Scale-relative tolerance ONLY for dual-search convergence (never pruning/certification)."""
     s = abs(float(scale))
-    return _REL_OPT_TOL * s if (math.isfinite(s) and s > 0.0) else 0.0
+    return _DUAL_CONV_REL_TOL * s if (math.isfinite(s) and s > 0.0) else 0.0
 
 
-def _gap_within_tol(upper: float, lower: float) -> bool:
-    """Return True iff `upper - lower` is within scale-relative FP rounding tolerance."""
+def _dual_converged(upper: float, lower: float) -> bool:
+    """Approximate convergence test ONLY for stopping dual ascent early (never certifies optimality)."""
     if not (math.isfinite(upper) and math.isfinite(lower)):
         return False
-    return (upper - lower) <= _opt_tol(max(abs(upper), abs(lower)))
+    return (upper - lower) <= _dual_tol(max(abs(upper), abs(lower)))
+
+
+def _exact_certified(upper: float, lower: float) -> bool:
+    """Exact zero-tolerance optimality/pruning check (`lower >= upper`, strictly sound)."""
+    if not (math.isfinite(upper) and math.isfinite(lower)):
+        return False
+    return lower >= upper
 
 
 def _strictly_better(new_obj: float, cur_obj: float) -> bool:
-    """Return True iff `new_obj` improves on `cur_obj` beyond scale-relative FP noise."""
+    """Exact zero-tolerance improvement check (`new_obj < cur_obj`)."""
     if not math.isfinite(new_obj):
         return False
     if not math.isfinite(cur_obj):
         return True
-    return new_obj < cur_obj - _opt_tol(max(abs(new_obj), abs(cur_obj)))
+    return new_obj < cur_obj
 
 
 def _strictly_greater(new_val: float, cur_val: float) -> bool:
-    """Return True iff `new_val` exceeds `cur_val` beyond scale-relative FP noise."""
+    """Scale-relative dual ascent progress check (used only to track subgradient step progress)."""
     if not math.isfinite(new_val):
         return False
     if not math.isfinite(cur_val):
         return True
-    return new_val > cur_val + _opt_tol(max(abs(new_val), abs(cur_val)))
+    return new_val > cur_val + _dual_tol(max(abs(new_val), abs(cur_val)))
 
 
 @dataclass(frozen=True)
@@ -71,13 +78,13 @@ def _eval_choices(probs: Sequence[_SiteProblem], choices: Sequence[int]) -> _Can
     tb = 0
     ta = 0
     tr = 0
-    tobj = 0.0
+    objs: list[float] = []
     for p, idx in zip(probs, choices, strict=True):
         tb += p.b[idx]
         ta += p.a[idx]
         tr += p.r[idx]
-        tobj += p.obj[idx]
-    return _Candidate(choices=tuple(int(c) for c in choices), b=tb, a=ta, r=tr, obj=tobj)
+        objs.append(p.obj[idx])
+    return _Candidate(choices=tuple(int(c) for c in choices), b=tb, a=ta, r=tr, obj=math.fsum(objs))
 
 
 def _is_feasible(cand: _Candidate, b_cap: int, a_cap: int | None, r_cap: int | None) -> bool:
@@ -264,12 +271,13 @@ def _lagrangian_dp(
         return None
     choices, _dp_val = res
     cand = _eval_choices(probs, choices)
-    # Exact integer (cand.a - a_cap) / (cand.r - r_cap) prevents float64 cancellation on GiB caps.
-    dual_lb = cand.obj
-    if a_cap is not None:
-        dual_lb += lam_a * float(cand.a - a_cap)
-    if r_cap is not None:
-        dual_lb += lam_r * float(cand.r - r_cap)
+    # Exact integer (cand.a - a_cap) / (cand.r - r_cap) + fsum prevents float64 cancellation.
+    terms: list[float] = [cand.obj]
+    if a_cap is not None and lam_a != 0.0:
+        terms.append(lam_a * float(cand.a - a_cap))
+    if r_cap is not None and lam_r != 0.0:
+        terms.append(lam_r * float(cand.r - r_cap))
+    dual_lb = math.fsum(terms)
     return cand, dual_lb
 
 
@@ -337,15 +345,13 @@ def _polish_feasible(
     cur = start
     n_sites = len(probs)
 
-    while True:
+    max_single_iters = sum(len(al) for al in allowed_by_site) + 16
+    for _ in range(max_single_iters):
         best_single: tuple[float, int, int, _Candidate] | None = None
         for i, p in enumerate(probs):
             cur_k = cur.choices[i]
             for k in allowed_by_site[i]:
                 if k == cur_k:
-                    continue
-                nobj = cur.obj - p.obj[cur_k] + p.obj[k]
-                if not _strictly_better(nobj, cur.obj):
                     continue
                 nb = cur.b - p.b[cur_k] + p.b[k]
                 if nb > b_cap:
@@ -356,14 +362,11 @@ def _polish_feasible(
                 nr = cur.r - p.r[cur_k] + p.r[k]
                 if r_cap is not None and nr > r_cap:
                     continue
-                nc = _Candidate(
-                    choices=(*cur.choices[:i], k, *cur.choices[i + 1 :]),
-                    b=nb,
-                    a=na,
-                    r=nr,
-                    obj=nobj,
-                )
-                key = (nobj, i, k, nc)
+                new_ch = (*cur.choices[:i], k, *cur.choices[i + 1 :])
+                nc = _eval_choices(probs, new_ch)
+                if not _strictly_better(nc.obj, cur.obj):
+                    continue
+                key = (nc.obj, i, k, nc)
                 if best_single is None or key[:3] < best_single[:3]:
                     best_single = key
         if best_single is None:
@@ -385,7 +388,7 @@ def _polish_feasible(
                 da = p.a[k] - p.a[ck]
                 dr = p.r[k] - p.r[ck]
                 do = p.obj[k] - p.obj[ck]
-                if do < -_opt_tol(max(abs(p.obj[k]), abs(p.obj[ck]), abs(cur.obj))):
+                if do < 0.0:
                     ups.append((i, k, db, da, dr, do))
                 elif db < 0 or da < 0 or dr < 0:
                     downs.append((i, k, db, da, dr, do))
@@ -394,27 +397,27 @@ def _polish_feasible(
         ups.sort(key=lambda t: (t[5], t[0], t[1]))
         downs.sort(key=lambda t: (t[5], t[0], t[1]))
 
-        best_swap: tuple[float, int, int, int, int] | None = None
+        best_swap: tuple[float, int, int, int, int, _Candidate] | None = None
         for i, ki, dbi, dai, dri, doi in ups[:64]:
             for j, kj, dbj, daj, drj, doj in downs[:64]:
                 if i == j:
                     continue
-                do_tot = doi + doj
-                swap_tol = _opt_tol(max(abs(cur.obj), abs(cur.obj + do_tot)))
-                if do_tot >= -swap_tol or cur.b + dbi + dbj > b_cap:
+                if doi + doj >= 0.0 or cur.b + dbi + dbj > b_cap:
                     continue
                 if a_cap is not None and cur.a + dai + daj > a_cap:
                     continue
                 if r_cap is not None and cur.r + dri + drj > r_cap:
                     continue
-                key = (do_tot, i, ki, j, kj)
-                if best_swap is None or key < best_swap:
+                new_ch = list(cur.choices)
+                new_ch[i] = ki
+                new_ch[j] = kj
+                nc = _eval_choices(probs, new_ch)
+                if not _strictly_better(nc.obj, cur.obj):
+                    continue
+                key = (nc.obj, i, ki, j, kj, nc)
+                if best_swap is None or key[:5] < best_swap[:5]:
                     best_swap = key
         if best_swap is None:
             break
-        _, i, ki, j, kj = best_swap
-        new_ch = list(cur.choices)
-        new_ch[i] = ki
-        new_ch[j] = kj
-        cur = _eval_choices(probs, new_ch)
+        cur = best_swap[5]
     return cur

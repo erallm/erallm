@@ -109,6 +109,97 @@ def test_r3_p1_translation_invariance_with_constant_shift() -> None:
             assert res_tight.provenance["optimality_certified"] is False
 
 
+def test_r4_p1_infeasible_min_option_and_exact_certification_soundness() -> None:
+    """Round 4 [P1]: infeasible min-distortion option and tight-gap non-zero optimum never falsely certify."""
+    kappa = {"ple": 0.0, "lm_head": 0.0, "dense": 1.0, "experts": 0.0}
+    base_sites = _tiny_scale_counterexample_bank(shift=0.0).sites
+
+    # 4a. Astra's exact R4 counterexample: 4th site has (0, 5.0) and infeasible (5, 0.0) under disk budget 4.
+    site4_infeas = Site(
+        "trunk_L03",
+        "trunk_l",
+        "dense",
+        (
+            SiteOption("lo", "dense", 0, 0, 0, 5.0, {"codec": "affine"}),
+            SiteOption("hi", "dense", 5, 5, 5, 0.0, {"codec": "raw"}),
+        ),
+        layer_idx=3,
+    )
+    bank_infeas = CurveBank(
+        "synth/r4-infeas-min", "synth_dense", 4, 1000, (*base_sites, site4_infeas)
+    )
+    res_exact = plan(bank_infeas, BudgetSpec(disk_budget_bytes=4), kappa=kappa, cell_bytes=1)
+    res_coarse = plan(bank_infeas, BudgetSpec(disk_budget_bytes=4), kappa=kappa, cell_bytes=10)
+    expected_obj = 5.0 + 3.5e-12
+    assert res_exact.objective == pytest.approx(expected_obj, rel=0.0, abs=1e-15)
+    assert res_coarse.objective == pytest.approx(expected_obj, rel=0.0, abs=1e-15)
+    assert res_coarse.provenance["optimality_certified"] is True
+    assert res_coarse.provenance["dual_lower_bound"] <= expected_obj + 1e-15
+
+    # 4b. Even harder: 4th site has individually feasible (4, 0.0) and (0, 5.0), PLUS 5th site forces b=1
+    # via disk budget 5 and resident cap 4, OR site 4 has (0, 5.0) and (4, 4.999999999999) so min-shift
+    # leaves residual 5.0-magnitude optimum with 0.5e-12 gap; zero-tolerance pruning still stays exact!
+    site4_tight = Site(
+        "trunk_L03",
+        "trunk_l",
+        "dense",
+        (
+            SiteOption("lo", "dense", 0, 0, 0, 5.0, {"codec": "affine"}),
+            SiteOption("hi", "dense", 4, 5, 5, 0.0, {"codec": "raw"}),
+        ),
+        layer_idx=3,
+    )
+    bank_joint = CurveBank("synth/r4-joint-min", "synth_dense", 4, 1000, (*base_sites, site4_tight))
+    # Resident cap 4 prunes (4,5,5) directly; also test resident cap 5 with site4=(4,4,0) and site0..2 needing b=4
+    res_j = plan(
+        bank_joint,
+        BudgetSpec(disk_budget_bytes=4, resident_cap_bytes=4),
+        kappa=kappa,
+        cell_bytes=10,
+    )
+    assert res_j.objective == pytest.approx(expected_obj, rel=0.0, abs=1e-15)
+    assert res_j.provenance["optimality_certified"] is True
+    assert res_j.provenance["dual_lower_bound"] <= expected_obj + 1e-15
+
+    # 4c. Non-pre-prunable case: 4th site option (5, 0.0) is individually feasible under budget 6,
+    # while site5 has (0, 10.0) vs (2, 0.0) so (5 + 2 = 7 > 6) cannot coexist; exact optimum takes
+    # site5=hi (2) + site0..1=hi (4) + site4=lo (5.0) + site2=lo (3.5e-12) = 5.0 + 3.5e-12 even though
+    # site4's (5, 0.0) survives feasibility pre-pruning!
+    site4_surv = Site(
+        "trunk_L03",
+        "trunk_l",
+        "dense",
+        (
+            SiteOption("lo", "dense", 0, 0, 0, 5.0, {"codec": "affine"}),
+            SiteOption("hi", "dense", 5, 5, 5, 0.0, {"codec": "raw"}),
+        ),
+        layer_idx=3,
+    )
+    site5_anchor = Site(
+        "trunk_L04",
+        "trunk_l",
+        "dense",
+        (
+            SiteOption("lo", "dense", 0, 0, 0, 10.0, {"codec": "affine"}),
+            SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+        ),
+        layer_idx=4,
+    )
+    bank_surv = CurveBank(
+        "synth/r4-surv-min", "synth_dense", 5, 1000, (*base_sites, site4_surv, site5_anchor)
+    )
+    res_s = plan(bank_surv, BudgetSpec(disk_budget_bytes=6), kappa=kappa, cell_bytes=10)
+    assert res_s.objective == pytest.approx(expected_obj, rel=0.0, abs=1e-15)
+    assert res_s.provenance["optimality_certified"] is True
+    assert res_s.provenance["dual_lower_bound"] <= expected_obj + 1e-15
+    res_s_tight = plan(
+        bank_surv, BudgetSpec(disk_budget_bytes=6), kappa=kappa, cell_bytes=10, max_bb_dp_calls=1
+    )
+    assert res_s_tight.provenance["dual_lower_bound"] <= expected_obj + 1e-15
+    if res_s_tight.objective > expected_obj + 1e-15:
+        assert res_s_tight.provenance["optimality_certified"] is False
+
+
 def test_r2_p1_embed_group_size_propagated_and_fail_closed(tmp_path: Path) -> None:
     """Round 2 [P1]: affine embed group_size=128 propagates into plan/policy and fails closed at export."""
     emb_site = Site(

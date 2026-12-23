@@ -16,7 +16,7 @@ from ._bb import _bounded_branch_and_bound, _solve_dual_and_repair
 from ._dp import (
     _Candidate,
     _eval_choices,
-    _gap_within_tol,
+    _exact_certified,
     _greedy_repair,
     _is_feasible,
     _polish_feasible,
@@ -345,14 +345,79 @@ def plan(
             f"read_cap_bytes_per_tok={budget.read_cap_bytes_per_tok} < fixed_read_bytes_per_tok={bank.fixed_read_bytes_per_tok}"
         )
 
-    probs: list[_SiteProblem] = []
-    const_obj_shift = 0.0
-    for s in bank.sites:
-        pruned = pareto_prune_options(
+    pruned_by_site: list[tuple[SiteOption, ...]] = [
+        pareto_prune_options(
             s.options,
             include_resident=(a_avail is not None),
             include_read=(r_avail is not None),
         )
+        for s in bank.sites
+    ]
+    # Exact iterative feasibility pre-pruning before min-objective shifting: an option exceeding
+    # cap minus minimum footprint of all other sites can never belong to any feasible assignment.
+    while True:
+        min_b_each = [min(o.disk_bytes for o in opts) for opts in pruned_by_site]
+        min_b_tot = sum(min_b_each)
+        if min_b_tot > b_avail:
+            raise BudgetInfeasibleError(
+                f"disk budget infeasible: minimum disk bytes {bank.fixed_disk_bytes + min_b_tot} "
+                f"> disk_budget_bytes={budget.disk_budget_bytes}"
+            )
+        min_a_each = (
+            [min(o.resident_bytes for o in opts) for opts in pruned_by_site]
+            if a_avail is not None
+            else None
+        )
+        min_a_tot = sum(min_a_each) if min_a_each is not None else 0
+        if a_avail is not None and min_a_tot > a_avail:
+            raise BudgetInfeasibleError(
+                f"resident cap infeasible: minimum resident bytes {bank.fixed_resident_bytes + min_a_tot} "
+                f"> resident_cap_bytes={budget.resident_cap_bytes}"
+            )
+        min_r_each = (
+            [min(o.read_bytes_per_tok for o in opts) for opts in pruned_by_site]
+            if r_avail is not None
+            else None
+        )
+        min_r_tot = sum(min_r_each) if min_r_each is not None else 0
+        if r_avail is not None and min_r_tot > r_avail:
+            raise BudgetInfeasibleError(
+                f"read cap infeasible: minimum read bytes/tok {bank.fixed_read_bytes_per_tok + min_r_tot} "
+                f"> read_cap_bytes_per_tok={budget.read_cap_bytes_per_tok}"
+            )
+        changed = False
+        for i, opts in enumerate(pruned_by_site):
+            b_lim = b_avail - (min_b_tot - min_b_each[i])
+            a_lim = (
+                (a_avail - (min_a_tot - min_a_each[i]))
+                if (a_avail is not None and min_a_each is not None)
+                else None
+            )
+            r_lim = (
+                (r_avail - (min_r_tot - min_r_each[i]))
+                if (r_avail is not None and min_r_each is not None)
+                else None
+            )
+            kept = tuple(
+                o
+                for o in opts
+                if o.disk_bytes <= b_lim
+                and (a_lim is None or o.resident_bytes <= a_lim)
+                and (r_lim is None or o.read_bytes_per_tok <= r_lim)
+            )
+            if not kept:
+                raise BudgetInfeasibleError(
+                    f"site {bank.sites[i].site_id!r} has no feasible option under caps {budget.to_dict()}"
+                )
+            if len(kept) < len(opts):
+                pruned_by_site[i] = kept
+                changed = True
+        if not changed:
+            break
+
+    probs: list[_SiteProblem] = []
+    const_obj_shift = 0.0
+    for s, pruned in zip(bank.sites, pruned_by_site, strict=True):
         mult = kappa_norm[s.group] * site_weights[s.site_id]
         raw_objs = tuple(mult * o.distortion for o in pruned)
         site_min_obj = min(raw_objs)
@@ -442,7 +507,7 @@ def plan(
                     probs, best_cand, b_avail, None, None, allow_pairwise=True
                 )
                 dual_lb = min(best_cand.obj, dual_lb)
-                if _gap_within_tol(best_cand.obj, dual_lb):
+                if _exact_certified(best_cand.obj, dual_lb):
                     opt_cert = True
                 elif (max_bb_dp_calls is not None and max_bb_dp_calls <= 0) or (
                     max_bb_dp_calls is None and len(probs) > 24
@@ -487,7 +552,7 @@ def plan(
         lam_r_out = dual_res.lam_r
         if feas is not None:
             feas = _polish_feasible(probs, feas, b_avail, a_avail, r_avail, allow_pairwise=True)
-        if feas is not None and _gap_within_tol(feas.obj, dual_lb):
+        if feas is not None and _exact_certified(feas.obj, dual_lb):
             best_cand = feas
             dual_lb = min(best_cand.obj, dual_lb)
             solver_mode = "exact_dp" if (lam_a_out == 0.0 and lam_r_out == 0.0) else "lagrangian_dp"

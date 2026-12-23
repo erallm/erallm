@@ -499,7 +499,7 @@ def test_f5_bb_exhaustion_preserves_siblings_and_distinguishes_infeasibility() -
     exh_bank = CurveBank(
         "synth/exh-hidden-feas",
         "synth_dense",
-        2,
+        3,
         100,
         tuple(
             Site(
@@ -507,21 +507,21 @@ def test_f5_bb_exhaustion_preserves_siblings_and_distinguishes_infeasibility() -
                 "trunk_l",
                 "dense",
                 (
-                    SiteOption("hi_r", "dense", 0, 0, 10, 0.0, {"codec": "trellis-w15"}),
-                    SiteOption("hi_a", "dense", 0, 10, 0, 0.1, {"codec": "affine"}),
+                    SiteOption("hi_r", "dense", 0, 0, 5, 0.0, {"codec": "trellis-w15"}),
+                    SiteOption("hi_a", "dense", 0, 5, 0, 0.1, {"codec": "affine"}),
                     SiteOption("feas", "dense", 0, 2, 2, 1.0, {"codec": "raw"}),
                 ),
                 layer_idx=i,
             )
-            for i in range(2)
+            for i in range(3)
         ),
     )
-    exh_bud = BudgetSpec(disk_budget_bytes=0, resident_cap_bytes=5, read_cap_bytes_per_tok=5)
+    exh_bud = BudgetSpec(disk_budget_bytes=0, resident_cap_bytes=6, read_cap_bytes_per_tok=6)
     exh_probs = _probs_of(exh_bank)
     forced_empty_dual = planner_bb._DualResult(
         best_feas=None,
-        lb_cand=planner_dp._eval_choices(exh_probs, (1, 1)),
-        lower_bound=0.2,
+        lb_cand=planner_dp._eval_choices(exh_probs, (1, 1, 1)),
+        lower_bound=0.3,
         lam_a=0.0,
         lam_r=0.0,
         proven_infeasible=False,
@@ -536,7 +536,7 @@ def test_f5_bb_exhaustion_preserves_siblings_and_distinguishes_infeasibility() -
         plan(exh_bank, exh_bud, rho=0.0, cell_bytes=1, max_bb_dp_calls=1)
 
     res_exh_ok = plan(exh_bank, exh_bud, rho=0.0, cell_bytes=1)
-    assert res_exh_ok.objective == pytest.approx(2.0, abs=1e-10)
+    assert res_exh_ok.objective == pytest.approx(3.0, abs=1e-10)
     assert res_exh_ok.provenance["optimality_certified"] is True
 
     # Also verify unmocked plan() on a real 35-node B&B problem with max_bb_dp_calls=2 returns

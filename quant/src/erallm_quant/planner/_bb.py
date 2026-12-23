@@ -9,12 +9,13 @@ from dataclasses import dataclass
 
 from ._dp import (
     _Candidate,
+    _dual_converged,
+    _dual_tol,
     _eval_choices,
-    _gap_within_tol,
+    _exact_certified,
     _greedy_repair,
     _is_feasible,
     _lagrangian_dp,
-    _opt_tol,
     _SiteProblem,
     _solve_1d_dp,
     _strictly_better,
@@ -218,13 +219,13 @@ def _solve_dual_and_repair(
         if (
             c0.r > r_cap
             and _can_call()
-            and (best_feas is None or not _gap_within_tol(best_feas.obj, best_lb))
+            and (best_feas is None or not _dual_converged(best_feas.obj, best_lb))
         ):
             _bisect_single_multiplier(
                 _record, r_cap, c0.r, obj_span, is_resident=False, max_iters=min(20, max_iters)
             )
 
-        if _can_call() and (best_feas is None or not _gap_within_tol(best_feas.obj, best_lb)):
+        if _can_call() and (best_feas is None or not _dual_converged(best_feas.obj, best_lb)):
             la = max(best_la, 0.0)
             lr = max(best_lr, 0.0)
             scale_a = 1.0 / float(max(1, a_cap))
@@ -260,7 +261,7 @@ def _solve_dual_and_repair(
                     best_feas.obj if best_feas is not None else (best_lb + obj_span / float(it + 1))
                 )
                 gap_floor = max(
-                    _opt_tol(max(abs(target_ub), abs(best_lb), obj_span)),
+                    _dual_tol(max(abs(target_ub), abs(best_lb), obj_span)),
                     1e-30 * obj_span,
                 )
                 gap_est = max(gap_floor, target_ub - best_lb)
@@ -271,7 +272,7 @@ def _solve_dual_and_repair(
     if (
         (not exact_cells)
         and _can_call()
-        and (best_feas is None or not _gap_within_tol(best_feas.obj, best_lb))
+        and (best_feas is None or not _exact_certified(best_feas.obj, best_lb))
     ):
         dp_calls += 1
         primal_out = _lagrangian_dp(
@@ -427,7 +428,7 @@ def _bounded_branch_and_bound(
         if dp_calls >= eff_max_dp_calls:
             break
         node_lb, _, b_items, lb_cand, lam_a, lam_r = heapq.heappop(heap)
-        if best is not None and _gap_within_tol(best.obj, node_lb):
+        if best is not None and _exact_certified(best.obj, node_lb):
             return _BBResult(
                 best=best,
                 lower_bound=min(best.obj, node_lb),
@@ -491,7 +492,7 @@ def _bounded_branch_and_bound(
                 best is None or _strictly_better(c_lb_cand.obj, best.obj)
             ):
                 best = c_lb_cand
-            if best is not None and _gap_within_tol(best.obj, c_lb):
+            if best is not None and _exact_certified(best.obj, c_lb):
                 continue
 
             if child_dual_iters > 0 and dp_calls < eff_max_dp_calls:
@@ -525,7 +526,7 @@ def _bounded_branch_and_bound(
                     c_la = dual_res.lam_a
                     c_lr = dual_res.lam_r
                     recorded_lbs.append(c_lb)
-                if best is not None and _gap_within_tol(best.obj, c_lb):
+                if best is not None and _exact_certified(best.obj, c_lb):
                     continue
 
             heapq.heappush(
