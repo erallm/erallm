@@ -200,6 +200,109 @@ def test_r4_p1_infeasible_min_option_and_exact_certification_soundness() -> None
         assert res_s_tight.provenance["optimality_certified"] is False
 
 
+def test_r5_p1_float64_absorption_exact_dp_and_extreme_dynamic_range() -> None:
+    """Round 5 [P1]: DP never loses sub-ULP increments (5.0 + 4e-16) or falsely certifies rounded sums."""
+    kappa = {"ple": 0.0, "lm_head": 0.0, "dense": 1.0, "experts": 0.0}
+    # 5a. Astra's exact R5 counterexample: [(128, 5.0), (128, 10.0)] + [(1, 4e-16)]*128, budget 192, cell 1.
+    pairs = [(128, 5.0), (128, 10.0)] + [(1, 4e-16)] * 128
+    sites = tuple(
+        Site(
+            f"trunk_L{i:03d}",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, d, {"codec": "affine"}),
+                SiteOption("hi", "dense", b, b, b, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=i,
+        )
+        for i, (b, d) in enumerate(pairs)
+    )
+    bank = CurveBank("synth/r5-f64-absorb", "synth_dense", len(pairs), 10000, sites)
+    res = plan(bank, BudgetSpec(disk_budget_bytes=192), kappa=kappa, cell_bytes=1)
+    # Exact optimum upgrades site 1 (128 bytes, saves 10.0) + 64 of the 1-byte sites (saves 64*4e-16),
+    # leaving site 0 (5.0) + 64 remaining 1-byte sites (64*4e-16) = 5.0 + 2.56e-14.
+    expected_obj = 5.0 + 64 * 4e-16
+    assert res.disk_bytes == 192
+    assert res.selected_options["trunk_L000"] == "lo"
+    assert res.selected_options["trunk_L001"] == "hi"
+    assert (
+        sum(1 for i in range(2, len(pairs)) if res.selected_options[f"trunk_L{i:03d}"] == "hi")
+        == 64
+    )
+    assert res.objective == pytest.approx(expected_obj, rel=0.0, abs=1e-16)
+    assert res.objective < 5.00000000000003
+    assert res.provenance["optimality_certified"] is True
+    assert res.provenance["dual_lower_bound"] <= res.objective
+
+    # 5b. Extreme dynamic range (>106 bits: 1e20 + 1e-20) exercises exact dyadic integer DP fallback!
+    ext_pairs = [(4, 1e20), (4, 2e20)] + [(1, 1e-20)] * 4
+    ext_sites = tuple(
+        Site(
+            f"trunk_L{i:02d}",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, d, {"codec": "affine"}),
+                SiteOption("hi", "dense", b, b, b, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=i,
+        )
+        for i, (b, d) in enumerate(ext_pairs)
+    )
+    bank_ext = CurveBank("synth/r5-ext-range", "synth_dense", len(ext_pairs), 1000, ext_sites)
+    res_ext = plan(bank_ext, BudgetSpec(disk_budget_bytes=6), kappa=kappa, cell_bytes=1)
+    assert res_ext.selected_options["trunk_L00"] == "lo"
+    assert res_ext.selected_options["trunk_L01"] == "hi"
+    assert sum(1 for i in range(2, 6) if res_ext.selected_options[f"trunk_L{i:02d}"] == "hi") == 2
+    assert res_ext.provenance["optimality_certified"] is True
+    assert res_ext.provenance["dual_lower_bound"] <= res_ext.objective
+
+    # 5c. Sub-0.5-ULP tie in float64 (5.0 + 2e-16 vs 5.0 + 3e-16 both round to 5.0) + non-exact shift (1e-17, 5.0):
+    #     exact Fraction comparisons inside B&B/DP pick the true optimum and never falsely certify the worse choice.
+    subulp_sites = (
+        Site(
+            "trunk_L00",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 5.0, {"codec": "affine"}),
+                SiteOption("hi", "dense", 5, 5, 5, 1e-17, {"codec": "raw"}),
+            ),
+            layer_idx=0,
+        ),
+        Site(
+            "trunk_L01",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 2e-16, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=1,
+        ),
+        Site(
+            "trunk_L02",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 3e-16, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=2,
+        ),
+    )
+    bank_subulp = CurveBank("synth/r5-subulp-shift", "synth_dense", 3, 1000, subulp_sites)
+    for cb in (1, 10):
+        res_u = plan(bank_subulp, BudgetSpec(disk_budget_bytes=2), kappa=kappa, cell_bytes=cb)
+        # Budget 2 forces L00="lo" (5.0) and upgrades L02 (saves 3e-16) over L01 (saves 2e-16)!
+        assert res_u.selected_options["trunk_L00"] == "lo"
+        assert res_u.selected_options["trunk_L01"] == "lo"
+        assert res_u.selected_options["trunk_L02"] == "hi"
+        assert res_u.provenance["optimality_certified"] is True
+        assert res_u.provenance["dual_lower_bound"] <= res_u.objective
+
+
 def test_r2_p1_embed_group_size_propagated_and_fail_closed(tmp_path: Path) -> None:
     """Round 2 [P1]: affine embed group_size=128 propagates into plan/policy and fails closed at export."""
     emb_site = Site(

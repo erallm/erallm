@@ -7,6 +7,7 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from fractions import Fraction
 from types import MappingProxyType
 from typing import Any
 
@@ -17,12 +18,14 @@ from ._dp import (
     _Candidate,
     _eval_choices,
     _exact_certified,
-    _greedy_repair,
+    _ExactBound,
+    _floor_fraction_to_float,
     _is_feasible,
-    _polish_feasible,
     _SiteProblem,
     _solve_1d_dp,
+    _to_exact_bound,
 )
+from ._primal import _greedy_repair, _polish_feasible
 from .bank import CurveBank, pareto_prune_options
 from .sites import VALID_GROUPS, SiteOption, compute_site_weights
 
@@ -416,12 +419,20 @@ def plan(
             break
 
     probs: list[_SiteProblem] = []
-    const_obj_shift = 0.0
+    site_shifts: list[float] = []
     for s, pruned in zip(bank.sites, pruned_by_site, strict=True):
         mult = kappa_norm[s.group] * site_weights[s.site_id]
         raw_objs = tuple(mult * o.distortion for o in pruned)
         site_min_obj = min(raw_objs)
-        const_obj_shift += site_min_obj
+        if site_min_obj != 0.0 and all(
+            Fraction(v - site_min_obj) == Fraction(v) - Fraction(site_min_obj) for v in raw_objs
+        ):
+            shift_i = site_min_obj
+            shifted_objs = tuple(v - site_min_obj for v in raw_objs)
+        else:
+            shift_i = 0.0
+            shifted_objs = raw_objs
+        site_shifts.append(shift_i)
         probs.append(
             _SiteProblem(
                 site=s,
@@ -429,9 +440,10 @@ def plan(
                 b=tuple(o.disk_bytes for o in pruned),
                 a=tuple(o.resident_bytes for o in pruned),
                 r=tuple(o.read_bytes_per_tok for o in pruned),
-                obj=tuple(v - site_min_obj for v in raw_objs),
+                obj=shifted_objs,
             )
         )
+    const_shift_frac = sum((Fraction(v) for v in site_shifts), Fraction(0))
 
     min_b = sum(min(p.b) for p in probs)
     if min_b > b_avail:
@@ -465,28 +477,39 @@ def plan(
     bb_open_nodes = 0
     bb_exhausted = False
 
+    dual_lb: _ExactBound
     if a_avail is None and r_avail is None:
         if exact_cells:
             res_dp = _solve_1d_dp(
-                probs, [p.obj for p in probs], b_avail, cell_bytes, rounding="ceil"
+                probs,
+                [p.obj for p in probs],
+                b_avail,
+                cell_bytes,
+                rounding="ceil",
+                exact_int_cell_limit=60_000,
             )
             if res_dp is None:
                 raise BudgetInfeasibleError("disk DP found no feasible assignment")
             best_cand = _eval_choices(probs, res_dp[0])
-            dual_lb = best_cand.obj
-            opt_cert = True
+            dual_lb = min(best_cand.exact_obj, res_dp[1])
+            opt_cert = _exact_certified(best_cand.exact_obj, dual_lb)
         else:
             res_lb = _solve_1d_dp(
-                probs, [p.obj for p in probs], b_avail, cell_bytes, rounding="floor"
+                probs,
+                [p.obj for p in probs],
+                b_avail,
+                cell_bytes,
+                rounding="floor",
+                exact_int_cell_limit=60_000,
             )
             if res_lb is None:
                 raise BudgetInfeasibleError("disk DP found no feasible assignment")
             lb_cand = _eval_choices(probs, res_lb[0])
-            dual_lb = lb_cand.obj
+            dual_lb = res_lb[1]
             if _is_feasible(lb_cand, b_avail, None, None):
                 best_cand = lb_cand
-                dual_lb = best_cand.obj
-                opt_cert = True
+                dual_lb = min(best_cand.exact_obj, res_lb[1])
+                opt_cert = _exact_certified(best_cand.exact_obj, dual_lb)
             else:
                 primal_cands: list[_Candidate] = []
                 res_primal = _solve_1d_dp(
@@ -502,12 +525,12 @@ def plan(
                         min(range(len(p.options)), key=lambda k: (p.b[k], p.obj[k])) for p in probs
                     ]
                     primal_cands.append(_eval_choices(probs, min_ch))
-                best_cand = min(primal_cands, key=lambda c: (c.obj, c.b, c.choices))
+                best_cand = min(primal_cands, key=lambda c: (c.exact_obj, c.b, c.choices))
                 best_cand = _polish_feasible(
                     probs, best_cand, b_avail, None, None, allow_pairwise=True
                 )
-                dual_lb = min(best_cand.obj, dual_lb)
-                if _exact_certified(best_cand.obj, dual_lb):
+                dual_lb = min(best_cand.exact_obj, dual_lb)
+                if _exact_certified(best_cand.exact_obj, dual_lb):
                     opt_cert = True
                 elif (max_bb_dp_calls is not None and max_bb_dp_calls <= 0) or (
                     max_bb_dp_calls is None and len(probs) > 24
@@ -537,7 +560,7 @@ def plan(
                         best_cand = _polish_feasible(
                             probs, bb_res.best, b_avail, None, None, allow_pairwise=True
                         )
-                    dual_lb = min(best_cand.obj, bb_res.lower_bound)
+                    dual_lb = min(best_cand.exact_obj, bb_res.lower_bound)
                     opt_cert = bool(bb_res.proven_optimal and bb_res.open_nodes == 0)
     else:
         dual_res = _solve_dual_and_repair(
@@ -552,9 +575,9 @@ def plan(
         lam_r_out = dual_res.lam_r
         if feas is not None:
             feas = _polish_feasible(probs, feas, b_avail, a_avail, r_avail, allow_pairwise=True)
-        if feas is not None and _exact_certified(feas.obj, dual_lb):
+        if feas is not None and _exact_certified(feas.exact_obj, dual_lb):
             best_cand = feas
-            dual_lb = min(best_cand.obj, dual_lb)
+            dual_lb = min(best_cand.exact_obj, dual_lb)
             solver_mode = "exact_dp" if (lam_a_out == 0.0 and lam_r_out == 0.0) else "lagrangian_dp"
             opt_cert = True
         else:
@@ -588,7 +611,7 @@ def plan(
             best_cand = _polish_feasible(
                 probs, bb_res.best, b_avail, a_avail, r_avail, allow_pairwise=True
             )
-            dual_lb = min(best_cand.obj, bb_res.lower_bound)
+            dual_lb = min(best_cand.exact_obj, bb_res.lower_bound)
             opt_cert = bool(bb_res.proven_optimal and bb_res.open_nodes == 0)
 
     if not _is_feasible(best_cand, b_avail, a_avail, r_avail):
@@ -659,8 +682,14 @@ def plan(
     tot_disk = int(bank.fixed_disk_bytes + best_cand.b)
     tot_res = int(bank.fixed_resident_bytes + best_cand.a)
     tot_read = int(bank.fixed_read_bytes_per_tok + best_cand.r)
-    tot_obj = float(const_obj_shift + best_cand.obj)
-    reported_dual_lb = min(tot_obj, float(const_obj_shift + dual_lb))
+    tot_obj_frac = const_shift_frac + best_cand.exact_obj
+    tot_obj = float(tot_obj_frac)
+    dual_lb_ex = _to_exact_bound(dual_lb)
+    if isinstance(dual_lb_ex, Fraction):
+        reported_lb_frac = min(tot_obj_frac, const_shift_frac + dual_lb_ex)
+    else:
+        reported_lb_frac = const_shift_frac
+    reported_dual_lb = min(tot_obj, _floor_fraction_to_float(reported_lb_frac))
     eff_bpw = 8.0 * float(tot_disk) / float(bank.total_params)
     caps_dict = budget.to_dict()
 
