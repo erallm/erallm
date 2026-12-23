@@ -709,8 +709,7 @@ def plan(
         reported_lb_frac = const_shift_frac
     if weight_rel_err > 0:
         reported_lb_frac = max(Fraction(0), reported_lb_frac - weight_rel_err * max_raw_tot)
-        if tot_obj_frac > 0:
-            opt_cert = False
+        opt_cert = False
     reported_dual_lb = min(tot_obj, _floor_fraction_to_float(reported_lb_frac))
     eff_bpw = 8.0 * float(tot_disk) / float(bank.total_params)
     caps_dict = budget.to_dict()

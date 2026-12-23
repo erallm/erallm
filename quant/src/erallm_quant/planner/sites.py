@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
@@ -498,7 +499,7 @@ def _decimal_power_weights(
     fisher_vals: Sequence[float],
     req_rho: float,
 ) -> tuple[dict[int, Fraction], Fraction]:
-    """Compute normalized `f_i^rho / mean(f_j^rho)` using high-precision Decimal (no FP64 under/overflow)."""
+    """Compute normalized `f_i^rho / mean(f_j^rho)` using 60-digit Decimal; fail closed on extreme range."""
     with localcontext() as ctx:
         ctx.prec = 60
         ctx.Emin = -999_999
@@ -508,21 +509,21 @@ def _decimal_power_weights(
         rho_d = Decimal.from_float(req_rho)
         ln_max = max_d.ln()
         raw: list[Decimal] = []
-        dec_underflow = False
         for d in decs:
             exponent = (d.ln() - ln_max) * rho_d
-            if exponent < Decimal("-2000000"):
-                raw.append(Decimal(0))
-                dec_underflow = True
-            else:
-                rv = exponent.exp()
-                if rv <= 0:
-                    dec_underflow = True
-                raw.append(rv)
+            _req(
+                exponent >= Decimal("-2300"),
+                f"Fisher exponent rho={req_rho} underflows supported dynamic range (exp={float(exponent):.1f})",
+            )
+            rv = exponent.exp()
+            _req(
+                rv.is_finite() and rv > 0,
+                f"Fisher exponent rho={req_rho} produced non-positive weight",
+            )
+            raw.append(rv)
         mean_d = sum(raw, Decimal(0)) / Decimal(len(raw))
         _req(mean_d.is_finite() and mean_d > 0, f"degenerate Fisher weights at rho={req_rho}")
-        rel_err = Fraction(1) if dec_underflow else Fraction(1, 10**50)
-        return {i: Fraction(rv / mean_d) for i, rv in enumerate(raw)}, rel_err
+        return {i: Fraction(rv / mean_d) for i, rv in enumerate(raw)}, Fraction(1, 10**50)
 
 
 def compute_site_weights_exact(
@@ -587,32 +588,32 @@ def compute_site_weights_exact(
             continue
 
         max_f = max(f_vals)
-        log_max = math.log(max_f)
+        min_normal = sys.float_info.min
         raw_f64: list[float] = []
         under_or_over = False
         for v in f_vals:
             ratio = v / max_f
-            if ratio > 0.0 and math.isfinite(ratio):
-                try:
-                    rv_f = ratio**req_rho
-                except OverflowError:
-                    rv_f = float("inf")
-            else:
-                log_scaled = req_rho * (math.log(v) - log_max)
-                rv_f = math.exp(log_scaled) if log_scaled > -745.0 else 0.0
-            if not math.isfinite(rv_f) or rv_f <= 0.0:
+            if not math.isfinite(ratio) or ratio < min_normal:
+                under_or_over = True
+                break
+            try:
+                rv_f = ratio**req_rho
+            except OverflowError:
+                under_or_over = True
+                break
+            if not math.isfinite(rv_f) or rv_f < min_normal:
                 under_or_over = True
                 break
             raw_f64.append(rv_f)
 
         if not under_or_over:
             mean_val = sum(raw_f64) / float(len(raw_f64))
-            if math.isfinite(mean_val) and mean_val > 0.0:
+            if math.isfinite(mean_val) and mean_val >= min_normal:
                 norm_ok = True
                 w_f64: list[float] = []
                 for rv_f in raw_f64:
                     wi = rv_f / mean_val
-                    if not math.isfinite(wi) or wi <= 0.0:
+                    if not math.isfinite(wi) or wi < min_normal:
                         norm_ok = False
                         break
                     w_f64.append(wi)

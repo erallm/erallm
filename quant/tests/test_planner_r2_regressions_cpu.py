@@ -530,6 +530,58 @@ def test_r7_p1_fisher_exponentiation_underflow_and_overflow() -> None:
     assert res_ni.provenance["optimality_certified"] is False
     assert res_ni.provenance["dual_lower_bound"] <= res_ni.objective
 
+    # 7d. Round 8 [P1]: subnormal float64 power (2e-216)^1.5 routes through Decimal instead of subnormal FP64.
+    sub_sites = (
+        Site(
+            "trunk_L00",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 1e308, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=0,
+            fisher_weight=2e-216,
+        ),
+        Site(
+            "trunk_L01",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, 4e-16, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=1,
+            fisher_weight=1.0,
+        ),
+    )
+    bank_sub = CurveBank("synth/r8-subnormal-power", "synth_dense", 2, 1000, sub_sites)
+    res_sub = plan(bank_sub, BudgetSpec(disk_budget_bytes=2), kappa=kappa_1, rho=1.5, cell_bytes=1)
+    assert res_sub.selected_options["trunk_L00"] == "lo"
+    assert res_sub.selected_options["trunk_L01"] == "hi"
+    assert res_sub.objective == pytest.approx(5.65685424949238e-16, rel=1e-12)
+    assert res_sub.provenance["optimality_certified"] is False
+    assert res_sub.provenance["dual_lower_bound"] <= res_sub.objective
+
+    # 7e. Round 8 [P1]: extreme exponent rho=3e6 fails closed instead of erasing positive Fisher weights to 0.
+    ext_rho_sites = tuple(
+        Site(
+            f"trunk_L{i:02d}",
+            "trunk_l",
+            "dense",
+            (
+                SiteOption("lo", "dense", 0, 0, 0, d, {"codec": "affine"}),
+                SiteOption("hi", "dense", 2, 2, 2, 0.0, {"codec": "raw"}),
+            ),
+            layer_idx=i,
+            fisher_weight=fw,
+        )
+        for i, (fw, d) in enumerate(((1.0, 1.0), (2.0, 1.0), (4.0, 0.0)))
+    )
+    bank_ext_rho = CurveBank("synth/r8-extreme-rho", "synth_dense", 3, 1000, ext_rho_sites)
+    with pytest.raises(ValueError, match="underflows supported dynamic range"):
+        plan(bank_ext_rho, BudgetSpec(disk_budget_bytes=2), kappa=kappa_1, rho=3e6, cell_bytes=1)
+
 
 def test_r2_p1_embed_group_size_propagated_and_fail_closed(tmp_path: Path) -> None:
     """Round 2 [P1]: affine embed group_size=128 propagates into plan/policy and fails closed at export."""
