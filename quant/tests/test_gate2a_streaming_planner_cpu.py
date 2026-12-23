@@ -12,6 +12,7 @@ import pytest
 from _gate2a_fixtures import (
     FIXTURES_DIR,
     build_dense_specs,
+    build_full_qwen4_header_dir,
     build_synthetic_qwen4_dir,
     expand_qwen4_fixture,
     make_site,
@@ -26,6 +27,8 @@ from erallm_quant.config import (
     PAIR_GRID_PAIRS,
     PLANNER_SCHEMA_VERSION,
     PRESETS_DIR,
+    SiteProfile,
+    load_config,
     parse_config,
 )
 from erallm_quant.planner import (
@@ -43,14 +46,22 @@ from erallm_quant.policy import UNIFIED_POLICY_TABLE, build_unified_recipe_dict,
 
 def test_inventory_model_classes_and_fail_closed_guards(tmp_path: Path) -> None:
     """Inventory reads safetensors headers only, classifies classes, handles ties, and fails closed."""
+    # 2-layer hidden=256 synthetic Qwen4 dir fails capture.geometry topology check -> executable=False.
     q4_dir = build_synthetic_qwen4_dir(tmp_path / "q4_mini")
     inv_q4 = ModelInventory.from_model_dir(q4_dir)
     assert inv_q4.architecture == "qwen4_moe"
-    assert inv_q4.executable is True
-    assert inv_q4.executable_reason is None
+    assert inv_q4.executable is False
+    assert inv_q4.executable_reason is not None and "topology" in inv_q4.executable_reason
     assert inv_q4.has_experts and inv_q4.has_ple and inv_q4.has_aux
     assert inv_q4.asset_bytes > 0
     assert len(inv_q4.inventory_sha256) == 64
+
+    # Full 40-layer Qwen4-35B-A3B header-only dir passes validate_text_config -> executable=True.
+    full_q4_dir = build_full_qwen4_header_dir(tmp_path / "q4_full")
+    inv_full = ModelInventory.from_model_dir(full_q4_dir)
+    assert inv_full.architecture == "qwen4_moe"
+    assert inv_full.executable is True
+    assert inv_full.executable_reason is None
 
     # Single-file safetensors MoE-only (OLMoE-style per-expert 2D tensors, no PLE).
     olmoe_dir = tmp_path / "olmoe_mini"
@@ -106,7 +117,7 @@ def test_inventory_model_classes_and_fail_closed_guards(tmp_path: Path) -> None:
     assert inv_t1.total_params == inv_t2.total_params
     assert inv_t1.executable is False and "llama" in (inv_t1.executable_reason or "")
 
-    # qwen4_exp is also accepted as executable when experts are 128-divisible.
+    # qwen4_exp is not supported by erallm_quant end-to-end capture/export -> executable=False.
     exp_cfg = {
         "model_type": "qwen4_exp",
         "num_hidden_layers": 1,
@@ -121,7 +132,7 @@ def test_inventory_model_classes_and_fail_closed_guards(tmp_path: Path) -> None:
         "model.layers.0.mlp.experts.down_proj": ((16, 256, 128), "BF16"),
     }
     inv_exp = ModelInventory.from_header_specs(exp_cfg, exp_specs)
-    assert inv_exp.executable is True and inv_exp.executable_reason is None
+    assert inv_exp.executable is False and "qwen4_exp" in (inv_exp.executable_reason or "")
 
     # Unknown weight tensor fails closed.
     bad_specs = dict(specs_t1)
@@ -466,7 +477,7 @@ def test_cli_plan_model_roundtrip_and_v1_v2_fingerprint_freeze(
 ) -> None:
     """plan-model CLI emits canonical v3 recipe roundtripping parse_config while v1/v2 stay frozen."""
     monkeypatch.delenv("ERALLM_QUANT_SITE", raising=False)
-    q4_dir = build_synthetic_qwen4_dir(tmp_path / "q4_cli")
+    q4_dir = build_full_qwen4_header_dir(tmp_path / "q4_cli")
     site_p = make_site(tmp_path, extra_read_roots=(q4_dir,))
     out_recipe = tmp_path / "recipe_v3.json"
 
@@ -539,15 +550,44 @@ def test_cli_plan_model_roundtrip_and_v1_v2_fingerprint_freeze(
     assert cfg_d_rt.experts.units_by_layer is None and cfg_d_rt.experts.units_per_layer is None
     assert parse_config(cfg_d_rt.to_dict(), site=site_d).fingerprint() == cfg_d_rt.fingerprint()
 
-    # v1 and v2 reject probe_mode/probe_tail_frac/cold_min_bits fail-closed and keep fingerprints frozen.
-    expected_v2_fps = {
+    # v1 and v2 reject probe_mode/probe_tail_frac/cold_min_bits fail-closed and freeze RecipeConfig fingerprints.
+    expected_v2_spec_fps = {
         "3.3bpw": "9a1f447eeaa4cd021914fcf51630474ba24b621a91bc28f7fbf2d7ac57ce77e5",
         "4.2bpw": "f6f4bf76be16aa3ce2120889765adfc17de83fb76511bca2442c86413f2e14d8",
         "5.1bpw": "1dae0ddb4f5d49faa5cda0a436427442aae8a2ee5d604cbf2d2106890ae0bd03",
         "6.1bpw": "5449939c17e1729c5a0798f48e76a23dd750656148f28b62b2b04e76d7d064bf",
     }
+    sv_pin = {
+        "research_root": "/srv/erallm/res",
+        "calib_root": "/srv/erallm/cal",
+        "lock_path": "/srv/erallm/locks/quant.lock",
+        "candidate_root": "/srv/erallm/out",
+        "cache_root": "/srv/erallm/cache",
+    }
+    pin_prof = SiteProfile(
+        name="pin_site",
+        vars=tuple(sorted(sv_pin.items())),
+        allowed_read_roots=(sv_pin["research_root"], sv_pin["calib_root"]),
+        allowed_write_roots=(sv_pin["candidate_root"], "/srv/erallm/locks"),
+        allowed_cache_roots=(sv_pin["cache_root"],),
+        allowed_lock_paths=(sv_pin["lock_path"],),
+    )
+    expected_v1_cfg_fps = {
+        "3.3bpw.json": "c10bcc27edafe4de1582b44be3e1fed24d0e51b168df89bc26fe095675ae3d85",
+        "4.2bpw.json": "00b07ebdd68d527dc498272583f8e8a40f6339a1cfb1a777972bbca794bc5580",
+    }
+    expected_v2_cfg_fps = {
+        "3.3bpw": "6421481ebe8a8aa592893f01b26c7149fb647c7fddea366b6c42a18c1397856f",
+        "4.2bpw": "a1e703e865489fbda39814f30414b43e91871a00046428642d791b60c668d76a",
+        "5.1bpw": "330c05149f810cf441b845523e42d85cae9999304b992d766f40dfe9b0fa47e4",
+        "6.1bpw": "67b9f26abda72bcfa21d7bd9012906bfe866de1af8ee707e58950d48a6e2995f",
+    }
+    for preset_name, exp_fp in expected_v1_cfg_fps.items():
+        assert load_config(PRESETS_DIR / preset_name, site=pin_prof).fingerprint() == exp_fp
     for spec in UNIFIED_POLICY_TABLE:
-        assert spec.fingerprint() == expected_v2_fps[spec.variant]
+        assert spec.fingerprint() == expected_v2_spec_fps[spec.variant]
+        cfg_v2_pin = parse_config(build_unified_recipe_dict(spec), site=pin_prof)
+        assert cfg_v2_pin.fingerprint() == expected_v2_cfg_fps[spec.variant]
 
     raw_v1 = json.loads((PRESETS_DIR / "4.2bpw.json").read_text(encoding="utf-8"))
     cfg_v1 = parse_config(raw_v1, site=site_p)
@@ -572,3 +612,109 @@ def test_cli_plan_model_roundtrip_and_v1_v2_fingerprint_freeze(
         )
         with pytest.raises(ValueError, match="schema_version=2 forbids"):
             parse_config(bad_v2, site=site_p)
+
+
+def test_round1_review_regressions_fail_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regressions for sharded headers, hybrid MoE, non-64 embed, negative costs, and bad bpw CLI."""
+    # 1. Sharded safetensors: reject unindexed tensor inside shard, cross-shard duplicate, and extra shard file.
+    base_dir = build_synthetic_qwen4_dir(tmp_path / "sharded_extra")
+    sh2_p = base_dir / "model-00002-of-00002.safetensors"
+    hdr2, _ = capture_io.read_safetensors_header(sh2_p)
+    sh2_specs = {k: (tuple(v["shape"]), str(v["dtype"])) for k, v in hdr2.items()}
+    sh2_specs["model.language_model.layers.1.rogue_unindexed.weight"] = ((256, 256), "BF16")
+    write_header_only_safetensors(sh2_p, sh2_specs)
+    with pytest.raises(ValueError, match="unindexed tensor"):
+        ModelInventory.from_model_dir(base_dir)
+
+    dup_dir = build_synthetic_qwen4_dir(tmp_path / "sharded_dup")
+    d_sh2_p = dup_dir / "model-00002-of-00002.safetensors"
+    d_hdr2, _ = capture_io.read_safetensors_header(d_sh2_p)
+    d_sh2_specs = {k: (tuple(v["shape"]), str(v["dtype"])) for k, v in d_hdr2.items()}
+    d_sh2_specs["lm_head.weight"] = ((2048, 256), "BF16")
+    write_header_only_safetensors(d_sh2_p, d_sh2_specs)
+    with pytest.raises(ValueError, match="duplicate tensor key"):
+        ModelInventory.from_model_dir(dup_dir)
+
+    orphan_dir = build_synthetic_qwen4_dir(tmp_path / "sharded_orphan")
+    write_header_only_safetensors(
+        orphan_dir / "model-00003-of-00003.safetensors", {"extra.weight": ((64, 64), "BF16")}
+    )
+    with pytest.raises(ValueError, match="unindexed safetensors shard"):
+        ModelInventory.from_model_dir(orphan_dir)
+
+    # 2. Hybrid dense/MoE (layer 0 MoE, layer 1 dense) fails closed instead of emitting (u, 0).
+    hyb_cfg = {
+        "model_type": "deepseek_v3",
+        "num_hidden_layers": 2,
+        "hidden_size": 256,
+        "tie_word_embeddings": False,
+    }
+    hyb_specs: dict[str, tuple[tuple[int, ...], str]] = {
+        "model.embed_tokens.weight": ((2048, 256), "BF16"),
+        "lm_head.weight": ((2048, 256), "BF16"),
+        "model.layers.0.self_attn.q_proj.weight": ((256, 256), "BF16"),
+        "model.layers.0.mlp.gate.weight": ((64, 256), "BF16"),
+        "model.layers.0.mlp.experts.gate_up_proj": ((64, 512, 256), "BF16"),
+        "model.layers.0.mlp.experts.down_proj": ((64, 256, 256), "BF16"),
+        "model.layers.1.self_attn.q_proj.weight": ((256, 256), "BF16"),
+        "model.layers.1.mlp.gate_proj.weight": ((512, 256), "BF16"),
+        "model.layers.1.mlp.up_proj.weight": ((512, 256), "BF16"),
+        "model.layers.1.mlp.down_proj.weight": ((256, 512), "BF16"),
+    }
+    inv_hyb = ModelInventory.from_header_specs(hyb_cfg, hyb_specs)
+    with pytest.raises(ValueError, match="hybrid dense/MoE"):
+        resolve_budget(inv_hyb, "4.2")
+
+    # 3. Embedding with in_dim % 64 != 0 fails closed before emitting invalid v3 recipe.
+    emb_cfg, emb_specs = build_dense_specs(
+        n_layers=2, hidden=513, kv_dim=128, ffn=512, vocab=1024, tied=True
+    )
+    inv_emb = ModelInventory.from_header_specs(emb_cfg, emb_specs)
+    with pytest.raises(ValueError, match="not divisible by 64"):
+        resolve_budget(inv_emb, "7.0")
+
+    # 4. Negative measured errors & token counts in allocate_two_point fail closed.
+    pairs_17 = PAIR_GRID_PAIRS[GRID_17PAIR_GU2TO5_DN2TO6]
+    e_in_neg = np.ones((1, len(pairs_17)), dtype=np.float64)
+    e_ood_pos = np.ones((1, len(pairs_17)), dtype=np.float64)
+    e_in_neg[0, pairs_17.index((2, 5))] = -10.0
+    with pytest.raises(ValueError, match="non-negative"):
+        mckp.allocate_two_point(
+            9,
+            np.asarray([8192], dtype=np.int64),
+            full_e_in=e_in_neg,
+            full_e_ood=e_ood_pos,
+            full_pairs=pairs_17,
+        )
+    with pytest.raises(ValueError, match="non-negative"):
+        mckp.allocate_two_point(
+            9,
+            np.asarray([-1], dtype=np.int64),
+            probe_e_in=np.ones((1, 2)),
+            probe_e_ood=np.ones((1, 2)),
+            tail_e_in=np.ones((1, len(pairs_17))),
+            tail_e_ood=np.ones((1, len(pairs_17))),
+        )
+    with pytest.raises(ValueError, match="non-negative"):
+        mckp.allocate_two_point(
+            9,
+            np.asarray([8192], dtype=np.int64),
+            probe_e_in=np.asarray([[1.0, -0.5]]),
+            probe_e_ood=np.ones((1, 2)),
+            tail_e_in=np.ones((1, len(pairs_17))),
+            tail_e_ood=np.ones((1, len(pairs_17))),
+        )
+
+    # 5. Malformed / huge bpw raises ValueError in Python API and readable argparse error in CLI.
+    for bad in ("1/0", "1e400", "1e1000000", Fraction(10**400, 1)):
+        with pytest.raises(ValueError):
+            parse_target_bpw(bad)
+    mini_dir = build_synthetic_qwen4_dir(tmp_path / "cli_bad_bpw")
+    for bad_cli in ("1/0", "1e400"):
+        with pytest.raises(SystemExit) as exc_sys:
+            cli.main(["plan-model", "--model", str(mini_dir), "--bpw", bad_cli])
+        assert exc_sys.value.code == 2
+        err = capsys.readouterr().err
+        assert "--bpw" in err and bad_cli in err

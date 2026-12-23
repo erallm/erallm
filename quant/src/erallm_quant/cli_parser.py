@@ -5,6 +5,15 @@ from __future__ import annotations
 import argparse
 
 from erallm_quant.config import SITE_ENV
+from erallm_quant.planner import parse_target_bpw
+
+
+def _parse_plan_model_bpw(raw: str) -> str:
+    try:
+        parse_target_bpw(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    return raw.strip()
 
 
 def _add_site_args(
@@ -165,6 +174,7 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_pm.add_argument(
         "--bpw",
         required=True,
+        type=_parse_plan_model_bpw,
         help="Target average bits per weight (<X.Y>); parsed as exact rational",
     )
     p_pm.add_argument(

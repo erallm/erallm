@@ -11,16 +11,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from erallm_quant.capture.geometry import derive_ple_constants
-from erallm_quant.capture.io import read_safetensors_header
+from erallm_quant.capture.geometry import derive_ple_constants, validate_text_config
 from erallm_quant.config.guards import EXECUTABLE_ARCHITECTURES, _is_int, _req, check_read_path
 
-from .payload import DTYPE_ITEMSIZE, TRELLIS_DIVISOR
-
-_NON_ASSET_SUFFIXES: frozenset[str] = frozenset(
-    {".safetensors", ".bin", ".pt", ".pth", ".gguf", ".npz", ".npy", ".lock", ".tmp"}
+from ._safetensors_hdr import (
+    _read_all_safetensors_headers,
+    _sum_asset_file_bytes,
+    _validate_shape_dtype,
 )
-_NON_ASSET_NAMES: frozenset[str] = frozenset({"model.safetensors.index.json"})
+from .payload import TRELLIS_DIVISOR
 
 _MTP_PFX_RE = re.compile(r"^(?:(?:model\.)?language_model\.)?mtp\.(.+)$")
 _ROOT_PFX_RE = re.compile(
@@ -361,7 +360,15 @@ class ModelInventory:
             total_params += math.prod(shape)
         _req(total_params > 0, "model inventory has 0 total parameters")
 
-        executable, exec_reason = _check_executable(arch, experts_by_layer_list, mtp_experts_list)
+        executable, exec_reason = _check_executable(
+            arch,
+            config,
+            experts_by_layer_list,
+            mtp_experts_list,
+            embed_entry,
+            lm_head_eff,
+            ple_spec,
+        )
         digest_payload = {
             "architecture": arch,
             "n_layers": nl,
@@ -418,84 +425,6 @@ class ModelInventory:
             inventory_sha256=inv_sha,
             model_dir=model_dir,
         )
-
-
-def _read_all_safetensors_headers(
-    model_dir: Path,
-    eff_roots: tuple[str | Path, ...],
-) -> dict[str, tuple[tuple[int, ...], str]]:
-    idx_path = model_dir / "model.safetensors.index.json"
-    specs: dict[str, tuple[tuple[int, ...], str]] = {}
-    if idx_path.is_file():
-        idx_real = check_read_path(idx_path, eff_roots, "model.safetensors.index.json")
-        idx_obj = json.loads(idx_real.read_text(encoding="utf-8"))
-        if not isinstance(idx_obj, dict) or not isinstance(idx_obj.get("weight_map"), dict):
-            raise ValueError(f"invalid weight_map in {idx_real}")
-        weight_map: dict[str, str] = {str(k): str(v) for k, v in idx_obj["weight_map"].items()}
-        shards: dict[str, dict[str, Any]] = {}
-        for shard_name in sorted(set(weight_map.values())):
-            sp = Path(shard_name)
-            if not shard_name or "\\" in shard_name or sp.is_absolute() or ".." in sp.parts:
-                raise ValueError(f"safetensors shard path escapes model_dir: {shard_name!r}")
-            shard_real = check_read_path(
-                model_dir / sp, eff_roots, f"safetensors shard {shard_name!r}"
-            )
-            if not shard_real.is_file():
-                raise FileNotFoundError(f"missing safetensors shard: {shard_real}")
-            hdr, _ = read_safetensors_header(shard_real)
-            shards[shard_name] = hdr
-        for key, shard_name in sorted(weight_map.items()):
-            hdr = shards[shard_name]
-            if key not in hdr:
-                raise KeyError(f"tensor {key!r} listed in index but missing from {shard_name!r}")
-            meta = hdr[key]
-            specs[key] = _extract_meta_shape_dtype(key, meta)
-        return specs
-
-    single = model_dir / "model.safetensors"
-    if not single.is_file():
-        raise FileNotFoundError(f"neither {idx_path} nor {single} found")
-    single_real = check_read_path(single, eff_roots, "model.safetensors")
-    hdr, _ = read_safetensors_header(single_real)
-    for key, meta in sorted(hdr.items()):
-        specs[str(key)] = _extract_meta_shape_dtype(str(key), meta)
-    return specs
-
-
-def _extract_meta_shape_dtype(key: str, meta: Any) -> tuple[tuple[int, ...], str]:
-    if not isinstance(meta, dict):
-        raise ValueError(f"tensor {key!r}: invalid safetensors metadata {type(meta).__name__}")
-    raw_shape = meta.get("shape")
-    dtype = meta.get("dtype")
-    if not isinstance(raw_shape, (list, tuple)) or not isinstance(dtype, str):
-        raise ValueError(f"tensor {key!r}: invalid shape/dtype metadata {meta!r}")
-    return _validate_shape_dtype(key, raw_shape, dtype), dtype
-
-
-def _validate_shape_dtype(name: str, raw_shape: Iterable[Any], dtype: str) -> tuple[int, ...]:
-    _req(
-        isinstance(dtype, str) and dtype in DTYPE_ITEMSIZE,
-        f"tensor {name!r}: unsupported safetensors dtype {dtype!r}",
-    )
-    dims: list[int] = []
-    for dim in raw_shape:
-        _req(
-            _is_int(dim) and int(dim) >= 0,
-            f"tensor {name!r}: invalid shape dimension {dim!r}",
-        )
-        dims.append(int(dim))
-    return tuple(dims)
-
-
-def _sum_asset_file_bytes(resolved_dir: Path) -> int:
-    total = 0
-    for child in sorted(resolved_dir.iterdir()):
-        if child.name.startswith(".") or not child.is_file():
-            continue
-        if child.name in _NON_ASSET_NAMES or child.suffix.lower() in _NON_ASSET_SUFFIXES:
-            continue
-        total += int(child.stat().st_size)
-    return total
 
 
 def _classify_tensor_name(
@@ -698,8 +627,12 @@ def _build_ple_spec(
 
 def _check_executable(
     arch: str,
+    config: Mapping[str, Any],
     experts_by_layer: list[ExpertGroupSpec | None],
     mtp_experts: list[ExpertGroupSpec],
+    embed: TensorEntry,
+    lm_head: TensorEntry | None,
+    ple: PleSpec | None,
 ) -> tuple[bool, str | None]:
     if arch not in EXECUTABLE_ARCHITECTURES:
         return (
@@ -707,12 +640,38 @@ def _check_executable(
             f"architecture {arch!r} is not supported by the end-to-end quantization/runtime path "
             f"(only {list(EXECUTABLE_ARCHITECTURES)} are executable)",
         )
+    cfg_plain: dict[str, Any] = dict(config)
+    raw_tc = cfg_plain.get("text_config")
+    if isinstance(raw_tc, Mapping):
+        cfg_plain["text_config"] = dict(raw_tc)
+    try:
+        tc_val = validate_text_config(cfg_plain)
+    except ValueError as exc:
+        return (
+            False,
+            f"topology is not supported by the end-to-end quantization/runtime path: {exc}",
+        )
+    vocab, hid = int(tc_val["vocab_size"]), int(tc_val["hidden_size"])
+    n_exp, inter = int(tc_val["num_experts"]), int(tc_val["moe_intermediate_size"])
+    if embed.shape_2d != (vocab, hid):
+        return False, f"embed shape {embed.shape_2d} != expected {(vocab, hid)}"
+    if lm_head is None or lm_head.shape_2d != (vocab, hid):
+        got = None if lm_head is None else lm_head.shape_2d
+        return False, f"untied lm_head shape {got} != expected {(vocab, hid)}"
+    if ple is None or ple.n_shards != int(tc_val["split_ngram_parts"]):
+        return False, "PLE shards missing or shard count mismatches validated topology"
     if not all(e is not None for e in experts_by_layer):
         return (
             False,
             f"architecture {arch!r} requires MoE experts on every decoder layer for execution",
         )
     for spec in (*[e for e in experts_by_layer if e is not None], *mtp_experts):
+        if (spec.num_experts, spec.hidden_size, spec.intermediate_size) != (n_exp, hid, inter):
+            return (
+                False,
+                f"expert group shape {(spec.num_experts, spec.hidden_size, spec.intermediate_size)} "
+                f"!= expected {(n_exp, hid, inter)}",
+            )
         if not spec.trellis_divisible:
             return (
                 False,

@@ -92,7 +92,7 @@ VALID_EMBED_BITS: tuple[int, ...] = (4, 8)
 VALID_AUX_CODECS: tuple[str, ...] = ("affine", "raw")
 VALID_PLANNER_PROVENANCE_KINDS: tuple[str, ...] = ("curve_bank", "streaming")
 VALID_PROBE_MODES: tuple[str, ...] = ("grid", "two_point")
-EXECUTABLE_ARCHITECTURES: tuple[str, ...] = ("qwen4_moe", "qwen4_exp")
+EXECUTABLE_ARCHITECTURES: tuple[str, ...] = ("qwen4_moe",)
 # Canonical PLE table variant identifier for each supported uniform bit-width (2-6).
 _ALL_PLE_ARM_BY_BITS: dict[int, str] = {
     2: "u_2p10_f2",

@@ -54,6 +54,12 @@ class TwoPointAllocationResult:
     receipt: dict[str, Any]
 
 
+def _require_nonneg_finite_array(arr: np.ndarray, name: str) -> None:
+    _require_finite_array(arr, name)
+    if arr.size > 0 and bool((arr < 0.0).any()):
+        raise ValueError(f"{name} must be non-negative, got min={float(np.min(arr)):.6g}")
+
+
 def _normalize_pairs(pairs: Sequence[tuple[int, int]]) -> tuple[tuple[int, int], ...]:
     out: list[tuple[int, int]] = []
     seen: set[tuple[int, int]] = set()
@@ -115,12 +121,10 @@ def fit_two_point(
 
     a0 = np.asarray(d0, dtype=np.float64).ravel()
     a1 = np.asarray(d1, dtype=np.float64).ravel()
-    _require_finite_array(a0, "d0")
-    _require_finite_array(a1, "d1")
+    _require_nonneg_finite_array(a0, "d0")
+    _require_nonneg_finite_array(a1, "d1")
     if a0.shape != a1.shape or a0.size == 0:
         raise ValueError(f"d0 shape {a0.shape} and d1 shape {a1.shape} must match and be non-empty")
-    if bool((a0 < 0.0).any()) or bool((a1 < 0.0).any()):
-        raise ValueError("d0 and d1 must be non-negative")
 
     k_fac = 1.0 - 1.0 / s_val
     b_comp = np.clip((a0 - a1) / k_fac, 0.0, a0)
@@ -151,9 +155,9 @@ def select_tail(
     a0 = np.asarray(d0, dtype=np.float64).ravel()
     a1 = np.asarray(d1, dtype=np.float64).ravel()
     ab = np.asarray(b_comp, dtype=np.float64).ravel()
-    _require_finite_array(a0, "d0")
-    _require_finite_array(a1, "d1")
-    _require_finite_array(ab, "b_comp")
+    _require_nonneg_finite_array(a0, "d0")
+    _require_nonneg_finite_array(a1, "d1")
+    _require_nonneg_finite_array(ab, "b_comp")
     if not (a0.shape == a1.shape == ab.shape) or a0.size == 0:
         raise ValueError("d0, d1, and b_comp must have matching non-empty 1D shapes")
     tf = _require_finite_scalar(tail_frac, "tail_frac")
@@ -182,7 +186,7 @@ def cold_mask(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Build boolean mask `[E, P]` forbidding `min(g, d) < cold_min_bits` for cold experts (`tok < thresh`)."""
     counts = np.asarray(expert_tok_counts, dtype=np.float64).ravel()
-    _require_finite_array(counts, "expert_tok_counts")
+    _require_nonneg_finite_array(counts, "expert_tok_counts")
     if counts.size == 0:
         raise ValueError("expert_tok_counts must be non-empty")
     thresh = _require_strict_int(cold_tok_thresh, "cold_tok_thresh", min_val=0)
@@ -206,7 +210,7 @@ def estimate_tail_slope_median(
     tc = np.asarray(tail_costs, dtype=np.float64)
     if tc.ndim != 2 or tc.shape[0] == 0:
         return None
-    _require_finite_array(tc, "tail_costs")
+    _require_nonneg_finite_array(tc, "tail_costs")
     norm_pairs = _normalize_pairs(pairs)
     if tc.shape[1] != len(norm_pairs):
         raise ValueError(f"tail_costs cols {tc.shape[1]} != len(pairs) {len(norm_pairs)}")
@@ -284,7 +288,7 @@ def allocate_two_point(
 ) -> TwoPointAllocationResult:
     """Run leak-free 2-point within-layer MCKP allocation with write-back, tail rows, and cold guard."""
     counts = np.asarray(expert_tok_counts, dtype=np.float64).ravel()
-    _require_finite_array(counts, "expert_tok_counts")
+    _require_nonneg_finite_array(counts, "expert_tok_counts")
     n_exp = int(counts.size)
     if n_exp <= 0:
         raise ValueError("expert_tok_counts must be non-empty")
@@ -311,6 +315,8 @@ def allocate_two_point(
     cold_idx = tuple(int(i) for i in np.flatnonzero(is_cold).tolist())
 
     if b >= 6:
+        if (6, 6) not in active_pairs:
+            raise ValueError(f"active_pairs for b={b} must include (6, 6)")
         choices = [(6, 6)] * n_exp
         c_zero = np.zeros((n_exp, len(active_pairs)), dtype=np.float64)
         ch_sha = _choices_digest(choices)
@@ -378,8 +384,8 @@ def allocate_two_point(
         cols = [src_idx[p] for p in active_pairs]
         ei_all = np.asarray(full_e_in, dtype=np.float64)
         eo_all = np.asarray(full_e_ood, dtype=np.float64)
-        _require_finite_array(ei_all, "full_e_in")
-        _require_finite_array(eo_all, "full_e_ood")
+        _require_nonneg_finite_array(ei_all, "full_e_in")
+        _require_nonneg_finite_array(eo_all, "full_e_ood")
         if ei_all.shape != (n_exp, len(src_pairs)) or eo_all.shape != (n_exp, len(src_pairs)):
             raise ValueError(
                 f"full_e_in/full_e_ood shapes {ei_all.shape}/{eo_all.shape} != ({n_exp}, {len(src_pairs)})"
@@ -394,8 +400,8 @@ def allocate_two_point(
             raise ValueError("probe_e_in and probe_e_ood must both be provided")
         p_in = np.asarray(probe_e_in, dtype=np.float64)
         p_ood = np.asarray(probe_e_ood, dtype=np.float64)
-        _require_finite_array(p_in, "probe_e_in")
-        _require_finite_array(p_ood, "probe_e_ood")
+        _require_nonneg_finite_array(p_in, "probe_e_in")
+        _require_nonneg_finite_array(p_ood, "probe_e_ood")
         if p_in.shape != (n_exp, 2) or p_ood.shape != (n_exp, 2):
             raise ValueError(
                 f"probe_e_in/probe_e_ood shapes {p_in.shape}/{p_ood.shape} != ({n_exp}, 2)"
@@ -429,8 +435,8 @@ def allocate_two_point(
                 f"tail measurement required for {int(tail_arr.size)} expert(s); "
                 "supply measure_tail_fn, (tail_e_in, tail_e_ood), or (full_e_in, full_e_ood)"
             )
-        _require_finite_array(t_ei, "tail_e_in")
-        _require_finite_array(t_eo, "tail_e_ood")
+        _require_nonneg_finite_array(t_ei, "tail_e_in")
+        _require_nonneg_finite_array(t_eo, "tail_e_ood")
         exp_t_shape = (int(tail_arr.size), len(active_pairs))
         if t_ei.shape != exp_t_shape or t_eo.shape != exp_t_shape:
             raise ValueError(

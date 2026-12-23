@@ -52,7 +52,7 @@ def make_site(tmp_path: Path, extra_read_roots: tuple[Path, ...] = ()) -> Path:
     return sp
 
 
-def expand_qwen4_fixture() -> tuple[dict[str, Any], ModelInventory]:
+def expand_qwen4_specs() -> tuple[dict[str, Any], dict[str, tuple[tuple[int, ...], str]]]:
     raw = json.loads((FIXTURES_DIR / "qwen4_shape_fixture.json").read_text(encoding="utf-8"))
     tc = raw["config"]["text_config"]
     specs: dict[str, tuple[tuple[int, ...], str]] = {
@@ -83,6 +83,11 @@ def expand_qwen4_fixture() -> tuple[dict[str, Any], ModelInventory]:
         specs[f"{mp}{k}"] = (tuple(v[0]), str(v[1]))
     for k, v in raw["full_attention_tensors"].items():
         specs[f"{mp}{k}"] = (tuple(v[0]), str(v[1]))
+    return raw, specs
+
+
+def expand_qwen4_fixture() -> tuple[dict[str, Any], ModelInventory]:
+    raw, specs = expand_qwen4_specs()
     inv = ModelInventory.from_header_specs(
         raw["config"],
         specs,
@@ -90,6 +95,27 @@ def expand_qwen4_fixture() -> tuple[dict[str, Any], ModelInventory]:
         asset_bytes=int(raw["asset_bytes"]),
     )
     return raw, inv
+
+
+def build_full_qwen4_header_dir(model_dir: Path) -> Path:
+    """Create a 2-shard header-only full 40-layer Qwen4-35B-A3B model directory on disk."""
+    raw, specs = expand_qwen4_specs()
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "config.json").write_text(json.dumps(raw["config"], indent=2), encoding="utf-8")
+    (model_dir / "tokenizer.json").write_text('{"version":"1.0"}\n', encoding="utf-8")
+    keys = sorted(specs)
+    mid = len(keys) // 2
+    sh1 = {k: specs[k] for k in keys[:mid]}
+    sh2 = {k: specs[k] for k in keys[mid:]}
+    write_header_only_safetensors(model_dir / "model-00001-of-00002.safetensors", sh1)
+    write_header_only_safetensors(model_dir / "model-00002-of-00002.safetensors", sh2)
+    weight_map = {k: "model-00001-of-00002.safetensors" for k in sh1}
+    weight_map.update({k: "model-00002-of-00002.safetensors" for k in sh2})
+    (model_dir / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {}, "weight_map": weight_map}, indent=2),
+        encoding="utf-8",
+    )
+    return model_dir
 
 
 def build_dense_specs(

@@ -120,21 +120,38 @@ def parse_target_bpw(bpw: float | int | str | Fraction) -> Fraction:
         val = Fraction(str(bpw))
     elif isinstance(bpw, str):
         s = bpw.strip()
-        if not s or s.lower() in _NON_FINITE_STRS:
+        if not s or len(s) > 128 or s.lower() in _NON_FINITE_STRS:
             raise ValueError(f"target bpw must be a finite number, got {bpw!r}")
+        if ("e" in s or "E" in s) and "/" not in s:
+            try:
+                f_sci = float(s)
+            except ValueError as exc:
+                raise ValueError(f"invalid target bpw {bpw!r}") from exc
+            if not math.isfinite(f_sci):
+                raise ValueError(f"target bpw must be a finite number, got {bpw!r}")
         try:
             val = Fraction(s)
-        except ValueError as exc:
+        except (ValueError, ZeroDivisionError, OverflowError) as exc:
             raise ValueError(f"invalid target bpw {bpw!r}") from exc
     else:
         raise ValueError(f"unsupported target bpw type {type(bpw).__name__}: {bpw!r}")
     if val <= 0:
         raise ValueError(f"target bpw must be > 0, got {bpw!r}")
+    try:
+        f_val = float(val)
+    except OverflowError as exc:
+        raise ValueError(f"target bpw must be a finite number, got {bpw!r}") from exc
+    if not math.isfinite(f_val):
+        raise ValueError(f"target bpw must be a finite number, got {bpw!r}")
     return val
 
 
 def _fmt(val: Fraction) -> str:
-    return f"{float(val):.4f}"
+    try:
+        f_val = float(val)
+    except OverflowError:
+        return f"{val.numerator}/{val.denominator}"
+    return f"{f_val:.4f}" if math.isfinite(f_val) else f"{val.numerator}/{val.denominator}"
 
 
 def _outermost_inward_order(n_layers: int) -> list[int]:
@@ -248,6 +265,16 @@ def _mtp_dense_bytes(entries: tuple[TensorEntry, ...], demotions: list[dict[str,
 
 
 def _validate_experts_divisible(inventory: ModelInventory) -> None:
+    if inventory.has_experts and any(e is None for e in inventory.experts_by_layer):
+        dense_layers = [l_idx for l_idx, e in enumerate(inventory.experts_by_layer) if e is None]
+        raise ValueError(
+            f"hybrid dense/MoE model with non-MoE layer(s) {dense_layers[:8]} is unsupported "
+            "by schema_version=3 planner.units_by_layer (requires MoE experts on every layer)"
+        )
+    if not inventory.has_experts and inventory.has_mtp_experts:
+        raise ValueError(
+            "dense model with MTP experts is unsupported by zero-profile streaming budget resolution"
+        )
     for spec in (*[e for e in inventory.experts_by_layer if e is not None], *inventory.mtp_experts):
         if not spec.trellis_divisible:
             kind = "mtp_experts" if spec.is_mtp else "experts"
@@ -260,14 +287,16 @@ def _validate_experts_divisible(inventory: ModelInventory) -> None:
 
 def _prepare_site_bytes(inventory: ModelInventory) -> _SiteBytes:
     demotions: list[dict[str, Any]] = []
-    embed_codec = allowed_dense_codecs(
-        [inventory.embed.shape_2d], affine_group_size=64, allow_trellis=False
-    )[0]
+    embed_shape = inventory.embed.shape_2d
+    embed_codec = allowed_dense_codecs([embed_shape], affine_group_size=64, allow_trellis=False)[0]
     if embed_codec != "affine":
-        _record_demotion(demotions, "embed", "affine", embed_codec, [inventory.embed.shape_2d])
+        raise ValueError(
+            f"embed tensor {inventory.embed.name!r} shape {embed_shape} has input dim "
+            f"{embed_shape[1]} not divisible by 64; schema_version=3 requires affine-64 embeddings"
+        )
     embed_b = dense_matrix_bytes(
-        inventory.embed.shape_2d[0],
-        inventory.embed.shape_2d[1],
+        embed_shape[0],
+        embed_shape[1],
         embed_codec,
         dtype=inventory.embed.dtype,
     )
@@ -385,7 +414,9 @@ def _split_expert_units(
     for l_idx, spec in expert_specs:
         if not (6 * spec.num_experts <= units_map[l_idx] <= 18 * spec.num_experts):
             return None
-    return tuple(units_map.get(l_idx, 0) for l_idx in range(n_layers)), used_bytes
+    if len(units_map) != n_layers:
+        raise ValueError("expert units must cover every decoder layer")
+    return tuple(units_map[l_idx] for l_idx in range(n_layers)), used_bytes
 
 
 def _ple_b_for(inventory: ModelInventory, bits: int | None) -> int:
