@@ -38,6 +38,7 @@ from .guards import (
     validate_candidate_root,
     validate_safe_component,
 )
+from .planner import PlannerConfig as PlannerConfig
 
 
 @dataclass(frozen=True)
@@ -303,6 +304,8 @@ class DenseConfig:
     aux_codec: str = _LEGACY_DENSE.aux_codec
     aux_group_size: int = _LEGACY_DENSE.aux_group_size
     ple_bits: int | None = _LEGACY_DENSE.ple_bits
+    trunk_codecs: tuple[str, ...] | None = None
+    aux_codecs: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         _check_strs(self, "dense", ("stage_a_dir", "expert_arm", "ple_arm"))
@@ -345,6 +348,14 @@ class DenseConfig:
         d = asdict(self)
         if not self.stage_c_before_stage_b:
             d.pop("stage_c_before_stage_b", None)
+        if self.trunk_codecs is None:
+            d.pop("trunk_codecs", None)
+        else:
+            d["trunk_codecs"] = list(self.trunk_codecs)
+        if self.aux_codecs is None:
+            d.pop("aux_codecs", None)
+        else:
+            d["aux_codecs"] = list(self.aux_codecs)
         if not include_unified and not self.has_unified_overrides():
             for key in _DENSE_POLICY_FIELDS:
                 d.pop(key, None)

@@ -12,6 +12,7 @@ from typing import Any
 from erallm_quant import mckp
 from erallm_quant._io import atomic_write_text
 from erallm_quant.config import (
+    PLANNER_SCHEMA_VERSION,
     SCHEMA_VERSION,
     UNIFIED_SCHEMA_VERSION,
     AllocationEnvelopeConfig,
@@ -103,7 +104,7 @@ def _uses_atomic_export(cfg: RecipeConfig, stage: str = "all") -> bool:
     """Return True when `stage == 'all'` routes to unified atomic export instead of legacy dense."""
     return (
         stage == "all"
-        and cfg.schema_version == UNIFIED_SCHEMA_VERSION
+        and cfg.schema_version in (UNIFIED_SCHEMA_VERSION, PLANNER_SCHEMA_VERSION)
         and not cfg.dense.no_assemble
     )
 
@@ -618,6 +619,8 @@ def build_plan(
         plan["cross_layer_units_total"] = int(cfg.allocation.cross_layer.u_ref) * int(cfg.n_layers)
     if cfg.inline_needs_non_orig_pass():
         plan["inprocess_allocate"] = True
+    if cfg.planner is not None:
+        plan["planner"] = cfg.planner.to_dict()
     return plan
 
 

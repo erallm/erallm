@@ -16,9 +16,11 @@ from .guards import (
     _INTERNAL_RECIPE_FIELDS,
     _V2_ONLY_CALIB_KEYS,
     _V2_ONLY_DENSE_KEYS,
+    _V3_ONLY_DENSE_KEYS,
     ALLOWED_LAUNCH_ENV_KEYS,
     PAIR_GRID_PAIRS,
     PATH_ENV_KEYS,
+    PLANNER_SCHEMA_VERSION,
     PROD_MAX_GROUPS,
     PROD_N_LAYERS,
     SCHEMA_VERSION,
@@ -40,6 +42,7 @@ from .guards import (
     validate_candidate_root,
     validate_safe_component,
 )
+from .planner import PlannerConfig, parse_planner_section, validate_v3_planner_binding
 from .site import (
     SiteProfile,
     load_site_profile,
@@ -79,6 +82,7 @@ class RecipeConfig:
     out_dir: str | None = None
     allocation: AllocationConfig = field(default_factory=AllocationConfig)
     budget: BudgetConfig | None = None
+    planner: PlannerConfig | None = None
     site_allowed_read_roots: tuple[str, ...] = field(default=(), repr=False, compare=False)
     site_allowed_write_roots: tuple[str, ...] = field(default=(), repr=False, compare=False)
     site_allowed_cache_roots: tuple[str, ...] = field(default=(), repr=False, compare=False)
@@ -258,13 +262,22 @@ class RecipeConfig:
         )
         _check_strs(self, "config", ("name", "parity_scope", "bf16_dir", "infra_dir"))
         validate_safe_component(self.name, "name")
-        _req(
-            _is_int(self.n_layers) and self.n_layers == PROD_N_LAYERS,
-            f"n_layers must be {PROD_N_LAYERS}, got {self.n_layers!r}",
-        )
+        if self.schema_version == PLANNER_SCHEMA_VERSION:
+            _req(
+                _is_int(self.n_layers) and self.n_layers >= 1,
+                f"n_layers must be >= 1, got {self.n_layers!r}",
+            )
+        else:
+            _req(
+                _is_int(self.n_layers) and self.n_layers == PROD_N_LAYERS,
+                f"n_layers must be {PROD_N_LAYERS}, got {self.n_layers!r}",
+            )
         _req(
             self.dense.bf16_prefix_layers <= self.n_layers,
             f"dense.bf16_prefix_layers={self.dense.bf16_prefix_layers} exceeds n_layers={self.n_layers}",
+        )
+        _req(
+            isinstance(self.allocation, AllocationConfig), "allocation must be an AllocationConfig"
         )
         if self.schema_version == UNIFIED_SCHEMA_VERSION:
             _req(
@@ -275,6 +288,13 @@ class RecipeConfig:
                 self.dense.ple_bits is not None,
                 "schema_version=2 requires explicit dense.ple_bits in (3, 4, 5, 6)",
             )
+            _req(
+                self.dense.trunk_codecs is None and self.dense.aux_codecs is None,
+                "schema_version=2 forbids per-layer trunk_codecs/aux_codecs (requires schema_version=3)",
+            )
+            _req(self.planner is None, "schema_version=2 forbids 'planner' section")
+        elif self.schema_version == PLANNER_SCHEMA_VERSION:
+            validate_v3_planner_binding(self)
         else:
             _req(
                 not self.dense.has_unified_overrides(),
@@ -284,14 +304,12 @@ class RecipeConfig:
                 self.calib.expert_calib_bundle is None and self.calib.dense_calib_bundle is None,
                 "calib.expert_calib_bundle and calib.dense_calib_bundle require schema_version=2",
             )
+            _req(self.planner is None, "schema_version=1 forbids 'planner' section")
         if self.experts.units_by_layer is not None:
             _req(
                 len(self.experts.units_by_layer) == self.n_layers,
                 "experts.units_by_layer len != n_layers",
             )
-        _req(
-            isinstance(self.allocation, AllocationConfig), "allocation must be an AllocationConfig"
-        )
         if self.budget is not None:
             _req(isinstance(self.budget, BudgetConfig), "budget must be a BudgetConfig or null")
             _req(
@@ -403,7 +421,7 @@ class RecipeConfig:
 
     def policy_summary(self) -> dict[str, Any]:
         """Return a clean, JSON-serializable summary of dense/norm/PLE/calib policy fields."""
-        return {
+        out: dict[str, Any] = {
             "schema_version": int(self.schema_version),
             "norm_convention": self.dense.norm_convention,
             "ple_bits": self.dense.ple_bits,
@@ -417,6 +435,21 @@ class RecipeConfig:
             "expert_calib_bundle_configured": self.calib.expert_calib_bundle is not None,
             "dense_calib_bundle_configured": self.calib.dense_calib_bundle is not None,
         }
+        if self.schema_version == PLANNER_SCHEMA_VERSION and self.planner is not None:
+            out["trunk_codecs"] = (
+                list(self.dense.trunk_codecs) if self.dense.trunk_codecs is not None else None
+            )
+            out["aux_codecs"] = (
+                list(self.dense.aux_codecs) if self.dense.aux_codecs is not None else None
+            )
+            out["plan_sha256"] = self.planner.plan_sha256
+            out["provenance_kind"] = self.planner.provenance_kind
+            out["provenance_sha256"] = self.planner.provenance_sha256
+            out["bank_sha256"] = self.planner.bank_sha256
+            out["embed_codec"] = self.planner.embed_codec
+            out["embed_bits"] = self.planner.embed_bits
+            out["rho"] = float(self.planner.rho)
+        return out
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -439,13 +472,19 @@ class RecipeConfig:
         else:
             d["allocation"]["cross_layer"] = self.allocation.cross_layer.to_dict()
         d["dense"] = self.dense.to_dict(
-            include_unified=(self.schema_version == UNIFIED_SCHEMA_VERSION)
+            include_unified=(
+                self.schema_version in (UNIFIED_SCHEMA_VERSION, PLANNER_SCHEMA_VERSION)
+            )
         )
         if self.schema_version == SCHEMA_VERSION:
             d["calib"].pop("expert_calib_bundle", None)
             d["calib"].pop("dense_calib_bundle", None)
         if self.budget is None:
             d.pop("budget", None)
+        if self.planner is None:
+            d.pop("planner", None)
+        else:
+            d["planner"] = self.planner.to_dict()
         d["launch"]["env"] = self.launch.env_dict()
         return d
 
@@ -498,18 +537,32 @@ def parse_config(
             "experts.units_by_layer must be a JSON array",
         )
         exp_raw["units_by_layer"] = tuple(exp_raw["units_by_layer"])
-    den_raw = _check_keys(top["dense"], DenseConfig, "dense")
-    if _is_int(top["schema_version"]) and top["schema_version"] == SCHEMA_VERSION:
-        bad_den = sorted(set(den_raw) & _V2_ONLY_DENSE_KEYS)
-        _req(
-            not bad_den,
-            f"schema_version=1 forbids schema_version=2 dense keys: {bad_den}",
-        )
+    den_raw = dict(_check_keys(top["dense"], DenseConfig, "dense"))
+    sv = top["schema_version"]
+    if _is_int(sv) and sv == SCHEMA_VERSION:
+        bad_den = sorted(set(den_raw) & (_V2_ONLY_DENSE_KEYS | _V3_ONLY_DENSE_KEYS))
+        _req(not bad_den, f"schema_version=1 forbids schema_version=2 dense keys: {bad_den}")
         bad_cal = sorted(set(cal_raw) & _V2_ONLY_CALIB_KEYS)
+        _req(not bad_cal, f"schema_version=1 forbids schema_version=2 calib keys: {bad_cal}")
         _req(
-            not bad_cal,
-            f"schema_version=1 forbids schema_version=2 calib keys: {bad_cal}",
+            "planner" not in top or top["planner"] is None,
+            "schema_version=1 forbids 'planner' section",
         )
+    elif _is_int(sv) and sv == UNIFIED_SCHEMA_VERSION:
+        bad_v3_den = sorted(set(den_raw) & _V3_ONLY_DENSE_KEYS)
+        _req(not bad_v3_den, f"schema_version=2 forbids schema_version=3 dense keys: {bad_v3_den}")
+        _req(
+            "planner" not in top or top["planner"] is None,
+            "schema_version=2 forbids 'planner' section",
+        )
+
+    planner_cfg: PlannerConfig | None = None
+    if _is_int(sv) and sv == PLANNER_SCHEMA_VERSION:
+        _req(
+            "planner" in top and top["planner"] is not None,
+            "schema_version=3 requires 'planner' section",
+        )
+        planner_cfg = parse_planner_section(top["planner"], exp_raw, den_raw)
     lau_raw = dict(_check_keys(top["launch"], RuntimeConfig, "launch"))
     for req in ("lock_path", "candidate_root", "env"):
         _req(req in lau_raw, f"launch: missing required key {req!r}")
@@ -589,6 +642,7 @@ def parse_config(
         out_dir=top.get("out_dir"),
         allocation=alloc_cfg,
         budget=budget_cfg,
+        planner=planner_cfg,
         site_allowed_read_roots=profile.allowed_read_roots,
         site_allowed_write_roots=profile.allowed_write_roots,
         site_allowed_cache_roots=profile.allowed_cache_roots,
@@ -618,6 +672,7 @@ __all__ = [
     "DenseConfig",
     "ExpertsConfig",
     "LaunchConfig",
+    "PlannerConfig",
     "RecipeConfig",
     "RuntimeConfig",
     "load_config",

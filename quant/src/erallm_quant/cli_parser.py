@@ -92,6 +92,67 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_pl.add_argument("--layers", default=None)
     _add_site_args(p_pl)
 
+    p_pb = sub.add_parser(
+        "plan-bank",
+        help="Solve unified joint allocation from a CurveBank JSON (CPU-only)",
+    )
+    p_pb.add_argument("--bank", required=True, help="Path to CurveBank JSON file")
+    pb_bud = p_pb.add_mutually_exclusive_group(required=True)
+    pb_bud.add_argument(
+        "--bpw",
+        type=float,
+        default=None,
+        help="Target average bits per parameter (sets disk budget from bank total_params)",
+    )
+    pb_bud.add_argument(
+        "--disk-cap-gib",
+        type=float,
+        default=None,
+        help="Target total disk cap in GiB",
+    )
+    p_pb.add_argument(
+        "--resident-cap-gib",
+        type=float,
+        default=None,
+        help="Optional GPU-resident memory cap in GiB",
+    )
+    p_pb.add_argument(
+        "--read-cap-gib",
+        type=float,
+        default=None,
+        help="Optional per-token read bandwidth cap in GiB/token",
+    )
+    p_pb.add_argument(
+        "--rho",
+        type=float,
+        default=0.0,
+        choices=(0.0, 0.5, 1.0),
+        help="Layer Fisher-weight exponent (0.0, 0.5, or 1.0; forced to 0.0 if Fisher missing)",
+    )
+    p_pb.add_argument(
+        "--kappa-json",
+        default=None,
+        help="Optional path to JSON file or inline JSON object of group weights",
+    )
+    p_pb.add_argument(
+        "--cell-bytes",
+        type=int,
+        default=1_048_576,
+        help="Conservative disk DP cell size in bytes (default: 1048576 = 1 MiB)",
+    )
+    p_pb.add_argument(
+        "--out",
+        default=None,
+        help="Optional output path to write the AllocationPlan JSON",
+    )
+    p_pb.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit AllocationPlan as machine-readable JSON",
+    )
+    _add_site_args(p_pb)
+
     p_run = sub.add_parser("run", help="Run quantization stages in process under flock")
     src_grp = p_run.add_mutually_exclusive_group(required=True)
     src_grp.add_argument("--config", default=None, help="Path to recipe config JSON")

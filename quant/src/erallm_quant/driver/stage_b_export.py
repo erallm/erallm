@@ -124,7 +124,7 @@ def run_stage_b(
         eff_assemble = (
             (not bool(d_cfg.no_assemble)) if assemble_shards is None else bool(assemble_shards)
         )
-        policy = dense.DenseExportPolicy.from_dense_config(d_cfg)
+        policy = dense.DenseExportPolicy.from_recipe_config(cfg)
         sb_read_roots = (*allowed_r, job_p, out_p) if allowed_r else ()
 
         res = dense.run_stage_b_trunk_and_assembly(
@@ -238,7 +238,7 @@ def run_export(
         _run_stack.enter_context(_scoped_inproc_env(cfg, is_cuda=(dev.type == "cuda")))
         be_before = kernels.get_backend_usage()
 
-        policy = dense.DenseExportPolicy.from_dense_config(d_cfg)
+        policy = dense.DenseExportPolicy.from_recipe_config(cfg)
         res = dense.run_export_inprocess(
             bf16_dir=cfg.bf16_dir,
             infra_dir=cfg.infra_dir,

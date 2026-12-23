@@ -335,6 +335,7 @@ def run_export_inprocess(
             )
     if isinstance(embed_bits, bool) or not isinstance(embed_bits, int) or embed_bits != 8:
         raise ValueError(f"embed_bits must be integer 8, got {embed_bits!r}")
+    policy.validate_runtime_embed(embed_bits)
     if isinstance(calib_seqs, bool) or not isinstance(calib_seqs, int) or calib_seqs < 0:
         raise ValueError(f"calib_seqs must be a non-negative int, got {calib_seqs!r}")
     if budget is not None and calib_seqs < budget.min_calib_seqs:
@@ -504,13 +505,7 @@ def run_export_inprocess(
                 cfg,
                 embed_bits=int(embed_bits),
                 mtp_layer0_dense="stq_k6",
-                trunk_codec=policy.trunk_codec,
-                trunk_group_size=policy.trunk_group_size,
-                lm_head_codec=policy.lm_head_codec,
-                lm_head_group_size=policy.lm_head_group_size,
-                bf16_prefix_layers=policy.bf16_prefix_layers,
-                aux_codec=policy.aux_codec,
-                aux_group_size=policy.aux_group_size,
+                policy=policy,
             )
             man_path, man_obj = export.write_and_validate_checkpoint_manifest(
                 stage_out_p,

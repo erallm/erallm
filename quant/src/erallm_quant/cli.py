@@ -31,6 +31,7 @@ from erallm_quant.cli_alloc import (
     run_v2_atomic_all,
 )
 from erallm_quant.cli_parser import _build_cli_parser
+from erallm_quant.cli_planner import run_plan_bank_cmd
 from erallm_quant.cli_presets import run_presets_cmd
 from erallm_quant.config import (
     CACHE_ENV_KEYS,
@@ -288,6 +289,21 @@ def main(argv: list[str] | None = None) -> int:
             args.presets,
             as_json=args.as_json,
             unified=args.unified,
+            site=eff_site,
+            set_vars=eff_sets,
+        )
+    if args.cmd == "plan-bank":
+        return run_plan_bank_cmd(
+            bank_path=args.bank,
+            bpw=args.bpw,
+            disk_cap_gib=args.disk_cap_gib,
+            resident_cap_gib=args.resident_cap_gib,
+            read_cap_gib=args.read_cap_gib,
+            rho=args.rho,
+            kappa_json=args.kappa_json,
+            cell_bytes=args.cell_bytes,
+            out_path=args.out,
+            as_json=args.as_json,
             site=eff_site,
             set_vars=eff_sets,
         )

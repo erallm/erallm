@@ -66,6 +66,7 @@ def _export_root_stage_b(
     policy: DenseExportPolicy = DEFAULT_LEGACY_POLICY,
 ) -> dict[str, Any]:
     F = require_torch_nn_functional()
+    policy.validate_runtime_embed(embed_bits)
 
     dev_t = torch_mod.device(device)
     hessian._check_cuda_tf32_off(dev_t, H_lm)
@@ -127,7 +128,13 @@ def _export_root_stage_b(
                 "language_model.model.embed_tokens.weight",
             ),
         )
-        _pack_affine_dict(tensors, "language_model.model.embed_tokens", emb, bits=embed_bits, gs=64)
+        _pack_affine_dict(
+            tensors,
+            "language_model.model.embed_tokens",
+            emb,
+            bits=embed_bits,
+            gs=policy.embed_group_size,
+        )
         del emb
 
     norm_conv = policy.norm_convention
