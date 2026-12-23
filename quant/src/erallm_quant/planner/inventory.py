@@ -11,7 +11,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from erallm_quant.capture.geometry import derive_ple_constants, validate_source_tensor_specs
+from erallm_quant.capture.geometry import (
+    derive_ple_constants,
+    is_non_text_source_tensor,
+    validate_source_tensor_specs,
+)
 from erallm_quant.config.guards import EXECUTABLE_ARCHITECTURES, _is_int, _req, check_read_path
 
 from ._safetensors_hdr import (
@@ -216,7 +220,7 @@ class ModelInventory:
             raise ValueError(f"config.json must be a JSON object, got {type(config).__name__}")
 
         tensor_specs = _read_all_safetensors_headers(raw_dir, eff_roots)
-        asset_bytes = _sum_asset_file_bytes(resolved_dir)
+        asset_bytes = _sum_asset_file_bytes(resolved_dir, eff_roots)
         eff_id = model_id if model_id is not None else raw_dir.name
         return cls.from_header_specs(
             config,
@@ -293,6 +297,8 @@ class ModelInventory:
         for name in sorted(tensor_specs):
             raw_shape, dtype = tensor_specs[name]
             shape = _validate_shape_dtype(name, raw_shape, dtype)
+            if is_non_text_source_tensor(config, name, dtype):
+                continue
             norm_specs[name] = (shape, dtype)
             cat, l_idx, subrole, exp_info = _classify_tensor_name(name, shape, nl)
             if cat == "embed":
@@ -368,7 +374,7 @@ class ModelInventory:
 
         ple_spec = _build_ple_spec(tc, ple_shards) if ple_shards else None
 
-        # Total params per ADR-0004: all source safetensors params (PLE included), tied lm_head counted once.
+        # Count exported source parameters (PLE included), tied lm_head once.
         total_params = 0
         for _name, cat, _li, shape, _dt in all_classified:
             if tied and cat == "lm_head":

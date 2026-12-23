@@ -12,11 +12,6 @@ from erallm_quant.config.guards import _is_int, _req, check_read_path
 
 from .payload import DTYPE_ITEMSIZE
 
-_NON_ASSET_SUFFIXES: frozenset[str] = frozenset(
-    {".safetensors", ".bin", ".pt", ".pth", ".gguf", ".npz", ".npy", ".lock", ".tmp"}
-)
-_NON_ASSET_NAMES: frozenset[str] = frozenset({"model.safetensors.index.json"})
-
 
 def _loads_no_dup_keys(raw_text: str, context: str) -> Any:
     def _hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -159,12 +154,26 @@ def _validate_shape_dtype(name: str, raw_shape: Iterable[Any], dtype: str) -> tu
     return tuple(dims)
 
 
-def _sum_asset_file_bytes(resolved_dir: Path) -> int:
+def _sum_asset_file_bytes(resolved_dir: Path, roots: tuple[str | Path, ...]) -> int:
+    """Match export/tokenizer_cfg.py source precedence for the disk-size assets.
+
+    Manifest bytes are reserved separately. Generated files without a source
+    have no exact size until export.
+    """
+    compat = resolved_dir / "tokenizer-compat"
+    hf = (compat, resolved_dir)
     total = 0
-    for child in sorted(resolved_dir.iterdir()):
-        if child.name.startswith(".") or not child.is_file():
-            continue
-        if child.name in _NON_ASSET_NAMES or child.suffix.lower() in _NON_ASSET_SUFFIXES:
-            continue
-        total += int(child.stat().st_size)
+    for name, dirs in (
+        ("LICENSE", (resolved_dir,)),
+        ("generation_config.json", (resolved_dir,)),
+        ("tiktoken.model", (resolved_dir, compat)),
+        ("tokenizer.json", hf),
+        ("tokenizer_config.json", hf),
+        ("chat_template.jinja", hf),
+    ):
+        for directory in dirs:
+            candidate = directory / name
+            if candidate.is_file():
+                total += check_read_path(candidate, roots, name).stat().st_size
+                break
     return total
