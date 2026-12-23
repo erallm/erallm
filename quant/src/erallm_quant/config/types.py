@@ -23,6 +23,7 @@ from .guards import (
     VALID_CURV_TRANSFORMS,
     VALID_H_IN_MODES,
     VALID_PAIR_GRIDS,
+    VALID_PROBE_MODES,
     _check_bools,
     _check_nonneg,
     _check_strs,
@@ -196,6 +197,9 @@ class ExpertsConfig:
     base_ckpt: str | None = None
     override_stage_b_dir: str | None = None
     comp_alpha_max: float = 0.0
+    probe_mode: str = "grid"
+    probe_tail_frac: float | None = None
+    cold_min_bits: int | None = None
 
     def __post_init__(self) -> None:
         _req(
@@ -207,8 +211,8 @@ class ExpertsConfig:
                 x is not None
                 for x in (self.units_per_layer, self.units_by_layer, self.units_by_layer_json)
             )
-            == 1,
-            "experts: set exactly one of units_per_layer, units_by_layer, units_by_layer_json",
+            <= 1,
+            "experts: set at most one of units_per_layer, units_by_layer, units_by_layer_json",
         )
         if self.units_per_layer is not None:
             _req(
@@ -274,6 +278,28 @@ class ExpertsConfig:
             not (self.sequential_quant_path or float(self.comp_alpha_max) > 0.0)
             or bool(self.base_ckpt),
             "experts.base_ckpt required when sequential_quant_path or comp_alpha_max > 0",
+        )
+        _req(
+            isinstance(self.probe_mode, str) and self.probe_mode in VALID_PROBE_MODES,
+            f"experts.probe_mode={self.probe_mode!r} not in {VALID_PROBE_MODES}",
+        )
+        if self.probe_tail_frac is not None:
+            _req(
+                _is_finite_num(self.probe_tail_frac) and 0.0 <= float(self.probe_tail_frac) <= 1.0,
+                f"experts.probe_tail_frac must be finite in [0, 1] or null, got {self.probe_tail_frac!r}",
+            )
+        if self.cold_min_bits is not None:
+            _req(
+                _is_int(self.cold_min_bits) and 0 <= self.cold_min_bits <= 6,
+                f"experts.cold_min_bits must be an int in [0, 6] or null, got {self.cold_min_bits!r}",
+            )
+
+    def has_v3_probe_fields(self) -> bool:
+        """True if any schema_version=3 streaming probe/guard field differs from legacy defaults."""
+        return (
+            self.probe_mode != "grid"
+            or self.probe_tail_frac is not None
+            or self.cold_min_bits is not None
         )
 
 
