@@ -17,6 +17,7 @@ from .guards import (
     _V2_ONLY_CALIB_KEYS,
     _V2_ONLY_DENSE_KEYS,
     _V3_ONLY_DENSE_KEYS,
+    _V3_ONLY_EXPERT_KEYS,
     ALLOWED_LAUNCH_ENV_KEYS,
     PAIR_GRID_PAIRS,
     PATH_ENV_KEYS,
@@ -305,6 +306,30 @@ class RecipeConfig:
                 "calib.expert_calib_bundle and calib.dense_calib_bundle require schema_version=2",
             )
             _req(self.planner is None, "schema_version=1 forbids 'planner' section")
+        if self.schema_version < PLANNER_SCHEMA_VERSION:
+            _req(
+                not self.experts.has_v3_probe_fields(),
+                f"schema_version={self.schema_version} forbids experts probe_mode/probe_tail_frac/cold_min_bits (requires schema_version=3)",
+            )
+        units_spec_count = sum(
+            x is not None
+            for x in (
+                self.experts.units_per_layer,
+                self.experts.units_by_layer,
+                self.experts.units_by_layer_json,
+            )
+        )
+        allow_dense_no_experts = (
+            self.schema_version == PLANNER_SCHEMA_VERSION
+            and self.planner is not None
+            and self.planner.provenance_kind == "streaming"
+            and self.planner.units_by_layer is None
+        )
+        if not allow_dense_no_experts:
+            _req(
+                units_spec_count == 1,
+                "experts: set exactly one of units_per_layer, units_by_layer, units_by_layer_json",
+            )
         if self.experts.units_by_layer is not None:
             _req(
                 len(self.experts.units_by_layer) == self.n_layers,
@@ -457,6 +482,12 @@ class RecipeConfig:
             d.pop(k, None)
         if d["experts"]["units_by_layer"] is not None:
             d["experts"]["units_by_layer"] = list(d["experts"]["units_by_layer"])
+        if self.experts.probe_mode == "grid":
+            d["experts"].pop("probe_mode", None)
+        if self.experts.probe_tail_frac is None:
+            d["experts"].pop("probe_tail_frac", None)
+        if self.experts.cold_min_bits is None:
+            d["experts"].pop("cold_min_bits", None)
         if self.allocation.pair_grid is None:
             d["allocation"].pop("pair_grid", None)
         if self.allocation.envelope is None:
@@ -544,6 +575,8 @@ def parse_config(
         _req(not bad_den, f"schema_version=1 forbids schema_version=2 dense keys: {bad_den}")
         bad_cal = sorted(set(cal_raw) & _V2_ONLY_CALIB_KEYS)
         _req(not bad_cal, f"schema_version=1 forbids schema_version=2 calib keys: {bad_cal}")
+        bad_exp = sorted(set(exp_raw) & _V3_ONLY_EXPERT_KEYS)
+        _req(not bad_exp, f"schema_version=1 forbids schema_version=3 experts keys: {bad_exp}")
         _req(
             "planner" not in top or top["planner"] is None,
             "schema_version=1 forbids 'planner' section",
@@ -551,6 +584,11 @@ def parse_config(
     elif _is_int(sv) and sv == UNIFIED_SCHEMA_VERSION:
         bad_v3_den = sorted(set(den_raw) & _V3_ONLY_DENSE_KEYS)
         _req(not bad_v3_den, f"schema_version=2 forbids schema_version=3 dense keys: {bad_v3_den}")
+        bad_v3_exp = sorted(set(exp_raw) & _V3_ONLY_EXPERT_KEYS)
+        _req(
+            not bad_v3_exp,
+            f"schema_version=2 forbids schema_version=3 experts keys: {bad_v3_exp}",
+        )
         _req(
             "planner" not in top or top["planner"] is None,
             "schema_version=2 forbids 'planner' section",

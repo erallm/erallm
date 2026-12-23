@@ -1,4 +1,4 @@
-"""CLI runner for `erallm-quant plan-bank` (CPU-only unified CurveBank planner)."""
+"""CLI runners for `erallm-quant plan-bank` and `erallm-quant plan-model` (CPU-only planners)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from erallm_quant.config import (
     check_write_path_strict,
     resolve_site_profile,
 )
-from erallm_quant.planner import BudgetSpec, CurveBank, plan
+from erallm_quant.planner import BudgetSpec, CurveBank, StreamingPlan, plan, plan_model_dir
 
 _GIB = float(1024**3)
 
@@ -143,4 +143,88 @@ def run_plan_bank_cmd(
         print(payload_text, end="")
     else:
         print(_format_plan_text(result))
+    return 0
+
+
+def _format_streaming_plan_text(result: StreamingPlan) -> str:
+    inv = result.inventory
+    b = result.budget
+    lines = [
+        f"model_id: {inv.model_id} ({inv.architecture}, {inv.n_layers} layers, {inv.total_params:,} params)",
+        f"executable: {inv.executable}"
+        + (f" ({inv.executable_reason})" if inv.executable_reason else ""),
+        f"plan_sha256: {result.plan_sha256}",
+        f"provenance_sha256: streaming:{result.provenance_sha256}",
+        f"target_bpw: {float(b.target_bpw):.4f}  achieved_bpw: {float(b.achieved_bpw):.5f}  "
+        f"feasible: [{float(b.min_bpw):.4f}, {float(b.max_bpw):.4f}]",
+        f"disk: {b.achieved_bytes / _GIB:.3f} GiB / {b.disk_budget_bytes / _GIB:.3f} GiB cap "
+        f"(tier={b.tier}, probe={result.probe_mode})",
+        f"ple_bits: {b.ple_bits}  lm_head_codec: {b.lm_head_codec}  "
+        f"embed: {b.embed_codec}({b.embed_bits}b)  mtp_expert_k: {b.mtp_expert_k}",
+    ]
+    counts_t: dict[str, int] = {}
+    for c in b.trunk_codecs:
+        counts_t[c] = counts_t.get(c, 0) + 1
+    lines.append(f"trunk_codecs: {dict(sorted(counts_t.items()))}")
+    if b.aux_codecs is not None:
+        counts_a: dict[str, int] = {}
+        for c in b.aux_codecs:
+            counts_a[c] = counts_a.get(c, 0) + 1
+        lines.append(f"aux_codecs: {dict(sorted(counts_a.items()))}")
+    if b.units_by_layer is not None:
+        u = b.units_by_layer
+        lines.append(
+            f"experts_units: total={sum(u)} min={min(u)} mean={sum(u) / len(u):.1f} max={max(u)} "
+            f"pair_grid={b.pair_grid}"
+        )
+    if b.codec_demotions:
+        lines.append(f"codec_demotions: {len(b.codec_demotions)} site(s) demoted:")
+        for dem in b.codec_demotions[:8]:
+            lines.append(
+                f"  - {dem['site']}: {dem['requested']} -> {dem['actual']} ({dem['reason']})"
+            )
+        if len(b.codec_demotions) > 8:
+            lines.append(f"  ... ({len(b.codec_demotions) - 8} more)")
+    return "\n".join(lines)
+
+
+def run_plan_model_cmd(
+    *,
+    model_dir: str,
+    bpw: str,
+    probe: str,
+    out_path: str | None,
+    as_json: bool,
+    site: str | None = None,
+    set_vars: Sequence[str] = (),
+) -> int:
+    """Inspect model headers (no weight reads), resolve streaming budget, and emit v3 recipe/plan."""
+    allowed_r: tuple[str, ...] = ()
+    allowed_w: tuple[str, ...] = ()
+    if site is not None or set_vars or os.environ.get(SITE_ENV):
+        prof = resolve_site_profile(site=site, overrides=(list(set_vars) or None))
+        allowed_r = prof.allowed_read_roots
+        allowed_w = prof.allowed_write_roots
+
+    result = plan_model_dir(
+        model_dir,
+        bpw,
+        probe_mode=probe,
+        allowed_read_roots=allowed_r,
+    )
+    if out_path is not None:
+        out_p = Path(out_path).expanduser()
+        if allowed_w:
+            out_p = check_write_path_strict(
+                out_p, allowed_write_roots=allowed_w, field_name="plan_out_path"
+            )
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        recipe_text = json.dumps(result.to_recipe_dict(), indent=2, allow_nan=False) + "\n"
+        atomic_write_text(out_p, recipe_text)
+
+    if as_json:
+        payload_text = json.dumps(result.to_cli_json_dict(), indent=2, allow_nan=False) + "\n"
+        print(payload_text, end="")
+    else:
+        print(_format_streaming_plan_text(result))
     return 0

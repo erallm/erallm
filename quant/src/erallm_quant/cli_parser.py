@@ -153,6 +153,39 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     _add_site_args(p_pb)
 
+    p_pm = sub.add_parser(
+        "plan-model",
+        help="Zero-profile streaming budget plan from model headers (CPU-only)",
+    )
+    p_pm.add_argument(
+        "--model",
+        required=True,
+        help="Path to source model directory containing config.json and safetensors files",
+    )
+    p_pm.add_argument(
+        "--bpw",
+        required=True,
+        help="Target average bits per weight (<X.Y>); parsed as exact rational",
+    )
+    p_pm.add_argument(
+        "--probe",
+        default="two-point",
+        choices=("two-point", "grid"),
+        help="Within-layer expert probe estimator (default: two-point)",
+    )
+    p_pm.add_argument(
+        "--out",
+        default=None,
+        help="Optional output path to write the canonical schema_version=3 recipe JSON",
+    )
+    p_pm.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit streaming plan, recipe, and metadata as machine-readable JSON",
+    )
+    _add_site_args(p_pm)
+
     p_run = sub.add_parser("run", help="Run quantization stages in process under flock")
     src_grp = p_run.add_mutually_exclusive_group(required=True)
     src_grp.add_argument("--config", default=None, help="Path to recipe config JSON")

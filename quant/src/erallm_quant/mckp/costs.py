@@ -19,6 +19,9 @@ VALID_CROSS_LAYER_KINDS: tuple[str, ...] = ("qe02b_fisher",)
 
 # Exact Wave-1 / Wave-3 decoupled SwiGLU MCKP pair grids
 PAIRS_5P50: tuple[tuple[int, int], ...] = tuple((kg, kd) for kg in (5, 6) for kd in (5, 6))
+PAIRS_GU4TO6_DN4TO6: tuple[tuple[int, int], ...] = tuple(
+    (kg, kd) for kg in (4, 5, 6) for kd in (4, 5, 6)
+)
 PAIRS_4P00: tuple[tuple[int, int], ...] = tuple((kg, kd) for kg in (3, 4, 5) for kd in (4, 5, 6))
 PAIRS_3P00: tuple[tuple[int, int], ...] = tuple((kg, kd) for kg in (2, 3, 4) for kd in (2, 3, 4, 5))
 PAIRS_2P75: tuple[tuple[int, int], ...] = tuple((kg, kd) for kg in (2, 3, 4) for kd in (2, 3, 4))
@@ -103,6 +106,8 @@ def pair_grid_def(
     """Map canonical mechanism pair grid name -> (pairs, rates_gu, rates_dn)."""
     if name == "grid_4pair_gu5to6_dn5to6":
         return PAIRS_5P50, (5, 6), (5, 6)
+    if name == "grid_9pair_gu4to6_dn4to6":
+        return PAIRS_GU4TO6_DN4TO6, (4, 5, 6), (4, 5, 6)
     if name == "grid_9pair_gu3to5_dn4to6":
         return PAIRS_4P00, (3, 4, 5), (4, 5, 6)
     if name == "grid_5pair_gu4to5_dn4to6":
@@ -331,6 +336,7 @@ def compute_robust_layer_costs(
     trim_hi: float = 0.90,
     winsor_q: float | None = None,
     lam_ood_orig: float = DEFAULT_LAM_OOD,
+    ref_pair: tuple[int, int] | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Compute per-layer [E, P_active] MCKP cost matrix (orig, pen2_only, rob_only, robust)."""
     if mode not in VALID_COST_MODES:
@@ -356,7 +362,17 @@ def compute_robust_layer_costs(
     if ei.shape[0] != cnt.shape[0]:
         raise ValueError(f"expert_tok_counts len {cnt.shape[0]} != e_in rows {ei.shape[0]}")
 
-    ref_col = _ref_pair_index(active_pairs)
+    if ref_pair is None:
+        ref_col = _ref_pair_index(active_pairs)
+    else:
+        if not isinstance(ref_pair, (tuple, list)) or len(ref_pair) != 2:
+            raise ValueError(f"ref_pair must be a (kg, kd) 2-tuple or None, got {ref_pair!r}")
+        rg = _require_strict_int(ref_pair[0], "ref_pair[0]", min_val=1)
+        rd = _require_strict_int(ref_pair[1], "ref_pair[1]", min_val=1)
+        norm_ref = (rg, rd)
+        if norm_ref not in active_pairs:
+            raise ValueError(f"ref_pair={norm_ref!r} not in active_pairs {list(active_pairs)}")
+        ref_col = active_pairs.index(norm_ref)
     orig_in_med = float(np.median(ei[:, ref_col] / max(float(sig_in), 1e-12)))
     orig_ood_med = float(np.median(lam_ood_orig * eo[:, ref_col] / max(float(sig_ood), 1e-12)))
     orig_ratio = orig_in_med / max(orig_ood_med, 1e-30)
