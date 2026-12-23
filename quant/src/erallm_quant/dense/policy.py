@@ -49,6 +49,7 @@ class DenseExportPolicy:
     aux_codecs: tuple[str, ...] | None = None
     embed_codec: str = "affine"
     embed_bits: int = 8
+    embed_group_size: int = 64
 
     def __post_init__(self) -> None:
         _validate_dense_policy_fields(self)
@@ -60,9 +61,13 @@ class DenseExportPolicy:
             _is_int(self.embed_bits) and self.embed_bits in VALID_EMBED_BITS,
             f"invalid embed_bits={self.embed_bits!r} (expected one of {VALID_EMBED_BITS})",
         )
+        _req(
+            _is_int(self.embed_group_size) and self.embed_group_size > 0,
+            f"invalid embed_group_size={self.embed_group_size!r} (must be positive int)",
+        )
 
     def validate_runtime_embed(self, embed_bits: int) -> None:
-        """Fail closed if policy embed codec or bit-width conflicts with Stage B / runtime export."""
+        """Fail closed if policy embed codec, bit-width, or group_size conflicts with export runtime."""
         if self.embed_codec != "affine":
             raise ValueError(
                 f"unsupported policy.embed_codec={self.embed_codec!r} for export runtime "
@@ -71,6 +76,11 @@ class DenseExportPolicy:
         if not _is_int(embed_bits) or int(embed_bits) != int(self.embed_bits):
             raise ValueError(
                 f"embed_bits={embed_bits!r} conflicts with policy.embed_bits={self.embed_bits!r}"
+            )
+        if int(self.embed_group_size) != 64:
+            raise ValueError(
+                f"unsupported policy.embed_group_size={self.embed_group_size!r} for export "
+                "runtime (CUDA/Metal affine embeddings require group_size=64)"
             )
 
     @property
@@ -133,9 +143,11 @@ class DenseExportPolicy:
             "aux_codec": self.aux_codec,
             "aux_group_size": self.aux_group_size,
         }
-        if self.embed_codec != "affine" or self.embed_bits != 8:
+        if self.embed_codec != "affine" or self.embed_bits != 8 or self.embed_group_size != 64:
             payload["embed_codec"] = self.embed_codec
             payload["embed_bits"] = int(self.embed_bits)
+            if self.embed_group_size != 64:
+                payload["embed_group_size"] = int(self.embed_group_size)
         return self._sig_of(payload)
 
     def mtp_policy_sig(self) -> str | None:
@@ -149,9 +161,11 @@ class DenseExportPolicy:
             d["trunk_codecs"] = list(self.trunk_codecs)
         if self.aux_codecs is not None:
             d["aux_codecs"] = list(self.aux_codecs)
-        if self.embed_codec != "affine" or self.embed_bits != 8:
+        if self.embed_codec != "affine" or self.embed_bits != 8 or self.embed_group_size != 64:
             d["embed_codec"] = self.embed_codec
             d["embed_bits"] = int(self.embed_bits)
+            if self.embed_group_size != 64:
+                d["embed_group_size"] = int(self.embed_group_size)
         return d
 
     @classmethod
@@ -210,6 +224,11 @@ class DenseExportPolicy:
                 int(pl.embed_bits)
                 if (pl is not None and pl.embed_bits is not None)
                 else int(d_cfg.embed_bits)
+            ),
+            embed_group_size=(
+                int(pl.embed_group_size)
+                if (pl is not None and pl.embed_group_size is not None)
+                else 64
             ),
         )
 

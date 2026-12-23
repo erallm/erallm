@@ -14,9 +14,9 @@ from erallm_quant.config.guards import _is_finite_num, _is_int, _req
 
 from ._bb import _bounded_branch_and_bound, _solve_dual_and_repair
 from ._dp import (
-    _OPT_TOL,
     _Candidate,
     _eval_choices,
+    _gap_within_tol,
     _greedy_repair,
     _is_feasible,
     _polish_feasible,
@@ -127,6 +127,7 @@ class AllocationPlan:
     lm_head_codec: str | None
     embed_codec: str | None
     embed_bits: int | None
+    embed_group_size: int | None
     ple_bits: int | None
     disk_bytes: int
     resident_bytes: int
@@ -160,6 +161,9 @@ class AllocationPlan:
             "lm_head_codec": self.lm_head_codec,
             "embed_codec": self.embed_codec,
             "embed_bits": (int(self.embed_bits) if self.embed_bits is not None else None),
+            "embed_group_size": (
+                int(self.embed_group_size) if self.embed_group_size is not None else None
+            ),
             "ple_bits": (int(self.ple_bits) if self.ple_bits is not None else None),
             "disk_bytes": int(self.disk_bytes),
             "resident_bytes": int(self.resident_bytes),
@@ -190,6 +194,9 @@ class AllocationPlan:
             "lm_head_codec": self.lm_head_codec,
             "embed_codec": self.embed_codec,
             "embed_bits": (int(self.embed_bits) if self.embed_bits is not None else None),
+            "embed_group_size": (
+                int(self.embed_group_size) if self.embed_group_size is not None else None
+            ),
             "ple_bits": (int(self.ple_bits) if self.ple_bits is not None else None),
             "kappa": {g: float(self.kappa[g]) for g in VALID_GROUPS},
             "rho": float(self.rho),
@@ -431,7 +438,38 @@ def plan(
                     probs, best_cand, b_avail, None, None, allow_pairwise=True
                 )
                 dual_lb = min(best_cand.obj, dual_lb)
-                opt_cert = (best_cand.obj - dual_lb) <= _OPT_TOL
+                if _gap_within_tol(best_cand.obj, dual_lb):
+                    opt_cert = True
+                elif (max_bb_dp_calls is not None and max_bb_dp_calls <= 0) or (
+                    max_bb_dp_calls is None and len(probs) > 24
+                ):
+                    opt_cert = False
+                else:
+                    solver_mode = "disk_bb"
+                    bb_cap = 256 if max_bb_dp_calls is None else max_bb_dp_calls
+                    bb_res = _bounded_branch_and_bound(
+                        probs,
+                        b_avail,
+                        None,
+                        None,
+                        cell_bytes,
+                        incumbent=best_cand,
+                        root_lb_cand=lb_cand,
+                        root_lb=dual_lb,
+                        root_lam_a=0.0,
+                        root_lam_r=0.0,
+                        exact_cells=False,
+                        max_dp_calls=bb_cap,
+                    )
+                    bb_nodes = bb_res.nodes
+                    bb_open_nodes = bb_res.open_nodes
+                    bb_exhausted = bb_res.exhausted
+                    if bb_res.best is not None:
+                        best_cand = _polish_feasible(
+                            probs, bb_res.best, b_avail, None, None, allow_pairwise=True
+                        )
+                    dual_lb = min(best_cand.obj, bb_res.lower_bound)
+                    opt_cert = bool(bb_res.proven_optimal and bb_res.open_nodes == 0)
     else:
         dual_res = _solve_dual_and_repair(
             probs, b_avail, a_avail, r_avail, cell_bytes, exact_cells=exact_cells
@@ -445,7 +483,7 @@ def plan(
         lam_r_out = dual_res.lam_r
         if feas is not None:
             feas = _polish_feasible(probs, feas, b_avail, a_avail, r_avail, allow_pairwise=True)
-        if feas is not None and (feas.obj - dual_lb <= _OPT_TOL):
+        if feas is not None and _gap_within_tol(feas.obj, dual_lb):
             best_cand = feas
             dual_lb = min(best_cand.obj, dual_lb)
             solver_mode = "exact_dp" if (lam_a_out == 0.0 and lam_r_out == 0.0) else "lagrangian_dp"
@@ -505,6 +543,7 @@ def plan(
     emb_sites = bank.sites_by_kind("embed")
     embed_codec: str | None = None
     embed_bits: int | None = None
+    embed_group_size: int | None = None
     if emb_sites:
         emb_opt = selected_opts[emb_sites[0].site_id]
         if emb_opt.codec is None:
@@ -515,6 +554,12 @@ def plan(
         embed_codec = emb_opt.codec
         if embed_codec == "affine":
             embed_bits = emb_opt.bits if emb_opt.bits is not None else 8
+            embed_group_size = emb_opt.group_size if emb_opt.group_size is not None else 64
+            _req(
+                _is_int(embed_group_size) and embed_group_size > 0,
+                f"site {emb_sites[0].site_id!r} selected option {emb_opt.option_id!r} "
+                f"has invalid group_size={embed_group_size!r}",
+            )
 
     lm_sites = bank.sites_by_kind("lm_head")
     if lm_sites:
@@ -560,6 +605,7 @@ def plan(
         "lm_head_codec": lm_head_codec,
         "embed_codec": embed_codec,
         "embed_bits": (int(embed_bits) if embed_bits is not None else None),
+        "embed_group_size": (int(embed_group_size) if embed_group_size is not None else None),
         "ple_bits": (int(ple_bits) if ple_bits is not None else None),
         "disk_bytes": tot_disk,
         "resident_bytes": tot_res,
@@ -603,6 +649,7 @@ def plan(
         lm_head_codec=lm_head_codec,
         embed_codec=embed_codec,
         embed_bits=(int(embed_bits) if embed_bits is not None else None),
+        embed_group_size=(int(embed_group_size) if embed_group_size is not None else None),
         ple_bits=(int(ple_bits) if ple_bits is not None else None),
         disk_bytes=tot_disk,
         resident_bytes=tot_res,

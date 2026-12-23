@@ -13,8 +13,39 @@ from erallm_quant.config.guards import _req
 from .sites import Site, SiteOption
 
 _MAX_DP_CELLS = 2_000_000
-_OPT_TOL = 1e-11
+_REL_OPT_TOL = 1e-12
 _VALID_ROUNDING = ("ceil", "floor")
+
+
+def _opt_tol(scale: float) -> float:
+    """Scale-relative floating-point tolerance (`0.0` when `scale == 0.0`)."""
+    s = abs(float(scale))
+    return _REL_OPT_TOL * s if (math.isfinite(s) and s > 0.0) else 0.0
+
+
+def _gap_within_tol(upper: float, lower: float) -> bool:
+    """Return True iff `upper - lower` is within scale-relative FP rounding tolerance."""
+    if not (math.isfinite(upper) and math.isfinite(lower)):
+        return False
+    return (upper - lower) <= _opt_tol(max(abs(upper), abs(lower)))
+
+
+def _strictly_better(new_obj: float, cur_obj: float) -> bool:
+    """Return True iff `new_obj` improves on `cur_obj` beyond scale-relative FP noise."""
+    if not math.isfinite(new_obj):
+        return False
+    if not math.isfinite(cur_obj):
+        return True
+    return new_obj < cur_obj - _opt_tol(max(abs(new_obj), abs(cur_obj)))
+
+
+def _strictly_greater(new_val: float, cur_val: float) -> bool:
+    """Return True iff `new_val` exceeds `cur_val` beyond scale-relative FP noise."""
+    if not math.isfinite(new_val):
+        return False
+    if not math.isfinite(cur_val):
+        return True
+    return new_val > cur_val + _opt_tol(max(abs(new_val), abs(cur_val)))
 
 
 @dataclass(frozen=True)
@@ -314,7 +345,7 @@ def _polish_feasible(
                 if k == cur_k:
                     continue
                 nobj = cur.obj - p.obj[cur_k] + p.obj[k]
-                if nobj >= cur.obj - _OPT_TOL:
+                if not _strictly_better(nobj, cur.obj):
                     continue
                 nb = cur.b - p.b[cur_k] + p.b[k]
                 if nb > b_cap:
@@ -354,7 +385,7 @@ def _polish_feasible(
                 da = p.a[k] - p.a[ck]
                 dr = p.r[k] - p.r[ck]
                 do = p.obj[k] - p.obj[ck]
-                if do < -_OPT_TOL:
+                if do < -_opt_tol(max(abs(p.obj[k]), abs(p.obj[ck]), abs(cur.obj))):
                     ups.append((i, k, db, da, dr, do))
                 elif db < 0 or da < 0 or dr < 0:
                     downs.append((i, k, db, da, dr, do))
@@ -369,7 +400,8 @@ def _polish_feasible(
                 if i == j:
                     continue
                 do_tot = doi + doj
-                if do_tot >= -_OPT_TOL or cur.b + dbi + dbj > b_cap:
+                swap_tol = _opt_tol(max(abs(cur.obj), abs(cur.obj + do_tot)))
+                if do_tot >= -swap_tol or cur.b + dbi + dbj > b_cap:
                     continue
                 if a_cap is not None and cur.a + dai + daj > a_cap:
                     continue

@@ -8,14 +8,17 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from ._dp import (
-    _OPT_TOL,
     _Candidate,
     _eval_choices,
+    _gap_within_tol,
     _greedy_repair,
     _is_feasible,
     _lagrangian_dp,
+    _opt_tol,
     _SiteProblem,
     _solve_1d_dp,
+    _strictly_better,
+    _strictly_greater,
     _violation,
 )
 
@@ -53,7 +56,7 @@ def _bisect_single_multiplier(
     max_iters: int,
 ) -> None:
     lo = 0.0
-    hi = max(obj_span / float(max(1, c0_val - cap)), 1e-12)
+    hi = obj_span / float(max(1, c0_val - cap)) if obj_span > 0.0 else 1e-12
     for _ in range(36):
         c_hi = record_fn(hi, 0.0) if is_resident else record_fn(0.0, hi)
         if c_hi is None:
@@ -109,7 +112,7 @@ def _solve_dual_and_repair(
     def _consider_primal(cand: _Candidate) -> None:
         nonlocal best_feas
         if _is_feasible(cand, b_cap, a_cap, r_cap):
-            if best_feas is None or cand.obj < best_feas.obj - 1e-14:
+            if best_feas is None or _strictly_better(cand.obj, best_feas.obj):
                 best_feas = cand
         else:
             repair_seeds.append(cand)
@@ -126,7 +129,7 @@ def _solve_dual_and_repair(
             infeasible = True
             return None
         cand, lb = out
-        if lb > best_lb + 1e-14:
+        if _strictly_greater(lb, best_lb):
             best_lb = lb
             best_lb_cand = cand
             best_la = lam_a
@@ -157,9 +160,12 @@ def _solve_dual_and_repair(
     if (init_lam_a > 0.0 or init_lam_r > 0.0) and _can_call():
         _record(init_lam_a, init_lam_r)
 
-    obj_span = max(1e-9, sum(max(p.obj) - min(p.obj) for p in probs))
+    raw_span = sum(max(p.obj) - min(p.obj) for p in probs)
+    obj_span = raw_span if raw_span > 0.0 else 1.0
 
-    if a_cap is not None and r_cap is None:
+    if a_cap is None and r_cap is None:
+        pass
+    elif a_cap is not None and r_cap is None:
         cand_min_a = _run_min_cap_check([[float(v) for v in p.a] for p in probs])
         if infeasible:
             return _DualResult(None, None, float("inf"), 0.0, 0.0, True, dp_calls)
@@ -212,13 +218,13 @@ def _solve_dual_and_repair(
         if (
             c0.r > r_cap
             and _can_call()
-            and (best_feas is None or best_feas.obj - best_lb > _OPT_TOL)
+            and (best_feas is None or not _gap_within_tol(best_feas.obj, best_lb))
         ):
             _bisect_single_multiplier(
                 _record, r_cap, c0.r, obj_span, is_resident=False, max_iters=min(20, max_iters)
             )
 
-        if _can_call() and (best_feas is None or best_feas.obj - best_lb > _OPT_TOL):
+        if _can_call() and (best_feas is None or not _gap_within_tol(best_feas.obj, best_lb)):
             la = max(best_la, 0.0)
             lr = max(best_lr, 0.0)
             scale_a = 1.0 / float(max(1, a_cap))
@@ -230,7 +236,7 @@ def _solve_dual_and_repair(
                 cand = _record(la, lr)
                 if cand is None:
                     break
-                if best_lb > prev_best_lb + 1e-12:
+                if _strictly_greater(best_lb, prev_best_lb):
                     prev_best_lb = best_lb
                     no_improve = 0
                 else:
@@ -253,7 +259,11 @@ def _solve_dual_and_repair(
                 target_ub = (
                     best_feas.obj if best_feas is not None else (best_lb + obj_span / float(it + 1))
                 )
-                gap_est = max(1e-9, target_ub - best_lb)
+                gap_floor = max(
+                    _opt_tol(max(abs(target_ub), abs(best_lb), obj_span)),
+                    1e-30 * obj_span,
+                )
+                gap_est = max(gap_floor, target_ub - best_lb)
                 la = max(0.0, la + step_scale * gap_est * (ga * scale_a) / g_norm2 * scale_a)
                 lr = max(0.0, lr + step_scale * gap_est * (gr * scale_r) / g_norm2 * scale_r)
 
@@ -261,7 +271,7 @@ def _solve_dual_and_repair(
     if (
         (not exact_cells)
         and _can_call()
-        and (best_feas is None or best_feas.obj - best_lb > _OPT_TOL)
+        and (best_feas is None or not _gap_within_tol(best_feas.obj, best_lb))
     ):
         dp_calls += 1
         primal_out = _lagrangian_dp(
@@ -306,7 +316,7 @@ def _solve_dual_and_repair(
         )[:max_seeds]
         for seed in ranked:
             rep = _greedy_repair(probs, seed, b_cap, a_cap, r_cap, bounds=bounds)
-            if rep is not None and (best_feas is None or rep.obj < best_feas.obj - 1e-14):
+            if rep is not None and (best_feas is None or _strictly_better(rep.obj, best_feas.obj)):
                 best_feas = rep
 
     return _DualResult(
@@ -398,7 +408,7 @@ def _bounded_branch_and_bound(
     best = incumbent
     min_b = sum(min(p.b) for p in probs)
     c_cap_est = max(1, (b_cap - min_b) // cell_bytes)
-    large_problem = (len(probs) * c_cap_est) > 400_000
+    large_problem = len(probs) > 24 or (len(probs) * c_cap_est) > 400_000
     eff_max_dp_calls = (
         (40 if large_problem else 4000) if max_dp_calls is None else int(max_dp_calls)
     )
@@ -417,7 +427,7 @@ def _bounded_branch_and_bound(
         if dp_calls >= eff_max_dp_calls:
             break
         node_lb, _, b_items, lb_cand, lam_a, lam_r = heapq.heappop(heap)
-        if best is not None and node_lb >= best.obj - _OPT_TOL:
+        if best is not None and _gap_within_tol(best.obj, node_lb):
             return _BBResult(
                 best=best,
                 lower_bound=min(best.obj, node_lb),
@@ -434,7 +444,7 @@ def _bounded_branch_and_bound(
             leaf_choices = [bounds.get(i, (0, 0))[0] for i in range(len(probs))]
             leaf_cand = _eval_choices(probs, leaf_choices)
             if _is_feasible(leaf_cand, b_cap, a_cap, r_cap) and (
-                best is None or leaf_cand.obj < best.obj - 1e-14
+                best is None or _strictly_better(leaf_cand.obj, best.obj)
             ):
                 best = leaf_cand
             continue
@@ -478,10 +488,10 @@ def _bounded_branch_and_bound(
             recorded_lbs.append(c_lb)
             c_la, c_lr = lam_a, lam_r
             if _is_feasible(c_lb_cand, b_cap, a_cap, r_cap) and (
-                best is None or c_lb_cand.obj < best.obj - 1e-14
+                best is None or _strictly_better(c_lb_cand.obj, best.obj)
             ):
                 best = c_lb_cand
-            if best is not None and c_lb >= best.obj - _OPT_TOL:
+            if best is not None and _gap_within_tol(best.obj, c_lb):
                 continue
 
             if child_dual_iters > 0 and dp_calls < eff_max_dp_calls:
@@ -500,7 +510,7 @@ def _bounded_branch_and_bound(
                 )
                 dp_calls += dual_res.dp_calls
                 if dual_res.best_feas is not None and (
-                    best is None or dual_res.best_feas.obj < best.obj - 1e-14
+                    best is None or _strictly_better(dual_res.best_feas.obj, best.obj)
                 ):
                     best = dual_res.best_feas
                 if dual_res.proven_infeasible:
@@ -515,7 +525,7 @@ def _bounded_branch_and_bound(
                     c_la = dual_res.lam_a
                     c_lr = dual_res.lam_r
                     recorded_lbs.append(c_lb)
-                if best is not None and c_lb >= best.obj - _OPT_TOL:
+                if best is not None and _gap_within_tol(best.obj, c_lb):
                     continue
 
             heapq.heappush(

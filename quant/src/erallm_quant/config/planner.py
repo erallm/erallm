@@ -44,6 +44,7 @@ class PlannerConfig:
     lm_head_codec: str | None = None
     embed_codec: str | None = None
     embed_bits: int | None = None
+    embed_group_size: int | None = None
     ple_bits: int | None = None
     kappa: tuple[tuple[str, float], ...] = ()
     rho: float = 0.0
@@ -130,6 +131,16 @@ class PlannerConfig:
                 self.embed_codec is None or self.embed_codec == "affine",
                 f"planner.embed_bits={self.embed_bits!r} conflicts with planner.embed_codec={self.embed_codec!r}",
             )
+        if self.embed_group_size is not None:
+            _req(
+                _is_int(self.embed_group_size) and self.embed_group_size > 0,
+                f"planner.embed_group_size must be positive int or null, got {self.embed_group_size!r}",
+            )
+            _req(
+                self.embed_codec is None or self.embed_codec == "affine",
+                f"planner.embed_group_size={self.embed_group_size!r} conflicts with "
+                f"planner.embed_codec={self.embed_codec!r}",
+            )
         if self.ple_bits is not None:
             _req(
                 _is_int(self.ple_bits) and self.ple_bits in VALID_PLE_BITS,
@@ -198,6 +209,9 @@ class PlannerConfig:
             "lm_head_codec": self.lm_head_codec,
             "embed_codec": self.embed_codec,
             "embed_bits": (int(self.embed_bits) if self.embed_bits is not None else None),
+            "embed_group_size": (
+                int(self.embed_group_size) if self.embed_group_size is not None else None
+            ),
             "ple_bits": (int(self.ple_bits) if self.ple_bits is not None else None),
             "kappa": self.kappa_dict(),
             "rho": float(self.rho),
@@ -354,6 +368,12 @@ def validate_v3_planner_binding(cfg: Any) -> None:
         _req(
             cfg.dense.embed_bits == planner.embed_bits,
             f"dense.embed_bits={cfg.dense.embed_bits!r} conflicts with planner.embed_bits={planner.embed_bits!r}",
+        )
+    if planner.embed_group_size is not None:
+        _req(
+            planner.embed_group_size == 64,
+            f"planner.embed_group_size={planner.embed_group_size!r} is unsupported by export "
+            "runtime (CUDA/Metal affine embeddings require group_size=64)",
         )
     if planner.ple_bits is not None:
         _req(

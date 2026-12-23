@@ -128,7 +128,13 @@ def _export_root_stage_b(
                 "language_model.model.embed_tokens.weight",
             ),
         )
-        _pack_affine_dict(tensors, "language_model.model.embed_tokens", emb, bits=embed_bits, gs=64)
+        _pack_affine_dict(
+            tensors,
+            "language_model.model.embed_tokens",
+            emb,
+            bits=embed_bits,
+            gs=policy.embed_group_size,
+        )
         del emb
 
     norm_conv = policy.norm_convention

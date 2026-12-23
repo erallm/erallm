@@ -261,7 +261,11 @@ def expected_affine_specs(
     eff_aux_gs = int(policy.aux_group_size if policy is not None else aux_group_size)
     eff_trunk_gs = int(policy.trunk_group_size if policy is not None else trunk_group_size)
 
-    specs: dict[str, tuple[int, int]] = {"language_model.model.embed_tokens": (int(embed_bits), 64)}
+    eff_embed_gs = int(getattr(policy, "embed_group_size", 64))
+
+    specs: dict[str, tuple[int, int]] = {
+        "language_model.model.embed_tokens": (int(embed_bits), eff_embed_gs)
+    }
     if eff_lm_codec == "affine":
         specs["language_model.lm_head"] = (8, eff_lm_gs)
     if eff_root_aux == "affine":
