@@ -14,7 +14,7 @@
     "check": "tsc --noEmit && npm run lint"
   },
   "dependencies": {
-    "@void/react": "1.13.1",
+    "@void/react": "1.18.1",
     "posthog-js": "1.457.14",
     "react": "19.3.1",
     "react-dom": "19.3.1",
