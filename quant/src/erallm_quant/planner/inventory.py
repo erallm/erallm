@@ -256,11 +256,25 @@ class ModelInventory:
         nl = int(n_layers)
         hid = int(hidden_size)
 
-        raw_tie = config.get("tie_word_embeddings")
-        if raw_tie is None:
-            raw_tie = tc.get("tie_word_embeddings")
-        if raw_tie is not None:
-            _req(isinstance(raw_tie, bool), f"tie_word_embeddings must be bool, got {raw_tie!r}")
+        raw_tie_root = config.get("tie_word_embeddings")
+        raw_tie_tc = tc.get("tie_word_embeddings")
+        if raw_tie_root is not None:
+            _req(
+                isinstance(raw_tie_root, bool),
+                f"tie_word_embeddings must be bool, got {raw_tie_root!r}",
+            )
+        if raw_tie_tc is not None:
+            _req(
+                isinstance(raw_tie_tc, bool),
+                f"text_config.tie_word_embeddings must be bool, got {raw_tie_tc!r}",
+            )
+        if raw_tie_root is not None and raw_tie_tc is not None:
+            _req(
+                raw_tie_root == raw_tie_tc,
+                f"conflicting tie_word_embeddings between root ({raw_tie_root!r}) "
+                f"and text_config ({raw_tie_tc!r})",
+            )
+        raw_tie = raw_tie_root if raw_tie_root is not None else raw_tie_tc
 
         trunk_l: list[list[TensorEntry]] = [[] for _ in range(nl)]
         aux_l: list[list[TensorEntry]] = [[] for _ in range(nl)]

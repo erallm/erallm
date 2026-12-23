@@ -30,14 +30,15 @@ def _loads_no_dup_keys(raw_text: str, context: str) -> Any:
     return json.loads(raw_text, object_pairs_hook=_hook)
 
 
-def _list_safetensors_in_dirs(dirs: Iterable[Path]) -> dict[Path, str]:
+def _list_safetensors_entries(dirs: Iterable[Path]) -> dict[Path, str]:
+    """List every `.safetensors` directory entry (including dotfiles and symlinks) without collapsing aliases."""
     found: dict[Path, str] = {}
     for d in sorted({p.resolve() for p in dirs}):
         if not d.is_dir():
             continue
         for c in sorted(d.iterdir()):
             if (c.is_file() or c.is_symlink()) and c.suffix.lower() == ".safetensors":
-                found[c.resolve()] = str(c.relative_to(d)) if d == c.parent.resolve() else c.name
+                found[d / c.name] = c.name
     return found
 
 
@@ -47,7 +48,6 @@ def _read_all_safetensors_headers(
 ) -> dict[str, tuple[tuple[int, ...], str]]:
     idx_path = model_dir / "model.safetensors.index.json"
     specs: dict[str, tuple[tuple[int, ...], str]] = {}
-    top_st = _list_safetensors_in_dirs((model_dir,))
     if idx_path.is_file():
         idx_real = check_read_path(idx_path, eff_roots, "model.safetensors.index.json")
         idx_obj = _loads_no_dup_keys(idx_real.read_text(encoding="utf-8"), str(idx_real))
@@ -61,21 +61,30 @@ def _read_all_safetensors_headers(
             weight_map[k] = v
         shard_real_by_name: dict[str, Path] = {}
         shards_by_real: dict[Path, tuple[str, dict[str, Any]]] = {}
+        indexed_entries: set[Path] = set()
+        scan_dirs: list[Path] = [model_dir]
         for shard_name in sorted(set(weight_map.values())):
             sp = Path(shard_name)
             if "\\" in shard_name or sp.is_absolute() or ".." in sp.parts:
                 raise ValueError(f"safetensors shard path escapes model_dir: {shard_name!r}")
-            shard_real = check_read_path(
-                model_dir / sp, eff_roots, f"safetensors shard {shard_name!r}"
-            )
+            cand_path = model_dir / sp
+            shard_real = check_read_path(cand_path, eff_roots, f"safetensors shard {shard_name!r}")
             if not shard_real.is_file():
                 raise FileNotFoundError(f"missing safetensors shard: {shard_real}")
+            if shard_real in shards_by_real:
+                raise ValueError(
+                    f"duplicate safetensors shard alias {shard_name!r} "
+                    f"pointing to same file as {shards_by_real[shard_real][0]!r}"
+                )
             shard_real_by_name[shard_name] = shard_real
-            if shard_real not in shards_by_real:
-                hdr, _ = read_safetensors_header(shard_real)
-                shards_by_real[shard_real] = (shard_name, hdr)
-        all_dir_st = _list_safetensors_in_dirs((model_dir, *(p.parent for p in shards_by_real)))
-        unindexed = sorted(name for p, name in all_dir_st.items() if p not in shards_by_real)
+            indexed_entries.add(cand_path.parent.resolve() / cand_path.name)
+            scan_dirs.append(cand_path.parent)
+            scan_dirs.append(shard_real.parent)
+            hdr, _ = read_safetensors_header(shard_real)
+            shards_by_real[shard_real] = (shard_name, hdr)
+        allowed_entries = indexed_entries | set(shards_by_real.keys())
+        all_dir_st = _list_safetensors_entries(scan_dirs)
+        unindexed = sorted(name for p, name in all_dir_st.items() if p not in allowed_entries)
         if unindexed:
             raise ValueError(f"unindexed safetensors shard(s) in {model_dir}: {unindexed[:5]}")
         seen_shard_of: dict[str, str] = {}
@@ -111,7 +120,10 @@ def _read_all_safetensors_headers(
     if not single.is_file():
         raise FileNotFoundError(f"neither {idx_path} nor {single} found")
     single_real = check_read_path(single, eff_roots, "model.safetensors")
-    extra_st = sorted(name for p, name in top_st.items() if p != single_real)
+    single_entry = model_dir.resolve() / "model.safetensors"
+    allowed_single = {single_entry, single_real}
+    all_single_st = _list_safetensors_entries((model_dir, single_real.parent))
+    extra_st = sorted(name for p, name in all_single_st.items() if p not in allowed_single)
     if extra_st:
         raise ValueError(
             f"multiple safetensors files in {model_dir} without model.safetensors.index.json: {extra_st[:5]}"

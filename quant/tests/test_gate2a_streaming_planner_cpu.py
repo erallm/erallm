@@ -760,3 +760,38 @@ def test_round1_review_regressions_fail_closed(
     )
     with pytest.raises(ValueError, match="multiple safetensors files"):
         ModelInventory.from_model_dir(hid_single_dir)
+
+    # 7. Round 3 regressions: conflicting root/text_config tie_word_embeddings & symlink alias / nested hidden shards.
+    bad_tie_cfg = copy.deepcopy(raw_q4["config"])
+    bad_tie_cfg["tie_word_embeddings"] = False
+    bad_tie_cfg["text_config"]["tie_word_embeddings"] = True
+    with pytest.raises(ValueError, match="conflicting tie_word_embeddings"):
+        ModelInventory.from_header_specs(bad_tie_cfg, full_specs)
+
+    # Symlink alias .extra.safetensors -> existing shard rejected in indexed and single-file dirs.
+    sym_idx_dir = build_synthetic_qwen4_dir(tmp_path / "sym_idx")
+    (sym_idx_dir / ".extra.safetensors").symlink_to(
+        sym_idx_dir / "model-00001-of-00002.safetensors"
+    )
+    with pytest.raises(ValueError, match="unindexed safetensors shard"):
+        ModelInventory.from_model_dir(sym_idx_dir)
+
+    sym_single_dir = tmp_path / "sym_single"
+    sym_single_dir.mkdir()
+    (sym_single_dir / "config.json").write_text(json.dumps(d_cfg), encoding="utf-8")
+    write_header_only_safetensors(sym_single_dir / "model.safetensors", d_specs)
+    (sym_single_dir / ".extra.safetensors").symlink_to(sym_single_dir / "model.safetensors")
+    with pytest.raises(ValueError, match="multiple safetensors files"):
+        ModelInventory.from_model_dir(sym_single_dir)
+
+    # Symlinked model.safetensors -> nested/model.safetensors rejects nested/.extra.safetensors.
+    nested_dir = tmp_path / "nested_single"
+    (nested_dir / "nested").mkdir(parents=True)
+    (nested_dir / "config.json").write_text(json.dumps(d_cfg), encoding="utf-8")
+    write_header_only_safetensors(nested_dir / "nested" / "model.safetensors", d_specs)
+    (nested_dir / "model.safetensors").symlink_to(nested_dir / "nested" / "model.safetensors")
+    write_header_only_safetensors(
+        nested_dir / "nested" / ".extra.safetensors", {"extra.weight": ((64, 64), "BF16")}
+    )
+    with pytest.raises(ValueError, match="multiple safetensors files"):
+        ModelInventory.from_model_dir(nested_dir)

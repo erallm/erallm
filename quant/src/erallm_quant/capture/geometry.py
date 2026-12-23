@@ -455,11 +455,15 @@ def validate_source_tensor_specs(
     tc = validate_text_config(cfg_plain)
     if list(tc.get("layer_types", [])) != list(LAYER_TYPES):
         raise ValueError("layer_types sequence does not match executable topology")
-    raw_tie = cfg_plain.get("tie_word_embeddings")
-    if raw_tie is None:
-        raw_tie = tc.get("tie_word_embeddings")
-    if raw_tie is True:
+    raw_tie_root = cfg_plain.get("tie_word_embeddings")
+    raw_tie_tc = tc.get("tie_word_embeddings")
+    if raw_tie_root is True or raw_tie_tc is True:
         raise ValueError("tie_word_embeddings=True is unsupported by executable topology")
+    if raw_tie_root is not None and raw_tie_tc is not None and raw_tie_root != raw_tie_tc:
+        raise ValueError(
+            f"conflicting tie_word_embeddings between root ({raw_tie_root!r}) "
+            f"and text_config ({raw_tie_tc!r})"
+        )
 
     req, mtp_rel, optional_keys = _build_expected_source_specs(tc)
     expected_keys: set[str] = set(req)
