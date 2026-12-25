@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -310,6 +311,28 @@ def validate_model_config(
     return validate_text_config(json.loads(cfg_path.read_text(encoding="utf-8")))
 
 
+_VISION_RE = re.compile(
+    r"model\.visual\.(?:pos_embed\.weight|(?:patch_embed\.proj|merger\.(?:linear_fc[12]|norm)|"
+    r"blocks\.(\d+)\.(?:attn\.(?:proj|qkv)|mlp\.linear_fc[12]|norm[12]))\.(?:weight|bias))"
+)
+
+
+def is_non_text_source_tensor(config: Mapping[str, Any], name: str, dtype: str) -> bool:
+    """Only declared Qwen4 vision weights are outside the text export and its rate denominator."""
+    if dtype != "BF16" or config.get("model_type") != MODEL_TYPE:
+        return False
+    match = _VISION_RE.fullmatch(name)
+    vision = config.get("vision_config")
+    if (
+        not match
+        or not isinstance(vision, Mapping)
+        or vision.get("model_type") != "qwen4_moe_vision"
+    ):
+        return False
+    depth = vision.get("depth")
+    return type(depth) is int and depth > 0 and (match[1] is None or int(match[1]) < depth)
+
+
 def _build_expected_source_specs(
     tc: dict[str, Any],
 ) -> tuple[
@@ -471,7 +494,12 @@ def validate_source_tensor_specs(
         got = tensor_specs.get(k)
         if got is None:
             raise ValueError(f"missing required tensor {k!r}")
-        if tuple(got[0]) != exp_shape or str(got[1]) != exp_dt:
+        # Source depthwise kernels use [C, 1, K]. The writer also accepts
+        # [C, K, 1] and packs both into the same checkpoint layout.
+        shape = tuple(got[0])
+        if k.endswith(".conv1d.weight") and shape == (exp_shape[0], 1, exp_shape[1]):
+            shape = exp_shape
+        if shape != exp_shape or str(got[1]) != exp_dt:
             raise ValueError(f"tensor {k!r} spec {got!r} != expected {(exp_shape, exp_dt)!r}")
 
     mtp_prefixes = ("mtp.", "language_model.mtp.", "model.language_model.mtp.")

@@ -12,11 +12,6 @@ from erallm_quant.config.guards import _is_int, _req, check_read_path
 
 from .payload import DTYPE_ITEMSIZE
 
-_NON_ASSET_SUFFIXES: frozenset[str] = frozenset(
-    {".safetensors", ".bin", ".pt", ".pth", ".gguf", ".npz", ".npy", ".lock", ".tmp"}
-)
-_NON_ASSET_NAMES: frozenset[str] = frozenset({"model.safetensors.index.json"})
-
 
 def _loads_no_dup_keys(raw_text: str, context: str) -> Any:
     def _hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -159,12 +154,46 @@ def _validate_shape_dtype(name: str, raw_shape: Iterable[Any], dtype: str) -> tu
     return tuple(dims)
 
 
-def _sum_asset_file_bytes(resolved_dir: Path) -> int:
+# Conservative upper bound for `export/tokenizer_cfg.py:synthesize_tokenizer_json_pure_python`
+# (`indent=2`, `ensure_ascii=True` BPE vocab + merges JSON expansion plus fixed skeleton).
+_SYNTH_TOKENIZER_JSON_MULTIPLIER = 6
+_SYNTH_TOKENIZER_JSON_OVERHEAD_BYTES = 4096
+
+
+def _sum_asset_file_bytes(resolved_dir: Path, roots: tuple[str | Path, ...]) -> int:
+    """Match export/tokenizer_cfg.py source precedence for the disk-size assets.
+
+    Manifest bytes and safetensors headers are reserved separately. When only
+    `tiktoken.model` is present (no `tokenizer.json` in `tokenizer-compat/` or
+    the model root), reserves space for the synthesized `tokenizer.json` written
+    at export time.
+    """
+    compat = resolved_dir / "tokenizer-compat"
+    hf = (compat, resolved_dir)
     total = 0
-    for child in sorted(resolved_dir.iterdir()):
-        if child.name.startswith(".") or not child.is_file():
-            continue
-        if child.name in _NON_ASSET_NAMES or child.suffix.lower() in _NON_ASSET_SUFFIXES:
-            continue
-        total += int(child.stat().st_size)
+    tiktoken_bytes = 0
+    has_tokenizer_json = False
+    for name, dirs in (
+        ("LICENSE", (resolved_dir,)),
+        ("generation_config.json", (resolved_dir,)),
+        ("tiktoken.model", (resolved_dir, compat)),
+        ("tokenizer.json", hf),
+        ("tokenizer_config.json", hf),
+        ("special_tokens_map.json", hf),
+        ("chat_template.jinja", hf),
+    ):
+        for directory in dirs:
+            candidate = directory / name
+            if candidate.is_file():
+                size = check_read_path(candidate, roots, name).stat().st_size
+                total += size
+                if name == "tiktoken.model":
+                    tiktoken_bytes = size
+                elif name == "tokenizer.json":
+                    has_tokenizer_json = True
+                break
+    if not has_tokenizer_json and tiktoken_bytes > 0:
+        total += (
+            _SYNTH_TOKENIZER_JSON_MULTIPLIER * tiktoken_bytes + _SYNTH_TOKENIZER_JSON_OVERHEAD_BYTES
+        )
     return total
