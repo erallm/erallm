@@ -155,7 +155,7 @@ def _validate_shape_dtype(name: str, raw_shape: Iterable[Any], dtype: str) -> tu
 
 
 # Conservative upper bound for `export/tokenizer_cfg.py:synthesize_tokenizer_json_pure_python`
-# (`indent=2`, `ensure_ascii=True`: ~5.83x `tiktoken.model` on Qwen4's 248k BPE vocab + JSON skeleton).
+# (`indent=2`, `ensure_ascii=True` BPE vocab + merges JSON expansion plus fixed skeleton).
 _SYNTH_TOKENIZER_JSON_MULTIPLIER = 6
 _SYNTH_TOKENIZER_JSON_OVERHEAD_BYTES = 4096
 
