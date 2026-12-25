@@ -154,26 +154,46 @@ def _validate_shape_dtype(name: str, raw_shape: Iterable[Any], dtype: str) -> tu
     return tuple(dims)
 
 
+# Conservative upper bound for `export/tokenizer_cfg.py:synthesize_tokenizer_json_pure_python`
+# (`indent=2`, `ensure_ascii=True`: ~5.83x `tiktoken.model` on Qwen4's 248k BPE vocab + JSON skeleton).
+_SYNTH_TOKENIZER_JSON_MULTIPLIER = 6
+_SYNTH_TOKENIZER_JSON_OVERHEAD_BYTES = 4096
+
+
 def _sum_asset_file_bytes(resolved_dir: Path, roots: tuple[str | Path, ...]) -> int:
     """Match export/tokenizer_cfg.py source precedence for the disk-size assets.
 
-    Manifest bytes are reserved separately. Generated files without a source
-    have no exact size until export.
+    Manifest bytes and safetensors headers are reserved separately. When only
+    `tiktoken.model` is present (no `tokenizer.json` in `tokenizer-compat/` or
+    the model root), reserves space for the synthesized `tokenizer.json` written
+    at export time.
     """
     compat = resolved_dir / "tokenizer-compat"
     hf = (compat, resolved_dir)
     total = 0
+    tiktoken_bytes = 0
+    has_tokenizer_json = False
     for name, dirs in (
         ("LICENSE", (resolved_dir,)),
         ("generation_config.json", (resolved_dir,)),
         ("tiktoken.model", (resolved_dir, compat)),
         ("tokenizer.json", hf),
         ("tokenizer_config.json", hf),
+        ("special_tokens_map.json", hf),
         ("chat_template.jinja", hf),
     ):
         for directory in dirs:
             candidate = directory / name
             if candidate.is_file():
-                total += check_read_path(candidate, roots, name).stat().st_size
+                size = check_read_path(candidate, roots, name).stat().st_size
+                total += size
+                if name == "tiktoken.model":
+                    tiktoken_bytes = size
+                elif name == "tokenizer.json":
+                    has_tokenizer_json = True
                 break
+    if not has_tokenizer_json and tiktoken_bytes > 0:
+        total += (
+            _SYNTH_TOKENIZER_JSON_MULTIPLIER * tiktoken_bytes + _SYNTH_TOKENIZER_JSON_OVERHEAD_BYTES
+        )
     return total

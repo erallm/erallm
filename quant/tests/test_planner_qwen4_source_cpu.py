@@ -54,12 +54,21 @@ def test_inventory_counts_selected_tokenizer_assets_once(tmp_path: Path) -> None
     (model / "config.json").write_text(json.dumps(raw["config"]))
     write_header_only_safetensors(model / "model.safetensors", specs)
     (model / "tokenizer_config.json").write_bytes(b"root-config")
+    (model / "special_tokens_map.json").write_bytes(b"root-special")
     (model / "tiktoken.model").write_bytes(b"raw")
     (model / "README.md").write_bytes(b"not exported")
-    (compat / "tokenizer.json").write_bytes(b"tokenizer")
     (compat / "tokenizer_config.json").write_bytes(b"hf")
     (compat / "tiktoken.model").write_bytes(b"unused")
-    assert ModelInventory.from_model_dir(model).asset_bytes == len(b"rawtokenizerhf")
+    # Without tokenizer.json, tiktoken.model triggers the synthesized tokenizer.json reserve,
+    # and root special_tokens_map.json is included when absent from tokenizer-compat/.
+    assert ModelInventory.from_model_dir(model).asset_bytes == (
+        len(b"raw") + len(b"hf") + len(b"root-special") + 6 * len(b"raw") + 4096
+    )
+    # Once tokenizer.json and special_tokens_map.json exist in tokenizer-compat/,
+    # exact compat files take precedence and no synthesis reserve is added.
+    (compat / "tokenizer.json").write_bytes(b"tokenizer")
+    (compat / "special_tokens_map.json").write_bytes(b"stm")
+    assert ModelInventory.from_model_dir(model).asset_bytes == len(b"rawtokenizerhfstm")
     outside = tmp_path / "outside"
     outside.write_bytes(b"outside")
     (compat / "chat_template.jinja").symlink_to(outside)
