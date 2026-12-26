@@ -120,6 +120,13 @@ mod tests {
         assert_eq!(store.len(), 1);
         assert_eq!(store.tensor_bytes("w").unwrap(), &[1, 2, 3, 4, 5, 6, 7, 8]);
         store.advise_dontneed_shard(0).expect("fadvise dontneed");
+        store.release_uploaded();
+        let reopened = open_dir(&dir).expect("reopen after upload");
+        assert_eq!(
+            reopened.tensor_bytes("w").unwrap(),
+            &[1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        drop(reopened);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

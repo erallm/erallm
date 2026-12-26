@@ -513,7 +513,13 @@ fn auth_and_host_reject_before_100_continue_and_absolute_read_deadline_fires() {
         );
     });
     let mut c3 = TcpStream::connect(addr3).unwrap();
-    c3.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut r3 = c3.try_clone().unwrap();
+    r3.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let reader3 = std::thread::spawn(move || {
+        let mut resp = String::new();
+        let _ = r3.read_to_string(&mut resp);
+        resp
+    });
     c3.write_all(
         b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer top-secret\r\nContent-Length: 100\r\n\r\n",
     )
@@ -524,8 +530,7 @@ fn auth_and_host_reject_before_100_continue_and_absolute_read_deadline_fires() {
         }
         std::thread::sleep(Duration::from_millis(55));
     }
-    let mut resp3 = String::new();
-    let _ = c3.read_to_string(&mut resp3);
+    let resp3 = reader3.join().unwrap();
     assert!(
         resp3.starts_with("HTTP/1.1 408 "),
         "expected 408 Request Timeout on slow trickle upload, got: {resp3}"

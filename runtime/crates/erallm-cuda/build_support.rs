@@ -1,0 +1,201 @@
+//! CUDA toolchain policy shared by the Cargo build script and CPU-only tests.
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub fn units(src: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = fs::read_dir(src)
+        .expect("read CUDA sources")
+        .map(|entry| entry.expect("read CUDA source entry").path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "cu") && p.is_file())
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty(), "no CUDA sources in {}", src.display());
+    paths
+}
+
+/// Template-heavy small-M kernels: the critical path of every CUDA build.
+const LONG_POLE_UNIT: &str = "trellis_smallm_mma_v2.cu";
+
+/// Launch the template-heavy small-M kernels first. On T4 this unit was still compiling
+/// after all 49 others had finished. Keep the archive and log order independent of scheduling.
+pub fn compile_order(sources: &[PathBuf]) -> Vec<usize> {
+    let mut order: Vec<_> = (0..sources.len()).collect();
+    order.sort_by_key(|&i| !sources[i].ends_with(LONG_POLE_UNIT));
+    order
+}
+
+/// `nvcc --threads` for one unit of a multi-target fatbin build.
+///
+/// nvcc compiles the `-gencode` targets of one unit serially by default, so the long-pole unit
+/// alone bounds a multi-target build. Only that unit gets one thread per target, capped by
+/// `cpus`; the other units already run in parallel across jobs.
+pub fn nvcc_threads(unit: &Path, arch_flags: &[String], cpus: usize) -> Option<usize> {
+    let targets = arch_flags
+        .iter()
+        .filter(|f| f.starts_with("-gencode="))
+        .count();
+    let threads = targets.min(cpus);
+    (unit.ends_with(LONG_POLE_UNIT) && threads > 1).then_some(threads)
+}
+
+fn valid_arch_suffix(suffix: &str) -> bool {
+    let n_digits = suffix.chars().take_while(char::is_ascii_digit).count();
+    let tail = &suffix[n_digits..];
+    n_digits >= 2 && (tail.is_empty() || matches!(tail, "a" | "f"))
+}
+
+/// Convert `CUDA_ARCH` into `nvcc` architecture flags.
+///
+/// A single target (e.g. `sm_89`, `sm_75`, `native`) emits `-arch=<target>` verbatim.
+/// A comma- or semicolon-separated list (e.g. `sm_80,sm_86,sm_89,sm_90,sm_120,compute_120`)
+/// emits explicit `-gencode=arch=compute_XX,code=...` fatbin flags.
+pub fn arch_flags(arch: &str) -> Vec<String> {
+    let trimmed = arch.trim();
+    assert!(!trimmed.is_empty(), "CUDA_ARCH must not be empty");
+    if !trimmed.contains([',', ';']) {
+        return vec![format!("-arch={trimmed}")];
+    }
+    let mut flags = Vec::new();
+    for raw in trimmed.split([',', ';']) {
+        let tok = raw.trim();
+        assert!(
+            !tok.is_empty(),
+            "CUDA_ARCH `{arch}` contains an empty entry"
+        );
+        if let Some(suffix) = tok.strip_prefix("sm_") {
+            assert!(
+                valid_arch_suffix(suffix),
+                "invalid CUDA_ARCH target `{tok}` (expected `sm_XX[a|f]`)"
+            );
+            flags.push(format!("-gencode=arch=compute_{suffix},code={tok}"));
+        } else if let Some(suffix) = tok.strip_prefix("compute_") {
+            assert!(
+                valid_arch_suffix(suffix),
+                "invalid CUDA_ARCH target `{tok}` (expected `compute_XX[a|f]`)"
+            );
+            flags.push(format!("-gencode=arch={tok},code={tok}"));
+        } else {
+            panic!(
+                "unsupported multi-arch CUDA_ARCH entry `{tok}` (expected `sm_XX` or `compute_XX`)"
+            );
+        }
+    }
+    assert!(!flags.is_empty(), "CUDA_ARCH must list at least one target");
+    flags
+}
+
+// Digitless targets rely on the device-pass guards and runtime capability probes.
+// For multi-arch fatbins, enable SM80+ MMA if any listed target is digitless or >= sm_80.
+pub fn mma(arch: &str, requested: Option<&str>) -> bool {
+    match requested {
+        Some("0") => false,
+        Some("1") => true,
+        Some("") | None => arch
+            .split([',', ';'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .any(|tok| {
+                let digits: String = tok.chars().filter(char::is_ascii_digit).collect();
+                !matches!(digits.parse::<u32>(), Ok(sm) if sm < 80)
+            }),
+        _ => panic!("ERALLM_GDN_CHUNK_WY_MMA_ENABLED must be 0 or 1"),
+    }
+}
+
+/// Host C++ flags passed to `cl.exe` via `nvcc -Xcompiler=...` matching Rust's selected CRT.
+pub fn msvc_host_compiler_flags(crt_static: bool) -> &'static str {
+    if crt_static {
+        "/MT,/EHsc,/fp:precise,/utf-8,/bigobj"
+    } else {
+        "/MD,/EHsc,/fp:precise,/utf-8,/bigobj"
+    }
+}
+
+pub fn lib_dirs(root: &Path, arch: &str, msvc: bool) -> Vec<PathBuf> {
+    if msvc {
+        return vec![root.join("lib/x64")];
+    }
+    let target = if arch == "aarch64" { "sbsa" } else { "x86_64" };
+    vec![
+        root.join("lib64"),
+        root.join(format!("targets/{target}-linux/lib")),
+    ]
+}
+
+/// Prefer `cudart_static.lib` on MSVC so `erallm.exe` needs no `cudart64_*.dll` at startup.
+///
+/// `cudart_static.lib` pulls the static CRT (`LIBCMT`), so it is only safe with `+crt-static`.
+/// A `/MD` build (e.g. `cargo install`, which ignores the workspace `.cargo/config.toml`) links
+/// the `cudart64_*.dll` import library instead of mixing two C runtimes.
+pub fn cudart_link_lib(
+    search_lib_dirs: &[PathBuf],
+    msvc: bool,
+    crt_static: bool,
+) -> (&'static str, &'static str) {
+    if msvc
+        && crt_static
+        && search_lib_dirs
+            .iter()
+            .any(|dir| dir.join("cudart_static.lib").is_file())
+    {
+        ("static", "cudart_static")
+    } else {
+        ("dylib", "cudart")
+    }
+}
+
+fn find_cublas_dll_in_root(root: &Path) -> Option<String> {
+    let mut matches = Vec::new();
+    for rel in ["bin", "bin/x64"] {
+        let dir = root.join(rel);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.path().is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            if let Some(rest) = lower
+                .strip_prefix("cublas64_")
+                .and_then(|s| s.strip_suffix(".dll"))
+            {
+                if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                    matches.push(name);
+                }
+            }
+        }
+    }
+    matches.sort();
+    matches.pop()
+}
+
+/// Extract the major version from a `cublas64_<major>.dll` filename.
+pub fn cublas_dll_major(dll_name: &str) -> Option<u32> {
+    let lower = dll_name.to_ascii_lowercase();
+    let digits = lower
+        .strip_prefix("cublas64_")
+        .and_then(|s| s.strip_suffix(".dll"))?;
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+/// Discover the runtime `cublas64_<major>.dll` matching the first Toolkit root that supplies
+/// `cublas.lib` in linker search order (falls back to the first root containing `cublas64_*.dll`).
+pub fn find_cublas_dll(roots: &[PathBuf], arch: &str, msvc: bool) -> Option<String> {
+    if msvc {
+        if let Some(selected) = roots.iter().find(|root| {
+            lib_dirs(root, arch, true)
+                .iter()
+                .any(|dir| dir.join("cublas.lib").is_file())
+        }) {
+            return find_cublas_dll_in_root(selected);
+        }
+    }
+    roots.iter().find_map(|root| find_cublas_dll_in_root(root))
+}

@@ -689,8 +689,7 @@ impl CudaStepDevice {
         drop(borrowed_view);
         drop(view_bufs);
         drop(rope);
-        let _ = bundle.advise_dontneed_all();
-        drop(bundle);
+        bundle.release_uploaded();
 
         let Some(ptr) = NonNull::new(raw) else {
             let msg = decode_c_err_buf(&err_buf);

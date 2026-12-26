@@ -28,7 +28,9 @@ from commit_check import PUBLIC_CODENAME_RE, STRUCTURAL_PRIVACY_PATTERNS
 HARD_MAX_LINES = 800
 SOURCE_EXTS = (".rs", ".py", ".cu", ".cuh", ".cpp", ".h")
 DEP_SECTIONS = ("dependencies", "build-dependencies", "dev-dependencies")
-HOSTED_RUNNERS = frozenset({"ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "macos-15"})
+HOSTED_RUNNERS = frozenset(
+    {"ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "windows-2022"}
+)
 RERUN_ACTIONS_WRITE = ("actions", "write", ".github/workflows/rerun-unacquired.yml:rerun")
 RELEASE_WORKFLOWS_WRITE_ALLOWLIST = frozenset(
     {f".github/workflows/release-{k}.yml" for k in ("rust", "python", "binaries")}

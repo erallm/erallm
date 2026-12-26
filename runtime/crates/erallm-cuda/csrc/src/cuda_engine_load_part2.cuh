@@ -59,6 +59,10 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   dev_scope.enter(device_id,
                   "cudaSetDevice(engine_create)");  // caller's device restored by the create entry
   cuda_initialized = true;
+  // Every engine initializes the verifier. Check its device image before uploading weights.
+  int verify_path = trellis::smv2::MODE_OFF;
+  chk_cuda(trellis::trellis_smallm_path(kernel_env.smallm_v2, &verify_path),
+           "CUDA verification requires an SM80+ device and SM80+ kernel image");
   if (profile_on) {
     profiler = std::make_unique<w6prof::Profiler>();  // bound per invocation (`w6prof::EngineStep`)
   }
@@ -121,6 +125,30 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
     chk_cuda(w5::require_hc_splitk("engine init"), "ERALLM_CUDA_WAVE5_HC_SPLITK=1 (SM80+)");
   chk_cuda(cudaStreamCreate(&compute_stream), "cudaStreamCreate");
   chk_cuda(side.init(), "w6c::SideStream::init");
+#if defined(_WIN32) && (defined(ERALLM_CUBLAS_LINK_MAJOR) || defined(CUBLAS_VER_MAJOR))
+#if defined(ERALLM_CUBLAS_LINK_MAJOR) && defined(CUBLAS_VER_MAJOR)
+  static_assert(ERALLM_CUBLAS_LINK_MAJOR == CUBLAS_VER_MAJOR,
+                "CUDA header CUBLAS_VER_MAJOR disagrees with linked cublas64_<major>.dll; align "
+                "CUDA_HOME/CUDA_PATH with NVCC");
+#endif
+#if defined(ERALLM_CUBLAS_LINK_MAJOR)
+  constexpr int kCublasDllMajor = ERALLM_CUBLAS_LINK_MAJOR;
+#else
+  constexpr int kCublasDllMajor = CUBLAS_VER_MAJOR;
+#endif
+  // Probe before the first delay-loaded cuBLAS call: a failed delay load raises an SEH exception.
+  const std::string major = std::to_string(kCublasDllMajor);
+  const std::string cublas_dll = "cublas64_" + major + ".dll";
+  if (::GetModuleHandleA(cublas_dll.c_str()) == nullptr &&
+      ::LoadLibraryA(cublas_dll.c_str()) == nullptr) {
+    const unsigned long win32_err = ::GetLastError();
+    throw std::runtime_error("failed to load " + cublas_dll + " (Win32 error " +
+                             std::to_string(win32_err) + "); it also needs cublasLt64_" + major +
+                             ".dll. Install the CUDA " + major +
+                             " Toolkit, or extract the erallm cuda" + major +
+                             "-runtime zip into the directory that holds erallm.exe");
+  }
+#endif
   chk_cublas(cublasCreate(&cublas), "cublasCreate");
   chk_cublas(cublasSetMathMode(cublas, CUBLAS_PEDANTIC_MATH), "cublasSetMathMode(PEDANTIC)");
   chk_cublas(cublasSetStream(cublas, compute_stream), "cublasSetStream");
@@ -499,7 +527,7 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   if (has_ple_l1) {
     ple_streamer.init(&vram, host_ctx, ple_step_batch_bf16, ple_dim);
   }
-  init_spec_verify_state(idx);
+  init_spec_verify_state(idx, verify_path);
   init_dense_scratch();  // after the MTP head: it scans trunk, head and MTP dense linears
   pos = 0;
 }

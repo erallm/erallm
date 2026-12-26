@@ -10,6 +10,7 @@ homepage.workspace = true
 keywords.workspace = true
 categories = ["science", "hardware-support"]
 build = "build.rs"
+links = "erallm_cuda"
 
 [features]
 default = []

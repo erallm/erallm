@@ -173,7 +173,7 @@ impl PleHostEngine {
     }
 
     /// Open `ple_table.bin` without prefaulting OS pages yet; call [`Self::warm_pages`] after
-    /// GPU weight upload and `CheckpointBundle::advise_dontneed_all()`.
+    /// GPU weight upload and release of the mapped weight shards.
     ///
     /// # Safety
     ///

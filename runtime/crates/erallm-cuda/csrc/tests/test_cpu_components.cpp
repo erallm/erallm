@@ -10,6 +10,16 @@
 #include "erallm_internal.h"
 #include "trellis_gemv_core.cuh"
 
+#if defined(_MSC_VER)
+#include <cstdlib>
+// Test-only adapter for the POSIX environment operations used by the reference headers.
+inline int setenv(const char* key, const char* value, int overwrite) {
+  if (!overwrite && std::getenv(key) != nullptr) return 0;
+  return _putenv_s(key, value);
+}
+inline int unsetenv(const char* key) { return _putenv_s(key, ""); }
+#endif
+
 #include "test_qsa_gdn_ref.h"
 #include "test_mma_spec_ref.h"
 #include "test_mtp_dc_ref.h"
