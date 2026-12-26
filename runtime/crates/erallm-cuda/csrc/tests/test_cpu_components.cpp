@@ -24,6 +24,7 @@
 #include "test_wave6_r14_ref.h"  // includes r1 .. r13
 #include "test_ple_affine8_ref.h"
 #include "test_recipe_b_ref.h"
+#include "test_moe_slab_plan_ref.h"
 #include <algorithm>
 #include <array>
 #include <cmath>

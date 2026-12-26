@@ -244,6 +244,7 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
     std::vector<int64_t> d_tr_p, d_su_p, d_sv_p;
 
     const std::string sw = lp + "mlp.switch_mlp.";
+    std::vector<erallm::MoeGroupSliceSpec> moe_specs;
     uint32_t gi = 0u;
     uint32_t loaded_e = 0u;
     while (idx.has(sw + "gate_proj.g" + std::to_string(gi) + ".trellis")) {
@@ -265,35 +266,12 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
           loaded_e, eg_cur, ne,  // bound BEFORE any upload
           "MoE expert count exceeds num_experts at layer " + std::to_string(l_idx));
 
-      auto upload_proj_group = [&](const ErallmCudaTensorView& tr_tv,
-                                   const ErallmCudaTensorView& su_tv,
-                                   const ErallmCudaTensorView& sv_tv, std::vector<int32_t>& rates_v,
-                                   std::vector<int64_t>& tr_pv, std::vector<int64_t>& su_pv,
-                                   std::vector<int64_t>& sv_pv) {
-        const int32_t rn = static_cast<int32_t>(tr_tv.shape[3]);
-        DeviceBuf<uint32_t> tr_dev;
-        DeviceBuf<uint16_t> su_dev, sv_dev;
-        tr_dev.upload_bytes(&vram, tr_tv.data, tr_tv.nbytes / sizeof(uint32_t), true);
-        su_dev.upload_bytes(&vram, su_tv.data, su_tv.nbytes / sizeof(uint16_t), true);
-        sv_dev.upload_bytes(&vram, sv_tv.data, sv_tv.nbytes / sizeof(uint16_t), true);
-
-        const size_t tr_per_e = tr_dev.count() / eg_cur;
-        const size_t su_per_e = su_dev.count() / eg_cur;
-        const size_t sv_per_e = sv_dev.count() / eg_cur;
-        for (uint32_t e_i = 0u; e_i < eg_cur; ++e_i) {
-          rates_v.push_back(rn);
-          tr_pv.push_back(reinterpret_cast<int64_t>(tr_dev.ptr() + e_i * tr_per_e));
-          su_pv.push_back(reinterpret_cast<int64_t>(su_dev.ptr() + e_i * su_per_e));
-          sv_pv.push_back(reinterpret_cast<int64_t>(sv_dev.ptr() + e_i * sv_per_e));
-        }
-        lw.moe_slab_trellis.push_back(std::move(tr_dev));
-        lw.moe_slab_suh.push_back(std::move(su_dev));
-        lw.moe_slab_svh.push_back(std::move(sv_dev));
-      };
-
-      upload_proj_group(g_tr, g_su, g_sv, g_rates, g_tr_p, g_su_p, g_sv_p);
-      upload_proj_group(u_tr, u_su, u_sv, u_rates, u_tr_p, u_su_p, u_sv_p);
-      upload_proj_group(d_tr, d_su, d_sv, d_rates, d_tr_p, d_su_p, d_sv_p);
+      moe_specs.push_back(erallm::MoeGroupSliceSpec{&g_tr, &g_su, &g_sv, eg_cur,
+                                                    static_cast<int32_t>(g_tr.shape[3]), 0u});
+      moe_specs.push_back(erallm::MoeGroupSliceSpec{&u_tr, &u_su, &u_sv, eg_cur,
+                                                    static_cast<int32_t>(u_tr.shape[3]), 1u});
+      moe_specs.push_back(erallm::MoeGroupSliceSpec{&d_tr, &d_su, &d_sv, eg_cur,
+                                                    static_cast<int32_t>(d_tr.shape[3]), 2u});
       loaded_e = loaded_next;
       ++gi;
     }
@@ -302,7 +280,13 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
       throw std::runtime_error("MoE group count mismatch between gate/up/down at layer " +
                                std::to_string(l_idx));
     }
-    if (loaded_e != ne || g_rates.size() != ne || u_rates.size() != ne || d_rates.size() != ne) {
+    if (loaded_e != ne) {
+      throw std::runtime_error("MoE expert count mismatch at layer " + std::to_string(l_idx));
+    }
+    erallm::upload_coalesced_moe_slices(vram, lw, moe_specs, g_rates, g_tr_p, g_su_p, g_sv_p,
+                                        u_rates, u_tr_p, u_su_p, u_sv_p, d_rates, d_tr_p, d_su_p,
+                                        d_sv_p);
+    if (g_rates.size() != ne || u_rates.size() != ne || d_rates.size() != ne) {
       throw std::runtime_error("MoE expert count mismatch at layer " + std::to_string(l_idx));
     }
 

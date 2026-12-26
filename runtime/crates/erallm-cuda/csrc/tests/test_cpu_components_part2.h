@@ -694,6 +694,9 @@ int main() {
   CHECK(recipe_b_test::run_all_recipe_b_tests());
   ++g_tests_passed;
   std::printf("[PASS] 30 recipe_b_raw_bf16_affine_lm_head_preflight_and_forced_rejects\n");
+  CHECK(moe_slab_test::run_all_moe_slab_plan_tests());
+  ++g_tests_passed;
+  std::printf("[PASS] 31 moe_slab_plan_256b_coalescing_disjoint_offsets_and_fail_closed\n");
   std::printf("ALL %d CPU UNIT TESTS PASSED.\n", g_tests_passed);
   return 0;
 }
