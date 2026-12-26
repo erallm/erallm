@@ -10,6 +10,7 @@ import contextlib
 import math
 import mmap
 import os
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -136,6 +137,7 @@ def compute_mckp_union_tables_q4(
     pairs: tuple[tuple[int, int], ...] = UNION_PAIRS,
     max_tok: int = 16384,
     ood_per_dom: int = OOD_PER_DOMAIN,
+    expert_indices: Sequence[int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float, float]:
     """Compute empirical nonlinear SwiGLU MSE tables across `pairs` with `domain_macro_weights_ml`
     (1/6 ML, 5/6 shared equally across remaining domains) on both routed and OOD terms.
@@ -175,13 +177,21 @@ def compute_mckp_union_tables_q4(
     ks_dn = sorted(set(kd for _, kd in pairs))
     pair_to_idx = {pr: pi for pi, pr in enumerate(pairs)}
 
+    if expert_indices is None:
+        active_e: Sequence[int] = range(n_exp)
+    else:
+        active_e = [int(ei) for ei in expert_indices]
+        for ei in active_e:
+            if ei < 0 or ei >= n_exp:
+                raise ValueError(f"expert index {ei} out of range [0, {n_exp})")
+
     e_in = np.zeros((n_exp, len(pairs)), dtype=np.float64)
     e_ood = np.zeros((n_exp, len(pairs)), dtype=np.float64)
     sig_in_sum = 0.0
     sig_ood_sum = 0.0
 
     with torch_mod.no_grad():
-        for e in range(n_exp):
+        for pos, e in enumerate(active_e):
             Wg_r, Wu_r, Wd_r = Wgu[e, :d_inter].float(), Wgu[e, d_inter:].float(), Wdn[e].float()
             ys_ood = (F_nn.silu(X_ood @ Wg_r.T) * (X_ood @ Wu_r.T)) @ Wd_r.T
             sig_ood_sum += float((w_ood * ys_ood.square().mean(dim=1).double()).sum().item())
@@ -251,7 +261,7 @@ def compute_mckp_union_tables_q4(
             del z_in_k, z_ood_k, ys_ood
             if has_in:
                 del X_in, w2_in, ys_in
-            if ((e + 1) & 31) == 0 or (e + 1) == n_exp:
+            if ((pos + 1) & 31) == 0 or (pos + 1) == len(active_e):
                 for k_gu in ks_gu:
                     _drop_mmap_pages(gu_by_k[k_gu])
                 for k_d in ks_dn:

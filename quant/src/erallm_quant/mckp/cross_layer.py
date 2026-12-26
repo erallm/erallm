@@ -75,6 +75,7 @@ def auto_homologous_u_bounds(
     *,
     step: int = 32,
     headroom_frac: float = 0.5,
+    max_down_frac: float | None = 0.015,
     pool_u_lo: int | None = None,
     pool_u_hi: int | None = None,
 ) -> tuple[int, int, int]:
@@ -82,6 +83,10 @@ def auto_homologous_u_bounds(
     n_exp = _require_strict_int(n_exp, "n_exp", min_val=1)
     u_ref = _require_strict_int(u_ref, "u_ref", min_val=0)
     step = _require_strict_int(step, "step", min_val=1)
+    if max_down_frac is not None and (
+        not math.isfinite(float(max_down_frac)) or float(max_down_frac) < 0.0
+    ):
+        raise ValueError(f"max_down_frac must be finite >= 0 or None, got {max_down_frac!r}")
     if pool_u_lo is not None:
         pool_u_lo = _require_strict_int(pool_u_lo, "pool_u_lo", min_val=0)
     if pool_u_hi is not None:
@@ -89,19 +94,26 @@ def auto_homologous_u_bounds(
     ks = sorted({int(p[0]) for p in active_pairs if int(p[0]) >= 3 and int(p[1]) >= 3})
     if not ks:
         ks = [min(int(p[0]) for p in active_pairs)]
-    k_floor = ks[0]
+    u_ref_k = u_ref // (3 * int(n_exp))
+    eligible_ks = [k for k in ks if k <= u_ref_k]
+    k_floor = max(eligible_ks) if eligible_ks else ks[0]
     u_floor = int(n_exp) * 3 * k_floor
     if u_ref < u_floor:
         raise ValueError(f"u_ref={u_ref} < zero-cliff u_floor={u_floor}")
     spare = u_ref - u_floor
     target_min = u_floor + headroom_frac * spare
-    n_down = max(0, math.floor((u_ref - target_min) / float(step)))
+    n_down_raw = max(0, math.floor((u_ref - target_min) / float(step)))
+    n_down = n_down_raw
+    if max_down_frac is not None:
+        n_down = min(
+            n_down, max(0, math.floor((float(max_down_frac) * float(u_ref)) / float(step)))
+        )
     u_min = u_ref - n_down * step
     if spare >= step and u_min <= u_floor:
         u_min = u_ref - max(0, ((spare - 1) // step)) * step
     max_pair_u = max(2 * kg + kd for kg, kd in active_pairs)
     hard_hi = int(n_exp) * max_pair_u
-    n_up = max(4, 3 * max(1, n_down))
+    n_up = max(4, 3 * max(1, n_down_raw))
     u_max = u_ref + n_up * step
     if pool_u_hi is not None:
         u_max = min(u_max, int(pool_u_hi))

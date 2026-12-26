@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -347,8 +347,7 @@ def _select_output_ldl_batch(
 def _quantize_projection_rates(
     *,
     nm: str,
-    e0: int,
-    e1: int,
+    chunk_e: Sequence[int],
     E: int,
     n_tiles: int,
     rates: tuple[int, ...],
@@ -403,7 +402,7 @@ def _quantize_projection_rates(
                 hp_b = Hp_shared if Hp_shared is not None else ld["Hp_dn"]
                 assert hp_b is not None
                 h_polish[b] = hessian.damped_h(
-                    hessian.shrink_h(ld[loost_emp_key], int(r_idx[e0 + b].size), hp_b, tau_shg),
+                    hessian.shrink_h(ld[loost_emp_key], int(r_idx[chunk_e[b]].size), hp_b, tau_shg),
                     0.01,
                 )
 
@@ -551,9 +550,12 @@ def _quantize_projection_rates(
                 if pinfo["accepted"] != "none":
                     polish_accepted[nm] += 1
 
-        suh_store[(nm, k)][e0:e1] = suh_use.half().cpu().numpy()
-        svh_store[(nm, k)][e0:e1] = svh_use.half().cpu().numpy()
-        words_l[(nm, k)][e0:e1] = trellis.pack_words_gpu(r_q["states"].reshape(E, n_tiles, 256), nw)
+        dst_idx = np.asarray(chunk_e, dtype=np.intp)
+        suh_store[(nm, k)][dst_idx] = suh_use.half().cpu().numpy()
+        svh_store[(nm, k)][dst_idx] = svh_use.half().cpu().numpy()
+        words_l[(nm, k)][dst_idx] = trellis.pack_words_gpu(
+            r_q["states"].reshape(E, n_tiles, 256), nw
+        )
         Wq = trellis.reconstruct(
             r_q["Q"], suh_use, svh_use, use_exact_fwht=use_exact_fwht
         ).transpose(1, 2)

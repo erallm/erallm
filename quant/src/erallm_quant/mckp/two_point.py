@@ -24,7 +24,7 @@ from .solver import _subset_can_reach_exact_masked, enforce_max_groups_mckp
 
 TWO_POINT_SLOPE: float = 4.0
 DEFAULT_TAIL_FRAC: float = 0.02
-DEFAULT_COLD_MIN_BITS: int = 3
+DEFAULT_COLD_MIN_BITS: int = 0
 DEFAULT_COLD_TOK_THRESH: int = 8192
 DEGENERATE_B_FRAC: float = 0.95
 SLOPE_FALLBACK_LO: float = 3.4

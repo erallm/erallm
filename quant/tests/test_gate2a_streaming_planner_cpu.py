@@ -517,7 +517,7 @@ def test_cli_plan_model_roundtrip_and_v1_v2_fingerprint_freeze(
     assert cfg.experts.yaqa_fisher is False and cfg.dense.bf16_prefix_layers == 0
     assert cfg.experts.probe_mode == "two_point"
     assert cfg.experts.probe_tail_frac == pytest.approx(0.02)
-    assert cfg.experts.cold_min_bits == 3
+    assert cfg.experts.cold_min_bits == 0
     assert cfg.allocation.mode == "inline" and cfg.allocation.cost.cost_mode == "rob_only"
     assert cfg.allocation.envelope == "none" and cfg.allocation.cross_layer is None
     assert parse_config(cfg.to_dict(), site=site_p).fingerprint() == cfg.fingerprint()
