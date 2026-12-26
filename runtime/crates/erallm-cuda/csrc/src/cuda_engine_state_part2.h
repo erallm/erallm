@@ -206,6 +206,51 @@ class AsyncPleCudaStreamer {
   int next_slot_ = 0;
 };
 
+// Allocate 3 contiguous 256-byte-aligned GPU slabs (`trellis`, `suh`, `svh`) for a layer's
+// validated MoE bit-groups, upload every slice, populate per-expert pointer tables, and transfer
+// slab ownership to `lw`.
+inline void upload_coalesced_moe_slices(
+    VramTracker& vram, LayerWeightsGpu& lw, const std::vector<MoeGroupSliceSpec>& specs,
+    std::vector<int32_t>& g_rates, std::vector<int64_t>& g_tr_p, std::vector<int64_t>& g_su_p,
+    std::vector<int64_t>& g_sv_p, std::vector<int32_t>& u_rates, std::vector<int64_t>& u_tr_p,
+    std::vector<int64_t>& u_su_p, std::vector<int64_t>& u_sv_p, std::vector<int32_t>& d_rates,
+    std::vector<int64_t>& d_tr_p, std::vector<int64_t>& d_su_p, std::vector<int64_t>& d_sv_p) {
+  if (specs.empty()) return;
+  const MoeLayerSlabPlan plan = plan_moe_layer_slabs(specs);
+
+  DeviceBuf<uint32_t> tr_slab;
+  DeviceBuf<uint16_t> su_slab;
+  DeviceBuf<uint16_t> sv_slab;
+  tr_slab.alloc(&vram, plan.total_tr_u32, true);
+  su_slab.alloc(&vram, plan.total_su_u16, true);
+  sv_slab.alloc(&vram, plan.total_sv_u16, true);
+
+  for (size_t i = 0u; i < specs.size(); ++i) {
+    const MoeGroupSliceSpec& sp = specs[i];
+    const MoeGroupSliceLayout& sl = plan.slices[i];
+    uint32_t* const tr_dst = tr_slab.ptr() + sl.tr_off_u32;
+    uint16_t* const su_dst = su_slab.ptr() + sl.su_off_u16;
+    uint16_t* const sv_dst = sv_slab.ptr() + sl.sv_off_u16;
+    w6chk::device_upload(CudaRtApi{}, tr_dst, sp.tr->data, sp.tr->nbytes, w6chk::ErrPolicy::Clear);
+    w6chk::device_upload(CudaRtApi{}, su_dst, sp.su->data, sp.su->nbytes, w6chk::ErrPolicy::Clear);
+    w6chk::device_upload(CudaRtApi{}, sv_dst, sp.sv->data, sp.sv->nbytes, w6chk::ErrPolicy::Clear);
+
+    auto* rates_v = (sp.proj == 0u) ? &g_rates : (sp.proj == 1u ? &u_rates : &d_rates);
+    auto* tr_pv = (sp.proj == 0u) ? &g_tr_p : (sp.proj == 1u ? &u_tr_p : &d_tr_p);
+    auto* su_pv = (sp.proj == 0u) ? &g_su_p : (sp.proj == 1u ? &u_su_p : &d_su_p);
+    auto* sv_pv = (sp.proj == 0u) ? &g_sv_p : (sp.proj == 1u ? &u_sv_p : &d_sv_p);
+    for (uint32_t e_i = 0u; e_i < sp.eg; ++e_i) {
+      rates_v->push_back(sp.rate_n);
+      tr_pv->push_back(reinterpret_cast<int64_t>(tr_dst + e_i * sl.tr_per_e_u32));
+      su_pv->push_back(reinterpret_cast<int64_t>(su_dst + e_i * sl.su_per_e_u16));
+      sv_pv->push_back(reinterpret_cast<int64_t>(sv_dst + e_i * sl.sv_per_e_u16));
+    }
+  }
+  lw.moe_slab_trellis.push_back(std::move(tr_slab));
+  lw.moe_slab_suh.push_back(std::move(su_slab));
+  lw.moe_slab_svh.push_back(std::move(sv_slab));
+}
+
 struct SpecVerifyState;
 
 }  // namespace erallm

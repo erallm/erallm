@@ -187,6 +187,17 @@ inline bool test_moe_group_no_wrap() {
   W6R7_REQUIRE(rejected(q, mtp3, "MTP switch_mlp expert count exceeds num_experts"));
   FakeVW::plan() = {ne, ne, 1u, 1u, 2u};  // control: valid 3-group split
   W6R7_REQUIRE(preflight_w(mtp3));
+  // Trailing up_proj / down_proj group mismatch in MTP must fail at host preflight before GPU alloc.
+  FakeIdx mtp_extra_up = mtp3;
+  mtp_extra_up.names.insert("language_model.mtp.layers.0.mlp.switch_mlp.up_proj.g3.trellis");
+  FakeVW::plan() = {ne, ne, 1u, 1u, 2u};
+  W6R7_REQUIRE(
+      rejected(q, mtp_extra_up, "MTP switch_mlp group count mismatch between gate/up/down"));
+  FakeIdx mtp_extra_dn = mtp3;
+  mtp_extra_dn.names.insert("language_model.mtp.layers.0.mlp.switch_mlp.down_proj.g3.trellis");
+  FakeVW::plan() = {ne, ne, 1u, 1u, 2u};
+  W6R7_REQUIRE(
+      rejected(q, mtp_extra_dn, "MTP switch_mlp group count mismatch between gate/up/down"));
   // Trunk layer 1 with groups g0..g2 counting 2^31, 2^31, ne.
   FakeIdx trunk3 = full_mtp;
   regroup(trunk3, "language_model.model.layers.1.mlp.switch_mlp.", ".g0", 3u);

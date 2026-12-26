@@ -5,6 +5,7 @@
 #include "erallm_cuda.h"
 #include "erallm_internal.h"
 #include "cuda_engine_arena.h"
+#include "moe_slab_plan.h"
 #include "verify_exact.h"
 #include "wave6_cuda_check.h"
 #include "wave6_env.h"

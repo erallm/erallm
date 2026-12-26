@@ -528,9 +528,14 @@ class BundlePreflight {
     if (idx_.has(sw + "gate_proj.trellis")) {
       loaded = moe_group(sw, "");
     } else {
-      for (uint32_t gi = 0u; idx_.has(sw + "gate_proj.g" + std::to_string(gi) + ".trellis"); ++gi) {
+      uint32_t gi = 0u;
+      for (; idx_.has(sw + "gate_proj.g" + std::to_string(gi) + ".trellis"); ++gi) {
         loaded = add_moe_group_experts(loaded, moe_group(sw, ".g" + std::to_string(gi)), g_.ne,
                                        "MTP switch_mlp expert count exceeds num_experts");
+      }
+      if (idx_.has(sw + "up_proj.g" + std::to_string(gi) + ".trellis") ||
+          idx_.has(sw + "down_proj.g" + std::to_string(gi) + ".trellis")) {
+        throw std::runtime_error("MTP switch_mlp group count mismatch between gate/up/down");
       }
     }
     if (loaded != g_.ne) {

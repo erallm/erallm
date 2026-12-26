@@ -40,33 +40,6 @@ static bool draft_may_preserve(const ErallmCudaEngine& eng, size_t want_drafts) 
                                     sp->mtp.loaded && sp->mtp_enabled, want_drafts);
 }
 
-static void upload_moe_4d_group(erallm::VramTracker& vram, LayerWeightsGpu& lw,
-                                const ErallmCudaTensorView& tv_tr,
-                                const ErallmCudaTensorView& tv_su,
-                                const ErallmCudaTensorView& tv_sv, uint32_t eg_cur,
-                                std::vector<int32_t>& rates_v, std::vector<int64_t>& tr_pv,
-                                std::vector<int64_t>& su_pv, std::vector<int64_t>& sv_pv) {
-  const int32_t rn = static_cast<int32_t>(tv_tr.shape[3]);
-  DeviceBuf<uint32_t> tr_dev;
-  DeviceBuf<uint16_t> su_dev, sv_dev;
-  tr_dev.upload_bytes(&vram, tv_tr.data, tv_tr.nbytes / sizeof(uint32_t), true);
-  su_dev.upload_bytes(&vram, tv_su.data, tv_su.nbytes / sizeof(uint16_t), true);
-  sv_dev.upload_bytes(&vram, tv_sv.data, tv_sv.nbytes / sizeof(uint16_t), true);
-
-  const size_t tr_per_e = tr_dev.count() / eg_cur;
-  const size_t su_per_e = su_dev.count() / eg_cur;
-  const size_t sv_per_e = sv_dev.count() / eg_cur;
-  for (uint32_t e_i = 0u; e_i < eg_cur; ++e_i) {
-    rates_v.push_back(rn);
-    tr_pv.push_back(reinterpret_cast<int64_t>(tr_dev.ptr() + e_i * tr_per_e));
-    su_pv.push_back(reinterpret_cast<int64_t>(su_dev.ptr() + e_i * su_per_e));
-    sv_pv.push_back(reinterpret_cast<int64_t>(sv_dev.ptr() + e_i * sv_per_e));
-  }
-  lw.moe_slab_trellis.push_back(std::move(tr_dev));
-  lw.moe_slab_suh.push_back(std::move(su_dev));
-  lw.moe_slab_svh.push_back(std::move(sv_dev));
-}
-
 }  // namespace
 
 void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx) {
@@ -258,9 +231,10 @@ void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx) {
     std::vector<int32_t> g_rates, u_rates, d_rates;
     std::vector<int64_t> g_tr_p, g_su_p, g_sv_p, u_tr_p, u_su_p, u_sv_p, d_tr_p, d_su_p, d_sv_p;
     const std::string sw = LP + "mlp.switch_mlp.";
+    std::vector<erallm::MoeGroupSliceSpec> moe_specs;
     uint32_t loaded_e = 0u;
 
-    auto load_group = [&](const std::string& gs) {
+    auto collect_group = [&](const std::string& gs) {
       const auto& g_tr = idx.get(sw + "gate_proj" + gs + ".trellis");
       const auto& g_su = idx.get(sw + "gate_proj" + gs + ".suh");
       const auto& g_sv = idx.get(sw + "gate_proj" + gs + ".svh");
@@ -276,22 +250,33 @@ void ErallmCudaEngine::init_spec_verify_state(const BundleTensorIndex& idx) {
       const uint32_t loaded_next =
           w6pre::add_moe_group_experts(  // bound BEFORE any upload / addition
               loaded_e, eg_cur, ne, "MTP switch_mlp expert count exceeds num_experts");
-      upload_moe_4d_group(vram, lw, g_tr, g_su, g_sv, eg_cur, g_rates, g_tr_p, g_su_p, g_sv_p);
-      upload_moe_4d_group(vram, lw, u_tr, u_su, u_sv, eg_cur, u_rates, u_tr_p, u_su_p, u_sv_p);
-      upload_moe_4d_group(vram, lw, d_tr, d_su, d_sv, eg_cur, d_rates, d_tr_p, d_su_p, d_sv_p);
+      moe_specs.push_back(erallm::MoeGroupSliceSpec{&g_tr, &g_su, &g_sv, eg_cur,
+                                                    static_cast<int32_t>(g_tr.shape[3]), 0u});
+      moe_specs.push_back(erallm::MoeGroupSliceSpec{&u_tr, &u_su, &u_sv, eg_cur,
+                                                    static_cast<int32_t>(u_tr.shape[3]), 1u});
+      moe_specs.push_back(erallm::MoeGroupSliceSpec{&d_tr, &d_su, &d_sv, eg_cur,
+                                                    static_cast<int32_t>(d_tr.shape[3]), 2u});
       loaded_e = loaded_next;
     };
     if (idx.has(sw + "gate_proj.trellis")) {
-      load_group("");
+      collect_group("");
     } else {
-      for (uint32_t gi = 0u; idx.has(sw + "gate_proj.g" + std::to_string(gi) + ".trellis"); ++gi) {
-        load_group(".g" + std::to_string(gi));
+      uint32_t gi = 0u;
+      for (; idx.has(sw + "gate_proj.g" + std::to_string(gi) + ".trellis"); ++gi) {
+        collect_group(".g" + std::to_string(gi));
+      }
+      if (idx.has(sw + "up_proj.g" + std::to_string(gi) + ".trellis") ||
+          idx.has(sw + "down_proj.g" + std::to_string(gi) + ".trellis")) {
+        throw std::runtime_error("MTP switch_mlp group count mismatch between gate/up/down");
       }
     }
     if (loaded_e != ne) {
       throw std::runtime_error("MTP switch_mlp expert count mismatch (" + std::to_string(loaded_e) +
                                " vs " + std::to_string(ne) + ")");
     }
+    erallm::upload_coalesced_moe_slices(vram, lw, moe_specs, g_rates, g_tr_p, g_su_p, g_sv_p,
+                                        u_rates, u_tr_p, u_su_p, u_sv_p, d_rates, d_tr_p, d_su_p,
+                                        d_sv_p);
 
     if (lw.sh_gate.is_stq() != lw.sh_up.is_stq() || lw.sh_gate.is_stq() != lw.sh_down.is_stq()) {
       throw std::runtime_error("MTP mlp.shared_expert: gate/up/down mix STQ and non-STQ storage");
