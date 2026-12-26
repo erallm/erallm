@@ -16,6 +16,7 @@ from _synth_experts_world import (
 )
 
 from erallm_quant import capture, config, driver, experts, mckp, trellis
+from erallm_quant.mckp.two_point import _choices_digest
 
 pytestmark = pytest.mark.torch
 
@@ -27,22 +28,31 @@ def _make_v3_two_point_cfg(
     name: str,
     units_per_layer: int = 76,
     pair_grid: str = config.GRID_17PAIR_GU2TO5_DN2TO6,
+    alloc_pair_grid: str | None = None,
     probe_mode: str = "two_point",
     probe_tail_frac: float | None = 0.25,
     cold_min_bits: int | None = 0,
     cost_mode: str = "rob_only",
     envelope: Any = "none",
+    polish_scales: bool = False,
 ) -> config.RecipeConfig:
+    alloc_dict: dict[str, Any] = {
+        "mode": "inline",
+        "cost": {"cost_mode": cost_mode},
+        "envelope": envelope,
+    }
+    if alloc_pair_grid is not None:
+        alloc_dict["pair_grid"] = alloc_pair_grid
     base = make_experts_recipe(
         world,
         root,
         name=name,
         pair_grid=pair_grid,
         units_per_layer=units_per_layer,
-        allocation={"mode": "inline", "cost": {"cost_mode": cost_mode}, "envelope": envelope},
+        allocation=alloc_dict,
         yaqa_fisher=False,
         safe_yaqa=False,
-        polish_scales=False,
+        polish_scales=polish_scales,
         h_in_mode="shg",
         device="cpu",
     )
@@ -196,7 +206,7 @@ def test_two_point_streaming_savings_bit_exact_parity_and_resume(tmp_path: Path)
                     assert rec[f"{nm}_suh"] == ref_q["suh_store"][(nm, k)][e_idx].tobytes()
                     assert rec[f"{nm}_svh"] == ref_q["svh_store"][(nm, k)][e_idx].tobytes()
 
-        # Identical re-run resumes cleanly without recomputing.
+        # Identical re-run resumes cleanly without recomputing and preserves two_point_receipt.
         res2 = driver.run_experts(
             cfg_tp,
             out_dir=out_tp,
@@ -206,6 +216,12 @@ def test_two_point_streaming_savings_bit_exact_parity_and_resume(tmp_path: Path)
         )
         assert res2["layers"]["L00"]["resumed"] is True
         assert res2["layers"]["L01"]["resumed"] is True
+        assert (
+            res2["layers"]["L00"]["two_point_receipt"] == res1["layers"]["L00"]["two_point_receipt"]
+        )
+        assert (
+            res2["layers"]["L01"]["two_point_receipt"] == res1["layers"]["L01"]["two_point_receipt"]
+        )
 
         # Changing cold_min_bits invalidates resume fingerprints and re-runs cleanly.
         cfg_tp_c3 = _make_v3_two_point_cfg(
@@ -259,8 +275,15 @@ def test_two_point_zero_probe_fallback_and_fail_closed_guards(tmp_path: Path) ->
     assert rcpt_b6["zero_probe"] is True and rcpt_b6["fallback_triggered"] is False
     assert rcpt_b6["encoded_mats"] == 3 * 8
 
-    # 2. Forced slope-guard fallback (impossible slope interval [99.0, 100.0]) encodes full grid & packs exact U.
-    cfg_fb = _make_v3_two_point_cfg(world, tmp_path, name="tp_fb", units_per_layer=76)
+    # 2. Forced slope-guard fallback with cold_min_bits=3 preserves cold guard and updates receipt.
+    cfg_fb = _make_v3_two_point_cfg(
+        world,
+        tmp_path,
+        name="tp_fb",
+        units_per_layer=76,
+        cold_min_bits=3,
+        polish_scales=True,
+    )
     out_fb = Path(cfg_fb.launch.candidate_root) / "tp_fb"
     with (
         mock.patch.object(trellis, "build_quants_w15_wave1", side_effect=build_fast_w15_quants),
@@ -282,11 +305,59 @@ def test_two_point_zero_probe_fallback_and_fail_closed_guards(tmp_path: Path) ->
     assert rcpt_fb["fallback_triggered"] is True
     assert rcpt_fb["fallback_reason"] is not None
     assert rcpt_fb["encoded_mats"] == rcpt_fb["full_grid_mats"]
+    assert rcpt_fb["cold_guard_dropped"] is False
+    assert "rejected_two_point_choices_sha256" in rcpt_fb
     assert res_fb["layers"]["L00"]["used_units"] == 76
     arm_dir_fb = out_fb / "arms" / str(cfg_fb.name)
+    unpacked_fb = _unpack_codes_per_expert(arm_dir_fb / "codes" / "codes_L00.npz")
+    actual_fb_choices = [(unpacked_fb[e]["k_gu"], unpacked_fb[e]["k_d"]) for e in range(8)]
+    assert all(min(kg, kd) >= 3 for kg, kd in actual_fb_choices)
+    assert rcpt_fb["choices_sha256"] == _choices_digest(actual_fb_choices)
+    assert rcpt_fb["n_groups"] == len(set(actual_fb_choices))
+    mark_fb = json.loads((arm_dir_fb / "marks" / "done_L00.json").read_text(encoding="utf-8"))
+    assert mark_fb["wave3_diag"]["two_point_subcalls"] >= 2
+    assert mark_fb["wave3_diag"]["polish_total"]["g"] > 8
     with np.load(arm_dir_fb / "mckp_costs" / "mckp_costs_L00.npz", allow_pickle=False) as cz_fb:
         assert bool(cz_fb["fallback_triggered"]) is True
         assert cz_fb["e_in"].shape == (8, 17) and cz_fb["e_ood"].shape == (8, 17)
+
+    # 2b. Narrowed allocation.pair_grid is respected on both normal and fallback paths.
+    sub_pairs, _, _ = mckp.pair_grid_def(config.GRID_9PAIR_GU2TO4_DN2TO4)
+    sub_pair_set = set(sub_pairs)
+    for tag, lo, hi in (("norm", 0.1, 100.0), ("fb", 99.0, 100.0)):
+        cfg_sub = _make_v3_two_point_cfg(
+            world,
+            tmp_path,
+            name=f"tp_sub_{tag}",
+            units_per_layer=76,
+            pair_grid=config.GRID_17PAIR_GU2TO5_DN2TO6,
+            alloc_pair_grid=config.GRID_9PAIR_GU2TO4_DN2TO4,
+            cold_min_bits=0,
+        )
+        out_sub = Path(cfg_sub.launch.candidate_root) / f"tp_sub_{tag}"
+        with (
+            mock.patch.object(trellis, "build_quants_w15_wave1", side_effect=build_fast_w15_quants),
+            mock.patch.object(
+                capture, "validate_text_config", side_effect=lambda raw: raw["text_config"]
+            ),
+            mock.patch.object(mckp, "SLOPE_FALLBACK_LO", lo),
+            mock.patch.object(mckp, "SLOPE_FALLBACK_HI", hi),
+        ):
+            res_sub = driver.run_experts(
+                cfg_sub,
+                out_dir=out_sub,
+                layers=[0],
+                calib_override=cal_ov,
+                validate_35b_geometry=False,
+                run_cuda_gate0=False,
+            )
+        rcpt_sub = res_sub["layers"]["L00"]["two_point_receipt"]
+        assert rcpt_sub["pool_name"] == config.GRID_9PAIR_GU2TO4_DN2TO4
+        assert rcpt_sub["full_grid_mats"] == 8 * (2 * 3 + 3)
+        unpacked_sub = _unpack_codes_per_expert(
+            out_sub / "arms" / f"tp_sub_{tag}" / "codes" / "codes_L00.npz"
+        )
+        assert all((r["k_gu"], r["k_d"]) in sub_pair_set for r in unpacked_sub.values())
 
     # 3. Fail-closed guards before GPU work.
     with pytest.raises(ValueError, match="save_pool"):
@@ -321,15 +392,97 @@ def test_two_point_zero_probe_fallback_and_fail_closed_guards(tmp_path: Path) ->
     cfg_narrow = _make_v3_two_point_cfg(
         world,
         tmp_path,
-        name="tp_bad_grid",
+        name="tp_bad_grid_range",
         units_per_layer=76,
         pair_grid=config.GRID_9PAIR_GU4TO6_DN4TO6,
     )
-    with pytest.raises(ValueError, match="missing required two_point probe pair"):
+    with pytest.raises(ValueError, match="outside feasible range"):
         driver.run_experts(
             cfg_narrow,
             out_dir=out_fb,
             calib_override=cal_ov,
             validate_35b_geometry=False,
             run_cuda_gate0=False,
+        )
+    # U=84 is in [80, 128] for GRID_9PAIR_GU3TO5_DN4TO6, but b=3 requires (3, 3) which is absent.
+    cfg_miss_probe = _make_v3_two_point_cfg(
+        world,
+        tmp_path,
+        name="tp_bad_grid_probe",
+        units_per_layer=84,
+        pair_grid=config.GRID_9PAIR_GU3TO5_DN4TO6,
+    )
+    with pytest.raises(ValueError, match="missing required two_point probe pair"):
+        driver.run_experts(
+            cfg_miss_probe,
+            out_dir=out_fb,
+            calib_override=cal_ov,
+            validate_35b_geometry=False,
+            run_cuda_gate0=False,
+        )
+
+
+def test_wave3_disjoint_subset_fails_closed_and_subset_diag_denominator(tmp_path: Path) -> None:
+    """Disjoint GU/DN subsets fail closed on uninitialized gu_mm; subset diag averages over active experts."""
+    from erallm_quant._deps import require_torch
+
+    torch = require_torch()
+
+    world = build_experts_2layer_world(tmp_path, seed=20261603)
+    dev = torch.device("cpu")
+    quants = build_fast_w15_quants(dev, rates=(3, 4))
+    raw_cfg = json.loads((world["bf16_dir"] / "config.json").read_text(encoding="utf-8"))
+    model_cfg = raw_cfg["text_config"]
+    with capture.open_bf16_reader(world["bf16_dir"], allowed_read_roots=(tmp_path,)) as bf_r:
+        lw = capture.load_layer_to_device(bf_r, 0, model_cfg, torch, dev)
+        h0 = capture.embed_tokens_u16(
+            bf_r,
+            world["seqs"],
+            hc_count=int(model_cfg["hc_count"]),
+        )
+        moe, _ = capture.capture_layer_moe_inputs(
+            0, h0, None, lw, model_cfg, torch, dev, mb=4, delta=True, use_triton=False
+        )
+
+    gu_mm: dict[int, np.ndarray] = {}
+    dn_mm: dict[int, np.ndarray] = {}
+    r1 = experts.quantize_layer_experts_wave3(
+        0,
+        lw["W_gu"],
+        lw["W_dn"],
+        moe.x_moe,
+        moe.r_idx,
+        moe.r_w,
+        (3,),
+        (),
+        quants,
+        dev,
+        h_in_mode="shg",
+        polish_scales=False,
+        expert_indices=[0, 1],
+        gu_mm=gu_mm,
+        dn_mm=dn_mm,
+    )
+    assert r1["diag"]["cs_mean_pred_ratio_vs_rms"] == {"g": 1.0, "u": 1.0, "d": 1.0}
+
+    # Expert 2 has never had GU quantized at ref_k_gu=3; chained DN must fail closed on qNaN sentinel.
+    with pytest.raises(ValueError, match="non-finite/uninitialized"):
+        experts.quantize_layer_experts_wave3(
+            0,
+            lw["W_gu"],
+            lw["W_dn"],
+            moe.x_moe,
+            moe.r_idx,
+            moe.r_w,
+            (),
+            (4,),
+            quants,
+            dev,
+            h_in_mode="shg",
+            polish_scales=False,
+            chain_quant_gu_to_dn=True,
+            expert_indices=[2, 3],
+            ref_k_gu=3,
+            gu_mm=gu_mm,
+            dn_mm=dn_mm,
         )

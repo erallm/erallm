@@ -143,12 +143,12 @@ def quantize_layer_experts_wave3(
         gu_mm = {}
     for k in rates_gu:
         if k not in gu_mm:
-            gu_mm[k] = np.empty((n_exp, 2 * d_inter, d_hid), dtype=np.uint16)
+            gu_mm[k] = np.full((n_exp, 2 * d_inter, d_hid), 0x7FC0, dtype=np.uint16)
     if dn_mm is None:
         dn_mm = {}
     for k in rates_dn:
         if k not in dn_mm:
-            dn_mm[k] = np.empty((n_exp, d_hid, d_inter), dtype=np.uint16)
+            dn_mm[k] = np.full((n_exp, d_hid, d_inter), 0x7FC0, dtype=np.uint16)
 
     if expert_indices is None:
         active_experts = list(range(n_exp))
@@ -518,6 +518,10 @@ def quantize_layer_experts_wave3(
                 wgu_q_e = capture._u16_to_bf16_tensor(
                     np.array(gu_mm[eff_ref_k_gu][e], copy=True), torch, dev_t
                 )
+                if not bool(torch.isfinite(wgu_q_e).all()):
+                    raise ValueError(
+                        f"L{layer_idx:02d} expert {e}: gu_mm[{eff_ref_k_gu}] has non-finite/uninitialized entries"
+                    )
 
             wt_b = Wdn[e].double().T.contiguous()
             if (
@@ -703,6 +707,9 @@ def quantize_layer_experts_wave3(
         if dev_t.type == "cuda":
             torch.cuda.empty_cache()
 
+    n_gu_active = len(active_experts) if rates_gu else 0
+    n_dn_active = len(active_experts) if rates_dn else 0
+    n_active_by_nm = {"g": n_gu_active, "u": n_gu_active, "d": n_dn_active}
     diag: dict[str, Any] = {
         "layer": int(layer_idx),
         "h_in_mode": h_in_mode,
@@ -710,12 +717,16 @@ def quantize_layer_experts_wave3(
         "safe_yaqa": bool(safe_yaqa) if yaqa_fisher else False,
         "safe_yaqa_accepted": safe_yaqa_accepted,
         "safe_yaqa_mean_alpha": {
-            nm: round(safe_yaqa_alpha_sum[nm] / max(n_exp, 1), 4) for nm in ("g", "u", "d")
+            nm: round(safe_yaqa_alpha_sum[nm] / n_active_by_nm[nm], 4)
+            if n_active_by_nm[nm] > 0
+            else 0.0
+            for nm in ("g", "u", "d")
         },
         "cs_svh": bool(cs_svh),
         "cs_mode": cs_mode,
         "polish_scales": bool(polish_scales),
         "polish_accepted": polish_accepted,
+        "polish_total": polish_total,
         "polish_mean_h_ratio": {
             nm: round(polish_ratio_sum[nm] / max(polish_total[nm], 1), 6)
             if polish_total[nm] > 0
@@ -728,7 +739,8 @@ def quantize_layer_experts_wave3(
         "w64_applied_experts": int(w64_applied_experts),
         "cs_used_count": cs_used_cnt,
         "cs_mean_pred_ratio_vs_rms": {
-            nm: round(cs_ratio_sum[nm] / max(n_exp, 1), 6) for nm in ("g", "u", "d")
+            nm: round(cs_ratio_sum[nm] / n_active_by_nm[nm], 6) if n_active_by_nm[nm] > 0 else 1.0
+            for nm in ("g", "u", "d")
         },
         "comp_applied_count": comp_applied_cnt,
         "comp_clamped_count": comp_clamped_cnt,

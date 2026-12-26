@@ -102,7 +102,8 @@ def auto_homologous_u_bounds(
         raise ValueError(f"u_ref={u_ref} < zero-cliff u_floor={u_floor}")
     spare = u_ref - u_floor
     target_min = u_floor + headroom_frac * spare
-    n_down = max(0, math.floor((u_ref - target_min) / float(step)))
+    n_down_raw = max(0, math.floor((u_ref - target_min) / float(step)))
+    n_down = n_down_raw
     if max_down_frac is not None:
         n_down = min(
             n_down, max(0, math.floor((float(max_down_frac) * float(u_ref)) / float(step)))
@@ -112,7 +113,7 @@ def auto_homologous_u_bounds(
         u_min = u_ref - max(0, ((spare - 1) // step)) * step
     max_pair_u = max(2 * kg + kd for kg, kd in active_pairs)
     hard_hi = int(n_exp) * max_pair_u
-    n_up = max(4, 3 * max(1, n_down))
+    n_up = max(4, 3 * max(1, n_down_raw))
     u_max = u_ref + n_up * step
     if pool_u_hi is not None:
         u_max = min(u_max, int(pool_u_hi))

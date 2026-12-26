@@ -224,6 +224,7 @@ def run_experts(
                 save_pool=save_pool,
                 stop_after=stop_after,
                 pairs=pairs,
+                alloc_grid=alloc_grid,
                 units_by_layer=pass1_units_by_layer,
                 sel_layers=sel_set,
                 n_exp=n_exp,
@@ -560,7 +561,7 @@ def run_experts(
                         layer_summaries[f"L{l_idx:02d}"] = {"skipped": True}
                     elif resumed_rec is not None:
                         assert resumed_costs_sha is not None
-                        layer_summaries[f"L{l_idx:02d}"] = {
+                        resumed_entry: dict[str, Any] = {
                             "resumed": True,
                             "used_units": resumed_rec["used_units"],
                             "n_groups": resumed_rec["n_groups"],
@@ -570,6 +571,9 @@ def run_experts(
                             "resume_fingerprint": layer_resume_fp,
                             "costs_sha256": resumed_costs_sha,
                         }
+                        if "two_point_receipt" in resumed_rec:
+                            resumed_entry["two_point_receipt"] = resumed_rec["two_point_receipt"]
+                        layer_summaries[f"L{l_idx:02d}"] = resumed_entry
                     else:
                         assert (
                             lw is not None

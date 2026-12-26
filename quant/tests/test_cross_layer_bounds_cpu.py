@@ -22,17 +22,18 @@ def test_auto_homologous_u_bounds_tracks_u_ref_floor_and_downward_cap() -> None:
     assert (u_hi42 - u_lo42) % 32 == 0 and u_hi42 > 3136
 
     # 5.1bpw on 9-pair (u_ref=3584, n_exp=256): spare=512, default max_down_frac=0.02 caps
-    # early-layer drop to <= 64 units instead of starving L00..L13 by 256 units.
+    # early-layer drop to <= 64 units while preserving full upward headroom (u_hi51=4352).
     u_fl51, u_lo51, u_hi51 = mckp.auto_homologous_u_bounds(256, pairs_9, 3584, step=32)
     assert u_fl51 == 3072
     assert 3584 - u_lo51 <= 64
-    assert u_hi51 > 3584
+    assert u_hi51 == 4352
 
-    # Disabling max_down_frac restores uncapped headroom_frac=0.5 behavior.
-    _, u_lo51_uncapped, _ = mckp.auto_homologous_u_bounds(
+    # Disabling max_down_frac restores uncapped headroom_frac=0.5 behavior with same u_hi51.
+    _, u_lo51_uncapped, u_hi51_uncapped = mckp.auto_homologous_u_bounds(
         256, pairs_9, 3584, step=32, max_down_frac=None
     )
     assert u_lo51_uncapped == 3328
+    assert u_hi51_uncapped == 4352
 
     # Invalid max_down_frac fails closed.
     for bad in (-0.01, float("nan"), float("inf")):
