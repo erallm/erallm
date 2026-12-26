@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -58,6 +59,11 @@ def quantize_layer_experts_wave3(
     comp_min_mult: float = 1.0,
     comp_full_mult: float = 4.0,
     e_chunk: int = 16,
+    expert_indices: Sequence[int] | None = None,
+    ref_k_gu: int | None = None,
+    words_l: dict[tuple[str, int], np.ndarray] | None = None,
+    suh_store: dict[tuple[str, int], np.ndarray] | None = None,
+    svh_store: dict[tuple[str, int], np.ndarray] | None = None,
     gu_mm: dict[int, np.ndarray] | None = None,
     dn_mm: dict[int, np.ndarray] | None = None,
     impl: str = "ref",
@@ -112,23 +118,68 @@ def quantize_layer_experts_wave3(
     g_dims = (d_hid, d_inter)
     d_dims = (d_inter, d_hid)
 
-    words_l: dict[tuple[str, int], np.ndarray] = {}
-    suh_store: dict[tuple[str, int], np.ndarray] = {}
-    svh_store: dict[tuple[str, int], np.ndarray] = {}
+    if words_l is None:
+        words_l = {}
+    if suh_store is None:
+        suh_store = {}
+    if svh_store is None:
+        svh_store = {}
     for nm, rates, (kd, nd) in (
         ("g", rates_gu, g_dims),
         ("u", rates_gu, g_dims),
         ("d", rates_dn, d_dims),
     ):
         for k in rates:
-            words_l[(nm, k)] = np.empty((n_exp, n_tiles, trellis.NW_BY_K[k] // 2), dtype=np.uint32)
-            suh_store[(nm, k)] = np.empty((n_exp, kd), dtype=np.float16)
-            svh_store[(nm, k)] = np.empty((n_exp, nd), dtype=np.float16)
+            if (nm, k) not in words_l:
+                words_l[(nm, k)] = np.empty(
+                    (n_exp, n_tiles, trellis.NW_BY_K[k] // 2), dtype=np.uint32
+                )
+            if (nm, k) not in suh_store:
+                suh_store[(nm, k)] = np.empty((n_exp, kd), dtype=np.float16)
+            if (nm, k) not in svh_store:
+                svh_store[(nm, k)] = np.empty((n_exp, nd), dtype=np.float16)
 
     if gu_mm is None:
-        gu_mm = {k: np.empty((n_exp, 2 * d_inter, d_hid), dtype=np.uint16) for k in rates_gu}
+        gu_mm = {}
+    for k in rates_gu:
+        if k not in gu_mm:
+            gu_mm[k] = np.empty((n_exp, 2 * d_inter, d_hid), dtype=np.uint16)
     if dn_mm is None:
-        dn_mm = {k: np.empty((n_exp, d_hid, d_inter), dtype=np.uint16) for k in rates_dn}
+        dn_mm = {}
+    for k in rates_dn:
+        if k not in dn_mm:
+            dn_mm[k] = np.empty((n_exp, d_hid, d_inter), dtype=np.uint16)
+
+    if expert_indices is None:
+        active_experts = list(range(n_exp))
+    else:
+        seen_e: set[int] = set()
+        active_experts = []
+        for raw_e in expert_indices:
+            if isinstance(raw_e, bool) or not isinstance(raw_e, (int, np.integer)):
+                raise ValueError(f"expert_indices contains non-int {raw_e!r}")
+            ei = int(raw_e)
+            if ei < 0 or ei >= n_exp:
+                raise ValueError(f"expert index {ei} out of range [0, {n_exp})")
+            if ei in seen_e:
+                raise ValueError(f"duplicate expert index {ei} in expert_indices")
+            seen_e.add(ei)
+            active_experts.append(ei)
+        active_experts.sort()
+
+    eff_ref_k_gu: int | None = (
+        int(ref_k_gu)
+        if ref_k_gu is not None
+        else (rates_gu[(len(rates_gu) - 1) // 2] if rates_gu else None)
+    )
+    if (
+        rates_dn
+        and (chain_quant_gu_to_dn or comp_alpha_max > 0.0)
+        and (eff_ref_k_gu is None or eff_ref_k_gu not in gu_mm)
+    ):
+        raise ValueError(
+            f"rates_dn with chain_quant_gu_to_dn/comp_alpha_max requires gu_mm[{eff_ref_k_gu!r}]"
+        )
 
     eye_hid = torch.eye(d_hid, dtype=torch.float64, device=dev_t)
     eye_inter = torch.eye(d_inter, dtype=torch.float64, device=dev_t)
@@ -175,7 +226,6 @@ def quantize_layer_experts_wave3(
         fisher_seq_len=fisher_seq_len,
     )
 
-    ref_k_gu = rates_gu[(len(rates_gu) - 1) // 2]
     cs_used_cnt = {"g": 0, "u": 0, "d": 0}
     cs_ratio_sum = {"g": 0.0, "u": 0.0, "d": 0.0}
     comp_applied_cnt = {"g": 0, "u": 0, "d": 0}
@@ -189,9 +239,11 @@ def quantize_layer_experts_wave3(
     w64_applied_experts = 0
 
     t0 = time.perf_counter()
-    for e0 in range(0, n_exp, e_chunk):
-        e1 = min(e0 + e_chunk, n_exp)
-        E = e1 - e0
+    for c0 in range(0, len(active_experts) if (rates_gu or rates_dn) else 0, e_chunk):
+        chunk_e = active_experts[c0 : c0 + e_chunk]
+        E = len(chunk_e)
+        dst_idx = np.asarray(chunk_e, dtype=np.intp)
+        chunk_t = torch.tensor(chunk_e, dtype=torch.long, device=Wgu.device)
 
         ho_list: list[dict[str, Any]] | None = None
         if fisher_layer is not None and (yaqa_fisher or cs_svh):
@@ -218,18 +270,18 @@ def quantize_layer_experts_wave3(
                     HO_dn_prior_1=HO_dn_prior_1,
                     fp32_gram=fast,
                 )
-                for e in range(e0, e1)
+                for e in chunk_e
             ]
 
         use_loost_b = [
             (h_in_mode == "loost_all")
             or (h_in_mode == "loost_cold" and int(r_idx[e].size) < int(loost_cold_thresh))
-            for e in range(e0, e1)
+            for e in chunk_e
         ]
         use_w64_b = [
             (h_in_mode == "w64_pbunion")
             or (h_in_mode == "w64_pbunion_cold" and int(r_idx[e].size) < int(loost_cold_thresh))
-            for e in range(e0, e1)
+            for e in chunk_e
         ]
         loost_applied_experts += sum(1 for flag in use_loost_b if flag)
         w64_applied_experts += sum(1 for flag in use_w64_b if flag)
@@ -237,22 +289,30 @@ def quantize_layer_experts_wave3(
         h_in_gu: list[Any] = []
         loost_data_gu: list[dict[str, Any] | None] = []
         w64_data_gu: list[dict[str, Any] | None] = []
-        for b, e in enumerate(range(e0, e1)):
+        for b, e in enumerate(chunk_e):
             if use_w64_b[b]:
                 idx_sub, wts_sub, wid_sub = hin.subsample_w64_windows(
                     r_idx[e], r_w[e], max_tok=int(loost_max_tok), win_size=64
                 )
                 X_sub = (
-                    mm_q[torch.from_numpy(idx_sub)].to(dev_t, dtype=torch.float32).double()
-                    if idx_sub.size > 0
-                    else torch.empty((0, d_hid), dtype=torch.float64, device=dev_t)
+                    (
+                        mm_q[torch.from_numpy(idx_sub)].to(dev_t, dtype=torch.float32).double()
+                        if idx_sub.size > 0
+                        else torch.empty((0, d_hid), dtype=torch.float64, device=dev_t)
+                    )
+                    if rates_gu
+                    else None
                 )
                 w2_sub = (
                     torch.from_numpy(wts_sub).to(dev_t, dtype=torch.float32).square().double()
                     if idx_sub.size > 0
                     else torch.empty((0,), dtype=torch.float64, device=dev_t)
                 )
-                H_emp_full = _compute_emp_gram_gu(mm_q, r_idx[e], r_w[e], d_hid, dev_t, fast)
+                H_emp_full = (
+                    _compute_emp_gram_gu(mm_q, r_idx[e], r_w[e], d_hid, dev_t, fast)
+                    if rates_gu
+                    else None
+                )
                 wsum_full_raw = (
                     float(np.sum(np.square(np.asarray(r_w[e], dtype=np.float64))))
                     if int(r_idx[e].size) > 0
@@ -273,17 +333,22 @@ def quantize_layer_experts_wave3(
                 loost_data_gu.append(None)
                 h_in_gu.append(None)
             elif use_loost_b[b]:
-                assert X_prior is not None
-                ld = hin.prepare_loost_expert_data(
-                    r_idx[e], r_w[e], mm_q, Wgu[e], X_prior, dev_t, max_tok=int(loost_max_tok)
-                )
+                if rates_gu or not (chain_quant_gu_to_dn or comp_alpha_max > 0.0):
+                    assert X_prior is not None
+                    ld = hin.prepare_loost_expert_data(
+                        r_idx[e], r_w[e], mm_q, Wgu[e], X_prior, dev_t, max_tok=int(loost_max_tok)
+                    )
+                else:
+                    ld = None
                 loost_data_gu.append(ld)
                 w64_data_gu.append(None)
                 h_in_gu.append(None)
             else:
                 loost_data_gu.append(None)
                 w64_data_gu.append(None)
-                if h_in_mode == "ctrl":
+                if not rates_gu:
+                    h_in_gu.append(None)
+                elif h_in_mode == "ctrl":
                     h_in_gu.append(hessian.expert_h_in_ctrl_q4(r_idx[e], mm_q, Wgu[e])["H_gu"])
                 else:
                     h_in_gu.append(
@@ -301,8 +366,8 @@ def quantize_layer_experts_wave3(
                     )
 
         comp_gu_grams: list[tuple[Any, Any] | None] = [None] * E
-        if comp_alpha_max > 0.0:
-            for b, e in enumerate(range(e0, e1)):
+        if rates_gu and comp_alpha_max > 0.0:
+            for b, e in enumerate(chunk_e):
                 if (
                     compensation_alpha(
                         int(r_idx[e].size), d_hid, comp_alpha_max, comp_min_mult, comp_full_mult
@@ -313,10 +378,10 @@ def quantize_layer_experts_wave3(
                         r_idx[e], mm_q, mm_bf16, dev_t, use_fp32_mm=fast
                     )
 
-        for j, nm in ((0, "g"), (1, "u")):
-            W_slice = Wgu[e0:e1, :d_inter] if nm == "g" else Wgu[e0:e1, d_inter:]
+        for j, nm in ((0, "g"), (1, "u")) if rates_gu else ():
+            W_slice = Wgu[chunk_t, :d_inter] if nm == "g" else Wgu[chunk_t, d_inter:]
             Wt_list = []
-            for b, e in enumerate(range(e0, e1)):
+            for b, e in enumerate(chunk_e):
                 wt_b = W_slice[b].double().T.contiguous()
                 gram_b = comp_gu_grams[b]
                 if gram_b is not None:
@@ -347,7 +412,7 @@ def quantize_layer_experts_wave3(
 
             seeds = [
                 (trellis.mat_seed(layer_idx, e, j, 0), trellis.mat_seed(layer_idx, e, j, 1))
-                for e in range(e0, e1)
+                for e in chunk_e
             ]
             reg = trellis.regularize_wave3(
                 Wt,
@@ -383,18 +448,17 @@ def quantize_layer_experts_wave3(
             )
 
             def _write_gu(
-                k_rate: int, u16_arr: np.ndarray, _nm: str = nm, _e0: int = e0, _e1: int = e1
+                k_rate: int, u16_arr: np.ndarray, _nm: str = nm, _dst: np.ndarray = dst_idx
             ) -> None:
                 assert gu_mm is not None
                 if _nm == "g":
-                    gu_mm[k_rate][_e0:_e1, :d_inter] = u16_arr
+                    gu_mm[k_rate][_dst, :d_inter] = u16_arr
                 else:
-                    gu_mm[k_rate][_e0:_e1, d_inter:] = u16_arr
+                    gu_mm[k_rate][_dst, d_inter:] = u16_arr
 
             _quantize_projection_rates(
                 nm=nm,
-                e0=e0,
-                e1=e1,
+                chunk_e=chunk_e,
                 E=E,
                 n_tiles=n_tiles,
                 rates=rates_gu,
@@ -437,15 +501,22 @@ def quantize_layer_experts_wave3(
             del reg, Wt, Ln_batch, polish_f_batch
         del comp_gu_grams, h_in_gu
 
+        if not rates_dn:
+            del ho_list, loost_data_gu, w64_data_gu
+            if dev_t.type == "cuda":
+                torch.cuda.empty_cache()
+            continue
+
         Wt_dn_list = []
         h_in_dn: list[Any] = []
         loost_data_dn: list[dict[str, Any] | None] = []
         w64_data_dn: list[dict[str, Any] | None] = []
-        for b, e in enumerate(range(e0, e1)):
+        for b, e in enumerate(chunk_e):
             wgu_q_e = None
             if chain_quant_gu_to_dn or comp_alpha_max > 0.0:
+                assert eff_ref_k_gu is not None
                 wgu_q_e = capture._u16_to_bf16_tensor(
-                    np.array(gu_mm[ref_k_gu][e], copy=True), torch, dev_t
+                    np.array(gu_mm[eff_ref_k_gu][e], copy=True), torch, dev_t
                 )
 
             wt_b = Wdn[e].double().T.contiguous()
@@ -546,7 +617,7 @@ def quantize_layer_experts_wave3(
         out_f_dn = polish_f_dn if cs_svh else None
         seeds_d = [
             (trellis.mat_seed(layer_idx, e, 2, 0), trellis.mat_seed(layer_idx, e, 2, 1))
-            for e in range(e0, e1)
+            for e in chunk_e
         ]
         reg_d = trellis.regularize_wave3(
             Wt_dn,
@@ -581,14 +652,13 @@ def quantize_layer_experts_wave3(
             safe_yaqa_accepted=safe_yaqa_accepted,
         )
 
-        def _write_dn(k_rate: int, u16_arr: np.ndarray, _e0: int = e0, _e1: int = e1) -> None:
+        def _write_dn(k_rate: int, u16_arr: np.ndarray, _dst: np.ndarray = dst_idx) -> None:
             assert dn_mm is not None
-            dn_mm[k_rate][_e0:_e1] = u16_arr
+            dn_mm[k_rate][_dst] = u16_arr
 
         _quantize_projection_rates(
             nm="d",
-            e0=e0,
-            e1=e1,
+            chunk_e=chunk_e,
             E=E,
             n_tiles=n_tiles,
             rates=rates_dn,

@@ -27,6 +27,7 @@ from erallm_quant.config import RecipeConfig, check_write_path_strict
 
 from .env_lock import _atomic_savez, _atomic_write_json, _sha256_file
 from .experts_stage import POOL_FORMAT, _pack_verify_save_wave3_layer, _save_cross_layer_stage
+from .experts_two_point import quantize_and_allocate_two_point_layer
 
 
 def _save_wave3_pool_layer(
@@ -168,6 +169,104 @@ def _quantize_and_record_expert_layer(
     if e_cfg.yaqa_fisher or e_cfg.cs_svh:
         assert fp_l is not None
         fisher_l = yaqa.load_fisher_layer_for_wave3(fp_l, torch_mod, n_exp=n_exp)
+
+    if str(getattr(e_cfg, "probe_mode", "grid")) == "two_point":
+        assert units_by_layer is not None
+        tp = quantize_and_allocate_two_point_layer(
+            l_idx,
+            u_target=int(units_by_layer[l_idx]),
+            lw=lw,
+            mm_q_t=mm_q_t,
+            mm_bf_t=mm_bf_t,
+            r_idx=r_idx,
+            r_w=r_w,
+            cnts=cnts,
+            n_tok_l=n_tok_l,
+            offs=offs,
+            pairs=pairs,
+            rates_gu=rates_gu,
+            rates_dn=rates_dn,
+            quants_w15=quants_w15,
+            e_cfg=e_cfg,
+            fisher_l=fisher_l,
+            n_exp=n_exp,
+            impl=impl,
+            use_wstar=use_wstar,
+            cost_spec=cost_spec,
+            ood_per_dom=int(ood_per_dom),
+            costs_dir=costs_dir,
+            cand_root=cand_root,
+            allowed_w=allowed_w,
+            forbidden=forbidden,
+            torch_mod=torch_mod,
+            dev=dev,
+        )
+        del fisher_l
+        if sel_layers is not None:
+            check_write_path_strict(
+                arm_dir / "quant_experts_summary.json",
+                candidate_root=cand_root,
+                allowed_write_roots=allowed_w,
+                forbidden_roots=forbidden,
+                field_name="quant_experts_summary.json",
+            ).unlink(missing_ok=True)
+        rec = _pack_verify_save_wave3_layer(
+            out_p,
+            eff_arm,
+            l_idx,
+            tp["choices"],
+            int(units_by_layer[l_idx]),
+            tp["words_l"],
+            tp["suh_store"],
+            tp["svh_store"],
+            tp["gu_mm"],
+            tp["dn_mm"],
+            dev,
+            extra_meta={
+                "resume_fingerprint": layer_resume_fp,
+                "opt_mckp_cost": round(float(tp["opt_cost"]), 6),
+                "sequential_quant_path": bool(use_seq_q),
+                "wave3_diag": tp["diag"],
+                "probe_mode": "two_point",
+                "two_point_receipt": tp["receipt"],
+                "allocation_cost_mode": cost_spec.cost_mode,
+            },
+            d_hid=d_hid,
+            d_inter=d_inter,
+            max_groups=int(e_cfg.max_groups),
+            candidate_root=cand_root,
+            allowed_write_roots=allowed_w,
+            forbidden_roots=forbidden,
+        )
+        _atomic_write_json(
+            binding_p,
+            {
+                "resume_fingerprint": layer_resume_fp,
+                "strict_resume_fingerprint": strict_resume_fp,
+                "bf16_source_sig": bf16_source_sig,
+                "bf16_content_sig": bf16_content_sig,
+                "ood_per_dom": int(ood_per_dom),
+                "max_groups": int(e_cfg.max_groups),
+                "used_units": int(rec["used_units"]),
+                "codes_sha256": str(rec["codes_sha256"]),
+                "costs_sha256": str(tp["costs_sha"]),
+            },
+            candidate_root=cand_root,
+            allowed_write_roots=allowed_w,
+            forbidden_roots=forbidden,
+        )
+        layer_summaries[f"L{l_idx:02d}"] = {
+            "resumed": False,
+            "used_units": rec["used_units"],
+            "n_groups": int(tp["n_groups"]),
+            "opt_mckp_cost": round(float(tp["opt_cost"]), 6),
+            "codes_sha256": str(rec["codes_sha256"]),
+            "resume_fingerprint": layer_resume_fp,
+            "costs_sha256": str(tp["costs_sha"]),
+            "two_point_receipt": tp["receipt"],
+        }
+        del tp
+        return None, None, None
 
     qres = experts.quantize_layer_experts_wave3(
         l_idx,
@@ -506,6 +605,15 @@ def _build_layer_resume_fingerprints(
         "lam_ood": float(e_cfg.lam_ood),
         "calib_digest": cal_audit.get("domain_ordered_calib_digest"),
         "fisher_sig": fisher_sig,
+        **(
+            {
+                "probe_mode": str(getattr(e_cfg, "probe_mode", "grid")),
+                "probe_tail_frac": getattr(e_cfg, "probe_tail_frac", None),
+                "cold_min_bits": getattr(e_cfg, "cold_min_bits", None),
+            }
+            if str(getattr(e_cfg, "probe_mode", "grid")) != "grid"
+            else {}
+        ),
         **({"impl": impl, "fast_knobs": fast_knobs} if impl != "ref" else {}),
         **(
             {

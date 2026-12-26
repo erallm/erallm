@@ -60,6 +60,7 @@ from .experts_stage import (
     _try_resume_expert_layer,
     _write_experts_summary,
 )
+from .experts_two_point import validate_two_point_run_config
 
 
 def run_experts(
@@ -214,6 +215,19 @@ def run_experts(
         units_by_layer: list[int] | None = (
             None if run_pass2_cross_layer else list(pass1_units_by_layer)
         )
+        if str(cfg.experts.probe_mode) == "two_point":
+            validate_two_point_run_config(
+                e_cfg=cfg.experts,
+                cost_spec=cost_spec,
+                env_spec=env_spec,
+                run_pass2_cross_layer=run_pass2_cross_layer,
+                save_pool=save_pool,
+                stop_after=stop_after,
+                pairs=pairs,
+                units_by_layer=pass1_units_by_layer,
+                sel_layers=sel_set,
+                n_exp=n_exp,
+            )
 
         # Calibration selection
         eff_cal_ov = calib_override or load_expert_calib_bundle(cfg, pub_npz, allowed_r)

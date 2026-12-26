@@ -1,0 +1,335 @@
+"""2-layer CPU torch tests for Gate 2B streaming `probe_mode='two_point'` in `driver.run_experts`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+import numpy as np
+import pytest
+from _synth_experts_world import (
+    build_experts_2layer_world,
+    build_fast_w15_quants,
+    make_experts_recipe,
+)
+
+from erallm_quant import capture, config, driver, experts, mckp, trellis
+
+pytestmark = pytest.mark.torch
+
+
+def _make_v3_two_point_cfg(
+    world: dict[str, Any],
+    root: Path,
+    *,
+    name: str,
+    units_per_layer: int = 76,
+    pair_grid: str = config.GRID_17PAIR_GU2TO5_DN2TO6,
+    probe_mode: str = "two_point",
+    probe_tail_frac: float | None = 0.25,
+    cold_min_bits: int | None = 0,
+    cost_mode: str = "rob_only",
+    envelope: Any = "none",
+) -> config.RecipeConfig:
+    base = make_experts_recipe(
+        world,
+        root,
+        name=name,
+        pair_grid=pair_grid,
+        units_per_layer=units_per_layer,
+        allocation={"mode": "inline", "cost": {"cost_mode": cost_mode}, "envelope": envelope},
+        yaqa_fisher=False,
+        safe_yaqa=False,
+        polish_scales=False,
+        h_in_mode="shg",
+        device="cpu",
+    )
+    d = base.to_dict()
+    d["schema_version"] = config.PLANNER_SCHEMA_VERSION
+    d["n_layers"] = 2
+    d["experts"]["units_per_layer"] = None
+    d["experts"]["units_by_layer"] = [int(units_per_layer), int(units_per_layer)]
+    d["experts"]["probe_mode"] = probe_mode
+    if probe_tail_frac is not None:
+        d["experts"]["probe_tail_frac"] = probe_tail_frac
+    if cold_min_bits is not None:
+        d["experts"]["cold_min_bits"] = cold_min_bits
+    d["dense"]["norm_convention"] = "zero_centred"
+    d["dense"]["bf16_prefix_layers"] = 0
+    d["dense"]["ple_arm"] = "ple4_all"
+    d["dense"]["trunk_codecs"] = ["affine", "affine"]
+    d["dense"]["lm_head_codec"] = "affine"
+    d["dense"]["embed_bits"] = 8
+    d["planner"] = {
+        "plan_sha256": "a" * 64,
+        "provenance_kind": "streaming",
+        "provenance_sha256": "b" * 64,
+        "bank_sha256": None,
+        "units_by_layer": [int(units_per_layer), int(units_per_layer)],
+        "trunk_codecs": ["affine", "affine"],
+        "aux_codecs": None,
+        "lm_head_codec": "affine",
+        "embed_codec": "affine",
+        "embed_bits": 8,
+        "embed_group_size": 64,
+        "ple_bits": 4,
+        "budget_caps": {"disk_budget_bytes": 1000000000},
+        "kappa": {},
+        "rho": 0.0,
+    }
+    site = config.SiteProfile(
+        name="two-point-torch-local",
+        vars=(),
+        allowed_read_roots=base.site_allowed_read_roots,
+        allowed_write_roots=base.site_allowed_write_roots,
+        allowed_cache_roots=base.site_allowed_cache_roots,
+        allowed_lock_paths=base.site_allowed_lock_paths,
+        forbidden_write_roots=base.site_forbidden_write_roots,
+    )
+    return config.parse_config(d, site=site)
+
+
+def _unpack_codes_per_expert(codes_npz: Path) -> dict[int, dict[str, Any]]:
+    out: dict[int, dict[str, Any]] = {}
+    with np.load(codes_npz, allow_pickle=False) as cz:
+        for gi in range(int(cz["n_groups"])):
+            exs = np.asarray(cz[f"g{gi}__experts"], dtype=np.int64).tolist()
+            k_gu = int(cz[f"g{gi}__k_gu"])
+            k_d = int(cz[f"g{gi}__k_d"])
+            for pos, e_idx in enumerate(exs):
+                rec: dict[str, Any] = {"k_gu": k_gu, "k_d": k_d}
+                for nm in ("g", "u", "d"):
+                    for part in ("words", "suh", "svh"):
+                        rec[f"{nm}_{part}"] = np.asarray(cz[f"g{gi}__{nm}_{part}"][pos]).tobytes()
+                out[int(e_idx)] = rec
+    return out
+
+
+def test_two_point_streaming_savings_bit_exact_parity_and_resume(tmp_path: Path) -> None:
+    """Two-point driver encodes fewer matrices than full grid, matches full grid bit-for-bit, and resumes cleanly."""
+    world = build_experts_2layer_world(tmp_path, seed=20261601)
+    cal_ov = (world["seqs"], world["offs"], world["cal_audit"])
+
+    # 8 experts, U=76 -> b = 76 // 24 = 3; 17-pair grid has 4 gu rates (8 mats) + 5 dn rates (5 mats) = 13 mats/exp.
+    cfg_tp = _make_v3_two_point_cfg(
+        world, tmp_path, name="tp_stream", units_per_layer=76, probe_tail_frac=0.25, cold_min_bits=0
+    )
+    out_tp = Path(cfg_tp.launch.candidate_root) / "tp_stream"
+    out_ref = Path(cfg_tp.launch.candidate_root) / "tp_ref_grid"
+
+    # Patch slope bounds wide enough for synthetic tiny 128x128 fast-quantizer tiles so no accidental fallback.
+    with (
+        mock.patch.object(trellis, "build_quants_w15_wave1", side_effect=build_fast_w15_quants),
+        mock.patch.object(
+            capture, "validate_text_config", side_effect=lambda raw: raw["text_config"]
+        ),
+        mock.patch.object(mckp, "SLOPE_FALLBACK_LO", 0.1),
+        mock.patch.object(mckp, "SLOPE_FALLBACK_HI", 100.0),
+    ):
+        res1 = driver.run_experts(
+            cfg_tp,
+            out_dir=out_tp,
+            calib_override=cal_ov,
+            validate_35b_geometry=False,
+            run_cuda_gate0=False,
+        )
+        arm_dir_tp = out_tp / "arms" / str(cfg_tp.name)
+        for lk in ("L00", "L01"):
+            ls = res1["layers"][lk]
+            assert ls["resumed"] is False
+            assert ls["used_units"] == 76 and ls["n_groups"] <= 8
+            rcpt = ls["two_point_receipt"]
+            assert rcpt["fallback_triggered"] is False
+            assert rcpt["zero_probe"] is False
+            assert rcpt["cold_min_bits"] == 0
+            assert rcpt["encoded_mats"] < rcpt["full_grid_mats"]
+            mark = json.loads(
+                (arm_dir_tp / "marks" / f"done_{lk}.json").read_text(encoding="utf-8")
+            )
+            assert mark["decode_roundtrip_0ulp"] is True
+            assert mark["probe_mode"] == "two_point"
+            with np.load(
+                arm_dir_tp / "mckp_costs" / f"mckp_costs_{lk}.npz", allow_pickle=False
+            ) as cz:
+                assert str(cz["probe_mode"]) == "two_point"
+                assert bool(cz["fallback_triggered"]) is False
+                assert cz["probe_e_in"].shape == (8, 2)
+                assert cz["cost_matrix"].shape == (8, 17)
+
+        # Bit-for-bit identity against full-grid quantize_layer_experts_wave3 with ref_k_gu=3 (b=3).
+        orig_quant = experts.quantize_layer_experts_wave3
+        captured_ref: dict[int, dict[str, Any]] = {}
+
+        def _cap_ref(l_idx: int, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            kwargs["ref_k_gu"] = 3
+            r = orig_quant(l_idx, *args, **kwargs)
+            captured_ref[int(l_idx)] = r
+            return r
+
+        cfg_grid = _make_v3_two_point_cfg(
+            world,
+            tmp_path,
+            name="tp_ref_grid",
+            units_per_layer=76,
+            probe_mode="grid",
+            probe_tail_frac=None,
+            cold_min_bits=None,
+        )
+        with mock.patch.object(experts, "quantize_layer_experts_wave3", side_effect=_cap_ref):
+            driver.run_experts(
+                cfg_grid,
+                out_dir=out_ref,
+                calib_override=cal_ov,
+                validate_35b_geometry=False,
+                run_cuda_gate0=False,
+            )
+
+        for l_idx in (0, 1):
+            unpacked = _unpack_codes_per_expert(arm_dir_tp / "codes" / f"codes_L{l_idx:02d}.npz")
+            ref_q = captured_ref[l_idx]
+            for e_idx, rec in unpacked.items():
+                kg, kd = rec["k_gu"], rec["k_d"]
+                for nm, k in (("g", kg), ("u", kg), ("d", kd)):
+                    assert rec[f"{nm}_words"] == ref_q["words_l"][(nm, k)][e_idx].tobytes()
+                    assert rec[f"{nm}_suh"] == ref_q["suh_store"][(nm, k)][e_idx].tobytes()
+                    assert rec[f"{nm}_svh"] == ref_q["svh_store"][(nm, k)][e_idx].tobytes()
+
+        # Identical re-run resumes cleanly without recomputing.
+        res2 = driver.run_experts(
+            cfg_tp,
+            out_dir=out_tp,
+            calib_override=cal_ov,
+            validate_35b_geometry=False,
+            run_cuda_gate0=False,
+        )
+        assert res2["layers"]["L00"]["resumed"] is True
+        assert res2["layers"]["L01"]["resumed"] is True
+
+        # Changing cold_min_bits invalidates resume fingerprints and re-runs cleanly.
+        cfg_tp_c3 = _make_v3_two_point_cfg(
+            world,
+            tmp_path,
+            name="tp_stream",
+            units_per_layer=76,
+            probe_tail_frac=0.25,
+            cold_min_bits=3,
+        )
+        res3 = driver.run_experts(
+            cfg_tp_c3,
+            out_dir=out_tp,
+            calib_override=cal_ov,
+            validate_35b_geometry=False,
+            run_cuda_gate0=False,
+        )
+        assert res3["layers"]["L00"]["resumed"] is False
+        assert res3["layers"]["L00"]["two_point_receipt"]["cold_min_bits"] == 3
+
+
+def test_two_point_zero_probe_fallback_and_fail_closed_guards(tmp_path: Path) -> None:
+    """Zero-probe b==6 fast path, slope-guard full-grid fallback, and fail-closed config guards."""
+    world = build_experts_2layer_world(tmp_path, seed=20261602)
+    cal_ov = (world["seqs"], world["offs"], world["cal_audit"])
+
+    # 1. b == 6 zero-probe fast path (U = 18 * 8 = 144 on 9-pair [4..6]x[4..6]).
+    cfg_b6 = _make_v3_two_point_cfg(
+        world,
+        tmp_path,
+        name="tp_b6",
+        units_per_layer=144,
+        pair_grid=config.GRID_9PAIR_GU4TO6_DN4TO6,
+    )
+    out_b6 = Path(cfg_b6.launch.candidate_root) / "tp_b6"
+    with (
+        mock.patch.object(trellis, "build_quants_w15_wave1", side_effect=build_fast_w15_quants),
+        mock.patch.object(
+            capture, "validate_text_config", side_effect=lambda raw: raw["text_config"]
+        ),
+    ):
+        res_b6 = driver.run_experts(
+            cfg_b6,
+            out_dir=out_b6,
+            layers=[0],
+            calib_override=cal_ov,
+            validate_35b_geometry=False,
+            run_cuda_gate0=False,
+        )
+    rcpt_b6 = res_b6["layers"]["L00"]["two_point_receipt"]
+    assert rcpt_b6["zero_probe"] is True and rcpt_b6["fallback_triggered"] is False
+    assert rcpt_b6["encoded_mats"] == 3 * 8
+
+    # 2. Forced slope-guard fallback (impossible slope interval [99.0, 100.0]) encodes full grid & packs exact U.
+    cfg_fb = _make_v3_two_point_cfg(world, tmp_path, name="tp_fb", units_per_layer=76)
+    out_fb = Path(cfg_fb.launch.candidate_root) / "tp_fb"
+    with (
+        mock.patch.object(trellis, "build_quants_w15_wave1", side_effect=build_fast_w15_quants),
+        mock.patch.object(
+            capture, "validate_text_config", side_effect=lambda raw: raw["text_config"]
+        ),
+        mock.patch.object(mckp, "SLOPE_FALLBACK_LO", 99.0),
+        mock.patch.object(mckp, "SLOPE_FALLBACK_HI", 100.0),
+    ):
+        res_fb = driver.run_experts(
+            cfg_fb,
+            out_dir=out_fb,
+            layers=[0],
+            calib_override=cal_ov,
+            validate_35b_geometry=False,
+            run_cuda_gate0=False,
+        )
+    rcpt_fb = res_fb["layers"]["L00"]["two_point_receipt"]
+    assert rcpt_fb["fallback_triggered"] is True
+    assert rcpt_fb["fallback_reason"] is not None
+    assert rcpt_fb["encoded_mats"] == rcpt_fb["full_grid_mats"]
+    assert res_fb["layers"]["L00"]["used_units"] == 76
+    arm_dir_fb = out_fb / "arms" / str(cfg_fb.name)
+    with np.load(arm_dir_fb / "mckp_costs" / "mckp_costs_L00.npz", allow_pickle=False) as cz_fb:
+        assert bool(cz_fb["fallback_triggered"]) is True
+        assert cz_fb["e_in"].shape == (8, 17) and cz_fb["e_ood"].shape == (8, 17)
+
+    # 3. Fail-closed guards before GPU work.
+    with pytest.raises(ValueError, match="save_pool"):
+        driver.run_experts(
+            cfg_fb,
+            out_dir=out_fb,
+            save_pool=True,
+            calib_override=cal_ov,
+            validate_35b_geometry=False,
+            run_cuda_gate0=False,
+        )
+    with pytest.raises(ValueError, match="stop_after"):
+        driver.run_experts(
+            cfg_fb,
+            out_dir=out_fb,
+            stop_after="pass1",
+            calib_override=cal_ov,
+            validate_35b_geometry=False,
+            run_cuda_gate0=False,
+        )
+    cfg_orig = _make_v3_two_point_cfg(
+        world, tmp_path, name="tp_bad_cost", units_per_layer=76, cost_mode="orig"
+    )
+    with pytest.raises(ValueError, match="rob_only"):
+        driver.run_experts(
+            cfg_orig,
+            out_dir=out_fb,
+            calib_override=cal_ov,
+            validate_35b_geometry=False,
+            run_cuda_gate0=False,
+        )
+    cfg_narrow = _make_v3_two_point_cfg(
+        world,
+        tmp_path,
+        name="tp_bad_grid",
+        units_per_layer=76,
+        pair_grid=config.GRID_9PAIR_GU4TO6_DN4TO6,
+    )
+    with pytest.raises(ValueError, match="missing required two_point probe pair"):
+        driver.run_experts(
+            cfg_narrow,
+            out_dir=out_fb,
+            calib_override=cal_ov,
+            validate_35b_geometry=False,
+            run_cuda_gate0=False,
+        )
