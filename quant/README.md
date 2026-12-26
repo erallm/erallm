@@ -27,8 +27,20 @@ All 4 unified operating points use `norm_convention = "zero_centred"` (storing r
 
 Scope boundary: `erallm_quant.planner` provides planner-level model generality (omitting PLE or MoE sites when absent, collapsing tied embeddings to one site, restricting non-128-divisible shapes to `affine` / `raw`, and forcing `rho = 0.0` when Fisher weights are absent), while the native inference runtime still targets `qwen4_moe` / `qwen4_exp`.
 
+### Zero-Profile Streaming Recipes vs. Published Presets vs. v3 Candidates
+
+`erallm-quant` separates three distinct recipe tiers to prevent silent drift:
+
+1. **Published HF v2 presets (`schema_version = 1` / `2`)**: pinned in `public_presets.json` and `UNIFIED_POLICY_TABLE` (`erallm-quant presets --unified`). Their fingerprints stay frozen to match published Hugging Face checkpoints.
+2. **Zero-profile streaming defaults (`erallm-quant plan-model --model <dir> --bpw <X.Y>`)**: reads only `config.json` and safetensors headers, splits expert units uniformly across layers, selects `grid_9pair_gu4to6_dn4to6` when `min(u_l // (3 * E_l)) >= 5` and `grid_17pair_gu2to5_dn2to6` otherwise, and emits a `schema_version = 3` recipe with `probe_mode = "two_point"`, `yaqa_fisher = false`, and `sequential_quant_path = false`.
+3. **Frozen v3 streaming candidates (`erallm_quant.planner.candidates`, `--candidate 3.3bpw|4.2bpw`)**: data-driven candidate specs (`status = "candidate"`) pinning non-uniform cross-layer `units_by_layer` vectors (`[2352, 2512]` at `3.3bpw`, `[3072, 3360]` at `4.2bpw`), `grid_17pair_gu2to5_dn2to6`, `probe_tail_frac = 0.02`, `cold_min_bits = 0`, `yaqa_fisher = true`, `safe_yaqa = true`, and `sequential_quant_path = true`. Custom bands outside `auto_homologous_u_bounds`'s `max_down_frac = 0.015` default must be passed explicitly via `u_min`/`u_max` or `--units-by-layer-json`.
+
+- Example zero-profile streaming plan (CPU-only header inspection): `erallm-quant plan-model --model <bf16_dir> --bpw 4.2 --probe two-point --out <recipe_v3.json> --json`
+- Example frozen v3 candidate plan for end-to-end execution: `erallm-quant plan-model --model <bf16_dir> --candidate 3.3bpw --fisher-dir <fisher_dir> --base-ckpt <base_ckpt> --expert-calib-bundle <calib_bundle.json> --public-kld-npz <public_kld.npz> --site <site.json> --out <recipe_3p3_v3.json>`
+
 ## CLI Workflow and Preflight Guards
 
+- `erallm-quant plan-model --model <dir> (--bpw <X.Y> | --candidate <variant>) [--probe two-point|grid] [--pair-grid <grid>] [--units-by-layer-json <path>] [--fisher-dir <dir> --yaqa-fisher --safe-yaqa] [--sequential --base-ckpt <dir>] [--out <recipe.json>] [--json]`: build a canonical `schema_version = 3` streaming recipe from model headers (CPU-only).
 - `erallm-quant plan-bank --bank <bank.json> --bpw <float> [--resident-cap-gib <float>] [--read-cap-gib <float>] [--rho 0.0|0.5|1.0] [--json]`: solve unified joint allocation from a `CurveBank` JSON (CPU-only; also accepts `--disk-cap-gib`, `--kappa-json`, `--cell-bytes`, `--out`).
 
 - `erallm-quant presets [--json]`: list published v1 presets (`4.2bpw`, `3.3bpw`).

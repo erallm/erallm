@@ -173,16 +173,79 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     p_pm.add_argument(
         "--bpw",
-        required=True,
+        default=None,
         type=_parse_plan_model_bpw,
-        help="Target average bits per weight (<X.Y>); parsed as exact rational",
+        help="Target average bits per weight (<X.Y>); parsed as exact rational (required unless --candidate is set)",
+    )
+    p_pm.add_argument(
+        "--candidate",
+        default=None,
+        help="Optional frozen v3 streaming candidate variant (e.g. 3.3bpw, 4.2bpw)",
     )
     p_pm.add_argument(
         "--probe",
-        default="two-point",
+        default=None,
         choices=("two-point", "grid"),
-        help="Within-layer expert probe estimator (default: two-point)",
+        help="Within-layer expert probe estimator (default: two-point; rejected with --candidate)",
     )
+    p_pm.add_argument(
+        "--pair-grid",
+        default=None,
+        help="Optional explicit expert pair grid override (e.g. grid_17pair_gu2to5_dn2to6, grid_9pair_gu4to6_dn4to6)",
+    )
+    p_pm.add_argument(
+        "--units-by-layer-json",
+        default=None,
+        help="Optional JSON file containing an explicit per-layer expert unit budget list",
+    )
+    p_pm.add_argument(
+        "--probe-tail-frac",
+        type=float,
+        default=None,
+        help="Optional two-point tail probe fraction in [0, 1]",
+    )
+    p_pm.add_argument(
+        "--cold-min-bits",
+        type=int,
+        default=None,
+        help="Optional minimum bit-width guard for cold experts in [0, 6]",
+    )
+    p_pm.add_argument(
+        "--fisher-dir",
+        default=None,
+        help="Optional Fisher statistics directory for Fisher-weighted expert quantization",
+    )
+    p_pm.add_argument(
+        "--yaqa-fisher",
+        action="store_true",
+        help="Enable Fisher-weighted expert quantization (requires --fisher-dir)",
+    )
+    p_pm.add_argument(
+        "--safe-yaqa",
+        action="store_true",
+        help="Enable SafeYAQA damping (requires --yaqa-fisher and --fisher-dir)",
+    )
+    p_pm.add_argument(
+        "--sequential",
+        action="store_true",
+        help="Enable sequential quantized activation propagation across layers (requires --base-ckpt)",
+    )
+    p_pm.add_argument(
+        "--base-ckpt",
+        default=None,
+        help="Base checkpoint path required when --sequential is enabled",
+    )
+    p_pm.add_argument(
+        "--ple-bin-path",
+        default=None,
+        help="Optional prebuilt PLE binary path for dense export reuse",
+    )
+    p_pm.add_argument(
+        "--public-kld-npz",
+        default=None,
+        help="Public KLD evaluation token NPZ (required when --expert-calib-bundle or --dense-calib-bundle is set)",
+    )
+    _add_calib_bundle_args(p_pm, usage_note="optional streaming calibration bundle")
     p_pm.add_argument(
         "--out",
         default=None,

@@ -16,7 +16,14 @@ from erallm_quant.config import (
     check_write_path_strict,
     resolve_site_profile,
 )
-from erallm_quant.planner import BudgetSpec, CurveBank, StreamingPlan, plan, plan_model_dir
+from erallm_quant.planner import (
+    BudgetSpec,
+    CurveBank,
+    StreamingPlan,
+    plan,
+    plan_model_dir,
+    plan_v3_candidate,
+)
 
 _GIB = float(1024**3)
 
@@ -188,15 +195,56 @@ def _format_streaming_plan_text(result: StreamingPlan) -> str:
     return "\n".join(lines)
 
 
+def _load_units_by_layer_json(
+    path: str,
+    *,
+    allowed_read_roots: tuple[str, ...] = (),
+) -> list[int]:
+    up = Path(path).expanduser()
+    if allowed_read_roots:
+        up = check_read_path(up, allowed_read_roots, "units_by_layer_json")
+    if not up.is_file():
+        raise FileNotFoundError(f"units_by_layer JSON file not found: {up}")
+    raw = json.loads(up.read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        if "units_by_layer" not in raw:
+            raise ValueError("units_by_layer JSON object must contain a 'units_by_layer' list")
+        seq = raw["units_by_layer"]
+    else:
+        seq = raw
+    if not isinstance(seq, list) or not seq:
+        raise ValueError("units_by_layer JSON must decode to a non-empty list of positive ints")
+    out: list[int] = []
+    for idx, item in enumerate(seq):
+        if isinstance(item, bool) or not isinstance(item, int) or item <= 0:
+            raise ValueError(f"units_by_layer[{idx}] must be a positive int, got {item!r}")
+        out.append(int(item))
+    return out
+
+
 def run_plan_model_cmd(
     *,
     model_dir: str,
-    bpw: str,
-    probe: str,
+    bpw: str | None,
+    probe: str | None,
     out_path: str | None,
     as_json: bool,
     site: str | None = None,
     set_vars: Sequence[str] = (),
+    candidate: str | None = None,
+    pair_grid: str | None = None,
+    units_by_layer_json: str | None = None,
+    probe_tail_frac: float | None = None,
+    cold_min_bits: int | None = None,
+    fisher_dir: str | None = None,
+    yaqa_fisher: bool = False,
+    safe_yaqa: bool = False,
+    sequential: bool = False,
+    base_ckpt: str | None = None,
+    ple_bin_path: str | None = None,
+    public_kld_npz: str | None = None,
+    expert_calib_bundle: str | None = None,
+    dense_calib_bundle: str | None = None,
 ) -> int:
     """Inspect model headers (no weight reads), resolve streaming budget, and emit v3 recipe/plan."""
     allowed_r: tuple[str, ...] = ()
@@ -206,12 +254,80 @@ def run_plan_model_cmd(
         allowed_r = prof.allowed_read_roots
         allowed_w = prof.allowed_write_roots
 
-    result = plan_model_dir(
-        model_dir,
-        bpw,
-        probe_mode=probe,
-        allowed_read_roots=allowed_r,
-    )
+    if candidate is not None:
+        conflicts: list[str] = []
+        if bpw is not None:
+            conflicts.append("--bpw")
+        if probe is not None:
+            conflicts.append("--probe")
+        if pair_grid is not None:
+            conflicts.append("--pair-grid")
+        if units_by_layer_json is not None:
+            conflicts.append("--units-by-layer-json")
+        if probe_tail_frac is not None:
+            conflicts.append("--probe-tail-frac")
+        if cold_min_bits is not None:
+            conflicts.append("--cold-min-bits")
+        if yaqa_fisher:
+            conflicts.append("--yaqa-fisher")
+        if safe_yaqa:
+            conflicts.append("--safe-yaqa")
+        if sequential:
+            conflicts.append("--sequential")
+        if conflicts:
+            raise ValueError(
+                f"cannot combine frozen --candidate {candidate!r} with override flags: {', '.join(conflicts)}"
+            )
+        if not fisher_dir:
+            raise ValueError(f"--candidate {candidate!r} requires --fisher-dir")
+        if not base_ckpt:
+            raise ValueError(f"--candidate {candidate!r} requires --base-ckpt")
+        result, recipe_dict = plan_v3_candidate(
+            model_dir,
+            candidate,
+            fisher_dir=fisher_dir,
+            base_ckpt=base_ckpt,
+            expert_calib_bundle=expert_calib_bundle,
+            dense_calib_bundle=dense_calib_bundle,
+            public_kld_npz=public_kld_npz,
+            ple_bin_path=ple_bin_path,
+            allowed_read_roots=allowed_r,
+        )
+        eff_name: str | None = recipe_dict["name"]
+    else:
+        if bpw is None:
+            raise ValueError("plan-model requires --bpw (or --candidate)")
+        eff_probe = probe if probe is not None else "two-point"
+        eff_units: Sequence[int] | None = None
+        if units_by_layer_json is not None:
+            eff_units = _load_units_by_layer_json(units_by_layer_json, allowed_read_roots=allowed_r)
+        plan_kwargs: dict[str, Any] = {
+            "probe_mode": eff_probe,
+            "allowed_read_roots": allowed_r,
+        }
+        if probe_tail_frac is not None:
+            plan_kwargs["probe_tail_frac"] = probe_tail_frac
+        if cold_min_bits is not None:
+            plan_kwargs["cold_min_bits"] = cold_min_bits
+        if eff_units is not None:
+            plan_kwargs["units_by_layer"] = eff_units
+        if pair_grid is not None:
+            plan_kwargs["pair_grid"] = pair_grid
+
+        result = plan_model_dir(model_dir, bpw, **plan_kwargs)
+        eff_name = None
+        recipe_dict = result.to_recipe_dict(
+            name=eff_name,
+            expert_calib_bundle=expert_calib_bundle,
+            dense_calib_bundle=dense_calib_bundle,
+            public_kld_npz=public_kld_npz,
+            fisher_dir=fisher_dir,
+            yaqa_fisher=bool(yaqa_fisher),
+            safe_yaqa=bool(safe_yaqa),
+            sequential_quant_path=bool(sequential),
+            base_ckpt=base_ckpt,
+            ple_bin_path=ple_bin_path,
+        )
     if out_path is not None:
         out_p = Path(out_path).expanduser()
         if allowed_w:
@@ -219,11 +335,13 @@ def run_plan_model_cmd(
                 out_p, allowed_write_roots=allowed_w, field_name="plan_out_path"
             )
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        recipe_text = json.dumps(result.to_recipe_dict(), indent=2, allow_nan=False) + "\n"
+        recipe_text = json.dumps(recipe_dict, indent=2, allow_nan=False) + "\n"
         atomic_write_text(out_p, recipe_text)
 
     if as_json:
-        payload_text = json.dumps(result.to_cli_json_dict(), indent=2, allow_nan=False) + "\n"
+        payload = result.to_cli_json_dict(name=eff_name)
+        payload["recipe"] = recipe_dict
+        payload_text = json.dumps(payload, indent=2, allow_nan=False) + "\n"
         print(payload_text, end="")
     else:
         print(_format_streaming_plan_text(result))

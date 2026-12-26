@@ -39,6 +39,8 @@ from erallm_eval.stats import (
     holm_bonferroni,
     paired_bootstrap_diff,
     paired_bootstrap_ratio,
+    stratified_paired_bootstrap_diff,
+    stratified_paired_bootstrap_ratio,
 )
 
 __version__ = "0.2.0"
@@ -76,5 +78,7 @@ __all__ = [
     "paired_bootstrap_diff",
     "paired_bootstrap_ratio",
     "run_benchmark",
+    "stratified_paired_bootstrap_diff",
+    "stratified_paired_bootstrap_ratio",
     "verify_pack",
 ]

@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 from .bank import CurveBank
+from .candidates import (
+    V3StreamingCandidate,
+    get_v3_candidate,
+    load_v3_candidates,
+    plan_v3_candidate,
+)
 from .inventory import (
     EXECUTABLE_ARCHITECTURES,
     ExpertGroupSpec,
@@ -50,19 +56,23 @@ __all__ = [
     "SiteOption",
     "StreamingPlan",
     "TensorEntry",
+    "V3StreamingCandidate",
     "affine8_bytes",
     "dense_matrix_bytes",
     "expert_scale_bytes",
     "expert_unit_bytes",
     "experts_layer_bytes",
     "fit_group_kappas",
+    "get_v3_candidate",
     "header_reserve_bytes",
+    "load_v3_candidates",
     "mtp_experts_bytes",
     "normalize_probe_mode",
     "parse_target_bpw",
     "plan",
     "plan_model_dir",
     "plan_streaming",
+    "plan_v3_candidate",
     "ple_bytes",
     "raw_bytes",
     "resolve_budget",

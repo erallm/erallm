@@ -247,6 +247,116 @@ def test_compare_binary_metrics_and_cli_item_id_alignment(tmp_path: Path) -> Non
     assert len(deltas) == 1 and deltas[0].n10 == 3
 
 
+def test_stratified_paired_bootstrap_ratio_and_diff_strict_strata() -> None:
+    """Stratified c92 and block paired bootstrap never mix strata and handle ratio + diff accurately."""
+    import numpy as np
+
+    from erallm_eval.stats import (
+        _stratified_chunk_groups,
+        stratified_paired_bootstrap_diff,
+        stratified_paired_bootstrap_ratio,
+    )
+
+    # Mirror Public 530k strata counts (1038 blocks across 8 corpora).
+    stratum_sizes = [
+        ("wikitext2_test", 580),
+        ("flores_en", 55),
+        ("flores_zh", 50),
+        ("flores_ja", 64),
+        ("flores_ko", 68),
+        ("flores_es", 72),
+        ("flores_fr", 77),
+        ("flores_de", 72),
+    ]
+    strata = np.asarray([name for name, cnt in stratum_sizes for _ in range(cnt)], dtype=object)
+    groups = _stratified_chunk_groups(strata, 92)
+    assert sum(len(g) for g in groups) == 92
+    # Every chunk must contain indices from a single stratum and partition all 1038 blocks cleanly.
+    covered: list[int] = []
+    for g in groups:
+        for ch in g:
+            assert len(set(strata[ch].tolist())) == 1
+            covered.extend(ch.tolist())
+    assert sorted(covered) == list(range(1038))
+
+    # Exact constant ratio (0.95) across strata with different scales -> zero variance CI [0.95, 0.95].
+    ref = np.concatenate(
+        [np.full(cnt, float(idx + 1) * 0.05) for idx, (_, cnt) in enumerate(stratum_sizes)]
+    )
+    cand = 0.95 * ref
+    pt, lo, hi = stratified_paired_bootstrap_ratio(
+        cand, ref, strata, n_chunks=92, n_boot=500, seed=0
+    )
+    assert pt == pytest.approx(0.95)
+    assert lo == pytest.approx(0.95) and hi == pytest.approx(0.95)
+
+    # Exact constant diff (+0.001) across strata -> zero variance CI [+0.001, +0.001].
+    d_pt, d_lo, d_hi = stratified_paired_bootstrap_diff(
+        ref + 0.001, ref, strata, n_chunks=92, n_boot=500, seed=0
+    )
+    assert d_pt == pytest.approx(0.001)
+    assert d_lo == pytest.approx(0.001) and d_hi == pytest.approx(0.001)
+
+    # Block-level (n_chunks=None) and deterministic seed reproducibility.
+    rng = np.random.default_rng(42)
+    cand_noisy = ref * rng.uniform(0.92, 0.98, size=ref.size)
+    r1 = stratified_paired_bootstrap_ratio(
+        cand_noisy, ref, strata, n_chunks=None, n_boot=400, seed=7
+    )
+    r2 = stratified_paired_bootstrap_ratio(
+        cand_noisy, ref, strata, n_chunks=None, n_boot=400, seed=7
+    )
+    assert r1 == r2
+    assert r1[1] < r1[0] < r1[2] < 1.0
+
+    # Fail-closed validation on invalid n_chunks or mismatched strata length.
+    with pytest.raises(ValueError, match="number of unique strata"):
+        stratified_paired_bootstrap_ratio(cand, ref, strata, n_chunks=4, n_boot=100, seed=0)
+    with pytest.raises(ValueError, match="length"):
+        stratified_paired_bootstrap_diff(cand, ref, strata[:-1], n_boot=100, seed=0)
+
+    # Skewed strata [97, 1, 1, 1] with n_chunks=4 allocates >=1 chunk per stratum without error.
+    skew_strata = np.array(["a"] * 97 + ["b", "c", "d"])
+    skew_groups = _stratified_chunk_groups(skew_strata, 4)
+    assert [len(g) for g in skew_groups] == [1, 1, 1, 1]
+    assert sum(sum(c.size for c in g) for g in skew_groups) == 100
+
+    # Unequal chunk lengths inside strata must NOT introduce stratum-weight drift.
+    u_strata = np.array(["a"] * 5 + ["b"] * 4)
+    u_ref = np.ones(9, dtype=np.float64)
+    u_cand = np.array([1.0] * 5 + [2.0] * 4, dtype=np.float64)
+    d_pt_u, d_lo_u, d_hi_u = stratified_paired_bootstrap_diff(
+        u_cand, u_ref, u_strata, n_chunks=4, n_boot=500, seed=0
+    )
+    assert d_pt_u == pytest.approx(4.0 / 9.0)
+    assert d_lo_u == pytest.approx(4.0 / 9.0)
+    assert d_hi_u == pytest.approx(4.0 / 9.0)
+    r_pt_u, r_lo_u, r_hi_u = stratified_paired_bootstrap_ratio(
+        u_cand, u_ref, u_strata, n_chunks=4, n_boot=500, seed=0
+    )
+    assert r_pt_u == pytest.approx(13.0 / 9.0)
+    assert r_lo_u == pytest.approx(13.0 / 9.0)
+    assert r_hi_u == pytest.approx(13.0 / 9.0)
+
+    # Negative reference mean and negative resampled denominators fail closed for ratio.
+    with pytest.raises(ValueError, match="strictly positive"):
+        stratified_paired_bootstrap_ratio(
+            np.array([1.0, 2.0, 1.0, 2.0]),
+            np.array([-1.0, -2.0, -1.0, -2.0]),
+            np.array(["a", "a", "b", "b"]),
+            n_boot=100,
+            seed=0,
+        )
+    with pytest.raises(ValueError, match="non-positive"):
+        stratified_paired_bootstrap_ratio(
+            np.array([1.0, 1.0, 1.0, 1.0]),
+            np.array([-10.0, 12.0, -10.0, 12.0]),
+            np.array(["a", "a", "b", "b"]),
+            n_boot=200,
+            seed=0,
+        )
+
+
 def test_paired_bootstrap_ratio_validates_inputs_and_denominators() -> None:
     # Empty & non-1D & mismatched lengths
     with pytest.raises(ValueError, match="non-empty 1D"):

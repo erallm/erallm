@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -13,8 +14,10 @@ from typing import Any
 
 from erallm_quant.config.guards import (
     _ALL_PLE_ARM_BY_BITS,
+    PAIR_GRID_PAIRS,
     PLANNER_SCHEMA_VERSION,
     PROD_MAX_GROUPS,
+    VALID_PAIR_GRIDS,
     VALID_PROBE_MODES,
     _is_finite_num,
     _is_int,
@@ -28,10 +31,18 @@ from erallm_quant.mckp.two_point import (
     POOL_HIGH_B,
     POOL_LOW_B,
     TWO_POINT_SLOPE,
+    select_two_point_pool,
 )
 
 from .inventory import ModelInventory
-from .resolve import RESOLVER_VERSION, ResolvedBudget, resolve_budget
+from .payload import experts_layer_bytes
+from .resolve import (
+    MAX_UNDERSHOOT_BPW,
+    RESOLVER_VERSION,
+    ResolvedBudget,
+    resolve_budget,
+)
+from .solve import BudgetInfeasibleError
 
 _DEFAULT_STREAMING_LAUNCH_ENV: dict[str, str] = {
     "TRITON_CACHE_DIR": "${cache_root}/_triton",
@@ -136,9 +147,33 @@ class StreamingPlan:
         bf16_dir: str | None = None,
         expert_calib_bundle: str | None = None,
         dense_calib_bundle: str | None = None,
+        public_kld_npz: str | None = None,
+        fisher_dir: str | None = None,
+        yaqa_fisher: bool = False,
+        safe_yaqa: bool = False,
+        sequential_quant_path: bool = False,
+        base_ckpt: str | None = None,
+        override_stage_b_dir: str | None = None,
+        ple_bin_path: str | None = None,
         no_assemble: bool = False,
     ) -> dict[str, Any]:
         """Materialize a canonical `schema_version=3` recipe config dict validated by `parse_config`."""
+        _req(
+            not yaqa_fisher or bool(fisher_dir),
+            "yaqa_fisher=True requires a non-empty fisher_dir",
+        )
+        _req(
+            not safe_yaqa or yaqa_fisher,
+            "safe_yaqa=True requires yaqa_fisher=True (and fisher_dir)",
+        )
+        _req(
+            not sequential_quant_path or bool(base_ckpt),
+            "sequential_quant_path=True requires a non-empty base_ckpt",
+        )
+        _req(
+            (expert_calib_bundle is None and dense_calib_bundle is None) or bool(public_kld_npz),
+            "expert_calib_bundle/dense_calib_bundle require a non-empty public_kld_npz for 16-gram decontamination audit",
+        )
         b = self.budget
         inv = self.inventory
         bpw_tag = _format_bpw_tag(b.target_bpw)
@@ -156,7 +191,7 @@ class StreamingPlan:
             )
         )
         calib_obj: dict[str, Any] = {
-            "public_kld_npz": None,
+            "public_kld_npz": public_kld_npz,
             "expert_calib_seqs": -1,
             "dense_calib_seqs": 588,
             "window_len": 512,
@@ -175,9 +210,9 @@ class StreamingPlan:
             "lam_ood": 0.25,
             "h_in_mode": "w64_pbunion_cold",
             "loost_cold_thresh": DEFAULT_COLD_TOK_THRESH,
-            "fisher_dir": None,
-            "yaqa_fisher": False,
-            "safe_yaqa": False,
+            "fisher_dir": fisher_dir,
+            "yaqa_fisher": bool(yaqa_fisher),
+            "safe_yaqa": bool(safe_yaqa),
             "cs_svh": False,
             "cs_eps": 0.015,
             "cs_mode": "block128",
@@ -186,9 +221,9 @@ class StreamingPlan:
             "polish_lam_u": 0.1,
             "polish_lam_v": 0.01,
             "chain_quant_gu": True,
-            "sequential_quant_path": False,
-            "base_ckpt": None,
-            "override_stage_b_dir": None,
+            "sequential_quant_path": bool(sequential_quant_path),
+            "base_ckpt": base_ckpt,
+            "override_stage_b_dir": override_stage_b_dir,
             "comp_alpha_max": 0.0,
             "probe_mode": self.probe_mode,
             "cold_min_bits": int(self.cold_min_bits),
@@ -217,7 +252,7 @@ class StreamingPlan:
             "cs_mode": "block128",
             "cs_max_block_rms": 2.0,
             "sequential_quant_path": True,
-            "ple_bin_path": None,
+            "ple_bin_path": ple_bin_path,
             "affine_gptq": True,
             "polish_scales": True,
             "no_assemble": bool(no_assemble),
@@ -326,6 +361,109 @@ def _dominant_codec(codecs: tuple[str, ...], *, default: str) -> str:
     return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
 
 
+def _apply_budget_overrides(
+    inventory: ModelInventory,
+    resolved: ResolvedBudget,
+    *,
+    units_by_layer: Sequence[int] | None,
+    pair_grid: str | None,
+    probe_mode: str,
+) -> ResolvedBudget:
+    """Validate and apply explicit `units_by_layer` / `pair_grid` overrides fail-closed."""
+    eff_grid = resolved.pair_grid
+    if pair_grid is not None:
+        _req(
+            isinstance(pair_grid, str) and pair_grid in VALID_PAIR_GRIDS,
+            f"pair_grid={pair_grid!r} not in {VALID_PAIR_GRIDS}",
+        )
+        eff_grid = pair_grid
+
+    eff_units = resolved.units_by_layer
+    if units_by_layer is not None:
+        _req(
+            inventory.has_experts,
+            "units_by_layer override is only valid for MoE models with experts",
+        )
+        vals = list(units_by_layer)
+        _req(
+            len(vals) == inventory.n_layers and all(_is_int(u) and int(u) > 0 for u in vals),
+            f"units_by_layer must have {inventory.n_layers} positive ints, got length {len(vals)}",
+        )
+        eff_units = tuple(int(u) for u in vals)
+
+    if eff_units is not None:
+        pairs = PAIR_GRID_PAIRS[eff_grid]
+        min_pair_u = min(2 * kg + kd for kg, kd in pairs)
+        max_pair_u = max(2 * kg + kd for kg, kd in pairs)
+        pair_set = set(pairs)
+        for l_idx, spec in enumerate(inventory.experts_by_layer):
+            if spec is None:
+                continue
+            u = eff_units[l_idx]
+            lo_u = spec.num_experts * min_pair_u
+            hi_u = spec.num_experts * max_pair_u
+            _req(
+                lo_u <= u <= hi_u,
+                f"L{l_idx:02d} units={u} outside feasible range [{lo_u}, {hi_u}] for pair_grid={eff_grid!r}",
+            )
+            if probe_mode == "two_point":
+                b, _, _ = select_two_point_pool(u, spec.num_experts)
+                needed = ((6, 6),) if b >= 6 else ((b, b), (b, b + 1))
+                missing = [p for p in needed if p not in pair_set]
+                _req(
+                    not missing,
+                    f"L{l_idx:02d} (U={u}, b={b}): pair_grid={eff_grid!r} missing required two_point pair(s) {missing}",
+                )
+
+    if units_by_layer is None and pair_grid is None:
+        return resolved
+
+    new_bd = dict(resolved.byte_breakdown)
+    achieved_bytes = resolved.achieved_bytes
+    expert_avg_bits = resolved.expert_avg_bits
+    if units_by_layer is not None and eff_units is not None:
+        new_exp_bytes = 0
+        total_u = 0
+        total_3e = 0
+        for l_idx, spec in enumerate(inventory.experts_by_layer):
+            if spec is None:
+                continue
+            u = eff_units[l_idx]
+            new_exp_bytes += experts_layer_bytes(
+                u, spec.num_experts, spec.hidden_size, spec.intermediate_size
+            )
+            total_u += u
+            total_3e += 3 * spec.num_experts
+        old_exp_bytes = int(new_bd["experts"])
+        achieved_bytes = resolved.achieved_bytes - old_exp_bytes + new_exp_bytes
+        new_bd["experts"] = new_exp_bytes
+        new_bd["total"] = achieved_bytes
+        if achieved_bytes > resolved.disk_budget_bytes:
+            raise BudgetInfeasibleError(
+                f"explicit units_by_layer requires {achieved_bytes} bytes > "
+                f"disk_budget_bytes={resolved.disk_budget_bytes} for target_bpw={float(resolved.target_bpw):.4f}"
+            )
+        achieved_bpw = Fraction(8 * achieved_bytes, inventory.total_params)
+        if resolved.target_bpw - achieved_bpw > MAX_UNDERSHOOT_BPW:
+            raise BudgetInfeasibleError(
+                f"explicit units_by_layer undershoots target_bpw={float(resolved.target_bpw):.4f} "
+                f"by {float(resolved.target_bpw - achieved_bpw):.4f} bpw (> 0.05)"
+            )
+        expert_avg_bits = Fraction(total_u, total_3e) if total_3e > 0 else None
+    else:
+        achieved_bpw = resolved.achieved_bpw
+
+    return dataclasses.replace(
+        resolved,
+        units_by_layer=eff_units,
+        pair_grid=eff_grid,
+        achieved_bytes=achieved_bytes,
+        achieved_bpw=achieved_bpw,
+        expert_avg_bits=expert_avg_bits,
+        byte_breakdown=new_bd,
+    )
+
+
 def plan_streaming(
     inventory: ModelInventory,
     bpw: float | int | str | Fraction,
@@ -334,6 +472,8 @@ def plan_streaming(
     probe_tail_frac: float | None = None,
     cold_min_bits: int = DEFAULT_COLD_MIN_BITS,
     calibration_sha256: str | None = None,
+    units_by_layer: Sequence[int] | None = None,
+    pair_grid: str | None = None,
 ) -> StreamingPlan:
     """Resolve `inventory` at `bpw` into a deterministic `StreamingPlan` with tagged digests."""
     norm_probe = normalize_probe_mode(probe_mode)
@@ -356,7 +496,13 @@ def plan_streaming(
             f"calibration_sha256 must be a 64-char lowercase hex SHA-256 or None, got {calibration_sha256!r}",
         )
 
-    resolved = resolve_budget(inventory, bpw)
+    resolved = _apply_budget_overrides(
+        inventory,
+        resolve_budget(inventory, bpw),
+        units_by_layer=units_by_layer,
+        pair_grid=pair_grid,
+        probe_mode=norm_probe,
+    )
     pool_names = {"le_4": POOL_LOW_B, "ge_5": POOL_HIGH_B}
     prov_payload: dict[str, Any] = {
         "inventory_sha256": inventory.inventory_sha256,
@@ -369,6 +515,11 @@ def plan_streaming(
         "slope": float(TWO_POINT_SLOPE),
         "pool_names": pool_names,
     }
+    if units_by_layer is not None:
+        assert resolved.units_by_layer is not None
+        prov_payload["units_by_layer_override"] = list(resolved.units_by_layer)
+    if pair_grid is not None:
+        prov_payload["pair_grid_override"] = pair_grid
     provenance_sha = _canonical_sha256(prov_payload)
 
     plan_payload: dict[str, Any] = {
@@ -420,6 +571,8 @@ def plan_model_dir(
     probe_tail_frac: float | None = None,
     cold_min_bits: int = DEFAULT_COLD_MIN_BITS,
     calibration_sha256: str | None = None,
+    units_by_layer: Sequence[int] | None = None,
+    pair_grid: str | None = None,
     allowed_read_roots: Iterable[str | Path] = (),
     model_id: str | None = None,
 ) -> StreamingPlan:
@@ -436,6 +589,8 @@ def plan_model_dir(
         probe_tail_frac=probe_tail_frac,
         cold_min_bits=cold_min_bits,
         calibration_sha256=calibration_sha256,
+        units_by_layer=units_by_layer,
+        pair_grid=pair_grid,
     )
 
 

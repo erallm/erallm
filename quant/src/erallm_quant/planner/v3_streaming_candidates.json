@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "status": "candidate",
+  "note": "Frozen Qwen4-35B-A3B v3 streaming candidate specs (NOT replacing published HF v2 presets in public_presets.json or UNIFIED_POLICY_TABLE until all release gates pass).",
+  "candidates": {
+    "3.3bpw": {
+      "variant": "3.3bpw",
+      "status": "candidate",
+      "architecture": "qwen4_moe",
+      "target_bpw": "3.31",
+      "pair_grid": "grid_17pair_gu2to5_dn2to6",
+      "probe_mode": "two_point",
+      "probe_tail_frac": 0.02,
+      "cold_min_bits": 0,
+      "yaqa_fisher": true,
+      "safe_yaqa": true,
+      "sequential_quant_path": true,
+      "u_min": 2352,
+      "u_max": 2512,
+      "u_ref": 2384,
+      "units_by_layer": [
+        2352, 2352, 2352, 2352, 2352, 2352, 2352, 2352, 2352, 2352,
+        2352, 2352, 2352, 2352, 2352, 2352, 2352, 2352, 2352, 2416,
+        2416, 2384, 2352, 2352, 2512, 2512, 2352, 2512, 2480, 2416,
+        2416, 2512, 2416, 2352, 2352, 2352, 2352, 2352, 2352, 2512
+      ]
+    },
+    "4.2bpw": {
+      "variant": "4.2bpw",
+      "status": "candidate",
+      "architecture": "qwen4_moe",
+      "target_bpw": "4.25",
+      "pair_grid": "grid_17pair_gu2to5_dn2to6",
+      "probe_mode": "two_point",
+      "probe_tail_frac": 0.02,
+      "cold_min_bits": 0,
+      "yaqa_fisher": true,
+      "safe_yaqa": true,
+      "sequential_quant_path": true,
+      "u_min": 3072,
+      "u_max": 3360,
+      "u_ref": 3136,
+      "units_by_layer": [
+        3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072, 3072,
+        3072, 3072, 3072, 3072, 3168, 3136, 3072, 3072, 3072, 3200,
+        3136, 3168, 3072, 3072, 3360, 3360, 3168, 3360, 3264, 3200,
+        3232, 3296, 3200, 3136, 3104, 3072, 3072, 3072, 3072, 3296
+      ]
+    }
+  }
+}
