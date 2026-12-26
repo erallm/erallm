@@ -27,7 +27,7 @@ from erallm_quant.config import RecipeConfig, check_write_path_strict
 
 from .env_lock import _atomic_savez, _atomic_write_json, _sha256_file
 from .experts_stage import POOL_FORMAT, _pack_verify_save_wave3_layer, _save_cross_layer_stage
-from .experts_two_point import quantize_and_allocate_two_point_layer
+from .experts_two_point import TWO_POINT_ALGO_VERSION, quantize_and_allocate_two_point_layer
 
 
 def _save_wave3_pool_layer(
@@ -609,6 +609,7 @@ def _build_layer_resume_fingerprints(
                 "probe_mode": str(getattr(e_cfg, "probe_mode", "grid")),
                 "probe_tail_frac": getattr(e_cfg, "probe_tail_frac", None),
                 "cold_min_bits": getattr(e_cfg, "cold_min_bits", None),
+                "two_point_algo_version": int(TWO_POINT_ALGO_VERSION),
             }
             if str(getattr(e_cfg, "probe_mode", "grid")) != "grid"
             else {}

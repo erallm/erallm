@@ -223,6 +223,22 @@ def test_two_point_streaming_savings_bit_exact_parity_and_resume(tmp_path: Path)
             res2["layers"]["L01"]["two_point_receipt"] == res1["layers"]["L01"]["two_point_receipt"]
         )
 
+        # Bumping TWO_POINT_ALGO_VERSION invalidates stale two-point caches and recomputes.
+        with mock.patch("erallm_quant.driver.experts_layer.TWO_POINT_ALGO_VERSION", 99):
+            res_bump = driver.run_experts(
+                cfg_tp,
+                out_dir=out_tp,
+                layers=[0],
+                calib_override=cal_ov,
+                validate_35b_geometry=False,
+                run_cuda_gate0=False,
+            )
+        assert res_bump["layers"]["L00"]["resumed"] is False
+        assert (
+            res_bump["layers"]["L00"]["resume_fingerprint"]
+            != res1["layers"]["L00"]["resume_fingerprint"]
+        )
+
         # Changing cold_min_bits invalidates resume fingerprints and re-runs cleanly.
         cfg_tp_c3 = _make_v3_two_point_cfg(
             world,

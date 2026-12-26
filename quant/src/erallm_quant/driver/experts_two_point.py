@@ -14,6 +14,8 @@ from erallm_quant.mckp.two_point import _choices_digest
 
 from .env_lock import _atomic_savez, _sha256_file
 
+TWO_POINT_ALGO_VERSION: int = 2
+
 
 def validate_two_point_run_config(
     *,
