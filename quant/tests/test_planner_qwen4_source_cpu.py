@@ -74,3 +74,78 @@ def test_inventory_counts_selected_tokenizer_assets_once(tmp_path: Path) -> None
     (compat / "chat_template.jinja").symlink_to(outside)
     with pytest.raises(ValueError, match="outside site allowed_read_roots"):
         ModelInventory.from_model_dir(model)
+
+
+def test_synthesized_tokenizer_json_reserve_covers_real_export_bytes(tmp_path: Path) -> None:
+    """The 6x+4096 reserve in `_sum_asset_file_bytes` must cover real `synthesize_tokenizer_json_pure_python` output."""
+    import base64
+
+    from erallm_quant.export.tokenizer_cfg import synthesize_tokenizer_json_pure_python
+    from erallm_quant.planner._safetensors_hdr import (
+        _SYNTH_TOKENIZER_JSON_MULTIPLIER,
+        _SYNTH_TOKENIZER_JSON_OVERHEAD_BYTES,
+        _sum_asset_file_bytes,
+    )
+
+    # Build a valid synthetic tiktoken.model with all 256 raw bytes + ASCII/UTF-8 BPE merges.
+    lines: list[str] = []
+    for b in range(256):
+        lines.append(f"{base64.b64encode(bytes([b])).decode('ascii')} {b}")
+    rank = 256
+    for tok in (
+        b"he",
+        b"ll",
+        b"lo",
+        b"hello",
+        b" world",
+        b"the",
+        b"ing",
+        b"tion",
+        "中文".encode(),
+        "测试".encode(),
+        "中文测试".encode(),
+        b"\x00\x01\xfe\xff",
+    ):
+        lines.append(f"{base64.b64encode(tok).decode('ascii')} {rank}")
+        rank += 1
+
+    model_dir = tmp_path / "synth_tiktoken_model"
+    model_dir.mkdir()
+    tiktoken_path = model_dir / "tiktoken.model"
+    tiktoken_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tok_cfg = {
+        "model_max_length": 32768,
+        "added_tokens_decoder": {
+            str(rank): {
+                "content": "<|endoftext|>",
+                "special": True,
+                "single_word": False,
+                "lstrip": False,
+                "rstrip": False,
+                "normalized": False,
+            }
+        },
+    }
+    (model_dir / "tokenizer_config.json").write_text(json.dumps(tok_cfg), encoding="utf-8")
+
+    reserved_total = _sum_asset_file_bytes(model_dir, (tmp_path,))
+    tiktoken_bytes = tiktoken_path.stat().st_size
+    tok_cfg_bytes = (model_dir / "tokenizer_config.json").stat().st_size
+    reserved_synth = reserved_total - tiktoken_bytes - tok_cfg_bytes
+    assert reserved_synth == (
+        _SYNTH_TOKENIZER_JSON_MULTIPLIER * tiktoken_bytes + _SYNTH_TOKENIZER_JSON_OVERHEAD_BYTES
+    )
+
+    out_tok = tmp_path / "out_tokenizer.json"
+    synthesize_tokenizer_json_pure_python(
+        tiktoken_path,
+        model_dir / "tokenizer_config.json",
+        out_tok,
+        allowed_read_roots=(tmp_path,),
+        allowed_write_roots=(tmp_path,),
+    )
+    actual_bytes = out_tok.stat().st_size
+    assert actual_bytes > 0
+    assert actual_bytes <= reserved_synth, (
+        f"synthesized tokenizer.json ({actual_bytes} B) exceeded conservative reserve ({reserved_synth} B)"
+    )

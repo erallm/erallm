@@ -502,3 +502,77 @@ def test_wave3_disjoint_subset_fails_closed_and_subset_diag_denominator(tmp_path
             gu_mm=gu_mm,
             dn_mm=dn_mm,
         )
+
+
+def test_plan_streaming_v3_recipe_runs_end_to_end_in_driver(tmp_path: Path) -> None:
+    """Recipe materialized by `plan_streaming` with custom `units_by_layer` runs through `driver.run_experts`."""
+    from erallm_quant.planner import ModelInventory, plan_streaming
+
+    world = build_experts_2layer_world(tmp_path, seed=20261609)
+    cal_ov = (world["seqs"], world["offs"], world["cal_audit"])
+    # `build_experts_2layer_world` omits `lm_head.weight` (experts-only fixture);
+    # mark `tie_word_embeddings=True` so `ModelInventory.from_model_dir` validates the directory.
+    cfg_path = world["bf16_dir"] / "config.json"
+    cfg_doc = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg_doc["text_config"]["tie_word_embeddings"] = True
+    cfg_path.write_text(json.dumps(cfg_doc, indent=2), encoding="utf-8")
+    inv = ModelInventory.from_model_dir(world["bf16_dir"])
+    base_plan = plan_streaming(inv, "7.0", probe_mode="two_point")
+    assert base_plan.budget.units_by_layer is not None
+    total_units = sum(base_plan.budget.units_by_layer)
+    custom_units = (total_units // 2 - 2, total_units - (total_units // 2 - 2))
+    sp = plan_streaming(
+        inv,
+        "7.0",
+        probe_mode="two_point",
+        probe_tail_frac=0.25,
+        cold_min_bits=0,
+        units_by_layer=custom_units,
+        pair_grid=config.GRID_17PAIR_GU2TO5_DN2TO6,
+    )
+    ref_cfg = make_experts_recipe(world, tmp_path, name="tp_planned_e2e_ref")
+    ref_d = ref_cfg.to_dict()
+    raw = sp.to_recipe_dict(
+        name="tp_planned_e2e",
+        bf16_dir=str(world["bf16_dir"]),
+        expert_calib_bundle=ref_d["calib"].get("expert_calib_bundle"),
+        dense_calib_bundle=ref_d["calib"].get("dense_calib_bundle"),
+        public_kld_npz=ref_d["calib"].get("public_kld_npz"),
+        base_ckpt=ref_d["experts"].get("base_ckpt"),
+    )
+    raw["device"] = "cpu"
+    raw["impl"] = "ref"
+    raw["infra_dir"] = ref_d["infra_dir"]
+    raw["experts"]["h_in_mode"] = "shg"
+    raw["experts"]["polish_scales"] = False
+    raw["dense"]["stage_a_dir"] = ref_d["dense"]["stage_a_dir"]
+    raw["launch"] = dict(ref_d["launch"])
+    site = config.SiteProfile(
+        name="two-point-torch-local",
+        vars=(),
+        allowed_read_roots=ref_cfg.site_allowed_read_roots,
+        allowed_write_roots=ref_cfg.site_allowed_write_roots,
+        allowed_cache_roots=ref_cfg.site_allowed_cache_roots,
+        allowed_lock_paths=ref_cfg.site_allowed_lock_paths,
+        forbidden_write_roots=ref_cfg.site_forbidden_write_roots,
+    )
+    cfg = config.parse_config(raw, site=site)
+    out_dir = Path(cfg.launch.candidate_root) / "tp_planned_e2e"
+
+    with (
+        mock.patch.object(trellis, "build_quants_w15_wave1", side_effect=build_fast_w15_quants),
+        mock.patch.object(
+            capture, "validate_text_config", side_effect=lambda raw_c: raw_c["text_config"]
+        ),
+    ):
+        res = driver.run_experts(
+            cfg,
+            out_dir=out_dir,
+            calib_override=cal_ov,
+            validate_35b_geometry=False,
+            run_cuda_gate0=False,
+        )
+    assert res["layers"]["L00"]["used_units"] == custom_units[0]
+    assert res["layers"]["L01"]["used_units"] == custom_units[1]
+    assert res["layers"]["L00"]["two_point_receipt"]["cold_min_bits"] == 0
+    assert res["layers"]["L01"]["two_point_receipt"]["cold_min_bits"] == 0

@@ -55,6 +55,8 @@ def test_public_all_snapshot() -> None:
         "paired_bootstrap_diff",
         "paired_bootstrap_ratio",
         "run_benchmark",
+        "stratified_paired_bootstrap_diff",
+        "stratified_paired_bootstrap_ratio",
         "verify_pack",
     ]
     assert isinstance(erallm_eval.__version__, str) and erallm_eval.__version__

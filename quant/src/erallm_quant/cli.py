@@ -316,6 +316,19 @@ def main(argv: list[str] | None = None) -> int:
             as_json=args.as_json,
             site=eff_site,
             set_vars=eff_sets,
+            candidate=args.candidate,
+            pair_grid=args.pair_grid,
+            units_by_layer_json=args.units_by_layer_json,
+            probe_tail_frac=args.probe_tail_frac,
+            cold_min_bits=args.cold_min_bits,
+            fisher_dir=args.fisher_dir,
+            yaqa_fisher=args.yaqa_fisher,
+            safe_yaqa=args.safe_yaqa,
+            sequential=args.sequential,
+            base_ckpt=args.base_ckpt,
+            ple_bin_path=args.ple_bin_path,
+            expert_calib_bundle=args.expert_calib_bundle,
+            dense_calib_bundle=args.dense_calib_bundle,
         )
     if args.cmd == "run" and args.presets is not None and args.bpw is None:
         ap.error("--presets requires --bpw")
