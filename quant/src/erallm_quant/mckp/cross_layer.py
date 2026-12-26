@@ -75,7 +75,7 @@ def auto_homologous_u_bounds(
     *,
     step: int = 32,
     headroom_frac: float = 0.5,
-    max_down_frac: float | None = 0.02,
+    max_down_frac: float | None = 0.015,
     pool_u_lo: int | None = None,
     pool_u_hi: int | None = None,
 ) -> tuple[int, int, int]:
