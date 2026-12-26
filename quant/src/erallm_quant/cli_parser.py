@@ -184,9 +184,9 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     p_pm.add_argument(
         "--probe",
-        default="two-point",
+        default=None,
         choices=("two-point", "grid"),
-        help="Within-layer expert probe estimator (default: two-point)",
+        help="Within-layer expert probe estimator (default: two-point; rejected with --candidate)",
     )
     p_pm.add_argument(
         "--pair-grid",
@@ -239,6 +239,11 @@ def _build_cli_parser() -> argparse.ArgumentParser:
         "--ple-bin-path",
         default=None,
         help="Optional prebuilt PLE binary path for dense export reuse",
+    )
+    p_pm.add_argument(
+        "--public-kld-npz",
+        default=None,
+        help="Public KLD evaluation token NPZ (required when --expert-calib-bundle or --dense-calib-bundle is set)",
     )
     _add_calib_bundle_args(p_pm, usage_note="optional streaming calibration bundle")
     p_pm.add_argument(

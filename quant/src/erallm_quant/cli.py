@@ -327,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
             sequential=args.sequential,
             base_ckpt=args.base_ckpt,
             ple_bin_path=args.ple_bin_path,
+            public_kld_npz=args.public_kld_npz,
             expert_calib_bundle=args.expert_calib_bundle,
             dense_calib_bundle=args.dense_calib_bundle,
         )

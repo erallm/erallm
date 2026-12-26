@@ -36,7 +36,7 @@ Scope boundary: `erallm_quant.planner` provides planner-level model generality (
 3. **Frozen v3 streaming candidates (`erallm_quant.planner.candidates`, `--candidate 3.3bpw|4.2bpw`)**: data-driven candidate specs (`status = "candidate"`) pinning non-uniform cross-layer `units_by_layer` vectors (`[2352, 2512]` at `3.3bpw`, `[3072, 3360]` at `4.2bpw`), `grid_17pair_gu2to5_dn2to6`, `probe_tail_frac = 0.02`, `cold_min_bits = 0`, `yaqa_fisher = true`, `safe_yaqa = true`, and `sequential_quant_path = true`. Custom bands outside `auto_homologous_u_bounds`'s `max_down_frac = 0.015` default must be passed explicitly via `u_min`/`u_max` or `--units-by-layer-json`.
 
 - Example zero-profile streaming plan (CPU-only header inspection): `erallm-quant plan-model --model <bf16_dir> --bpw 4.2 --probe two-point --out <recipe_v3.json> --json`
-- Example frozen v3 candidate plan for end-to-end execution: `erallm-quant plan-model --model <bf16_dir> --candidate 3.3bpw --fisher-dir <fisher_dir> --base-ckpt <base_ckpt> --expert-calib-bundle <calib_bundle.json> --site <site.json> --out <recipe_3p3_v3.json>`
+- Example frozen v3 candidate plan for end-to-end execution: `erallm-quant plan-model --model <bf16_dir> --candidate 3.3bpw --fisher-dir <fisher_dir> --base-ckpt <base_ckpt> --expert-calib-bundle <calib_bundle.json> --public-kld-npz <public_kld.npz> --site <site.json> --out <recipe_3p3_v3.json>`
 
 ## CLI Workflow and Preflight Guards
 

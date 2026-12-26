@@ -315,6 +315,47 @@ def test_stratified_paired_bootstrap_ratio_and_diff_strict_strata() -> None:
     with pytest.raises(ValueError, match="length"):
         stratified_paired_bootstrap_diff(cand, ref, strata[:-1], n_boot=100, seed=0)
 
+    # Skewed strata [97, 1, 1, 1] with n_chunks=4 allocates >=1 chunk per stratum without error.
+    skew_strata = np.array(["a"] * 97 + ["b", "c", "d"])
+    skew_groups = _stratified_chunk_groups(skew_strata, 4)
+    assert [len(g) for g in skew_groups] == [1, 1, 1, 1]
+    assert sum(sum(c.size for c in g) for g in skew_groups) == 100
+
+    # Unequal chunk lengths inside strata must NOT introduce stratum-weight drift.
+    u_strata = np.array(["a"] * 5 + ["b"] * 4)
+    u_ref = np.ones(9, dtype=np.float64)
+    u_cand = np.array([1.0] * 5 + [2.0] * 4, dtype=np.float64)
+    d_pt_u, d_lo_u, d_hi_u = stratified_paired_bootstrap_diff(
+        u_cand, u_ref, u_strata, n_chunks=4, n_boot=500, seed=0
+    )
+    assert d_pt_u == pytest.approx(4.0 / 9.0)
+    assert d_lo_u == pytest.approx(4.0 / 9.0)
+    assert d_hi_u == pytest.approx(4.0 / 9.0)
+    r_pt_u, r_lo_u, r_hi_u = stratified_paired_bootstrap_ratio(
+        u_cand, u_ref, u_strata, n_chunks=4, n_boot=500, seed=0
+    )
+    assert r_pt_u == pytest.approx(13.0 / 9.0)
+    assert r_lo_u == pytest.approx(13.0 / 9.0)
+    assert r_hi_u == pytest.approx(13.0 / 9.0)
+
+    # Negative reference mean and negative resampled denominators fail closed for ratio.
+    with pytest.raises(ValueError, match="strictly positive"):
+        stratified_paired_bootstrap_ratio(
+            np.array([1.0, 2.0, 1.0, 2.0]),
+            np.array([-1.0, -2.0, -1.0, -2.0]),
+            np.array(["a", "a", "b", "b"]),
+            n_boot=100,
+            seed=0,
+        )
+    with pytest.raises(ValueError, match="non-positive"):
+        stratified_paired_bootstrap_ratio(
+            np.array([1.0, 1.0, 1.0, 1.0]),
+            np.array([-10.0, 12.0, -10.0, 12.0]),
+            np.array(["a", "a", "b", "b"]),
+            n_boot=200,
+            seed=0,
+        )
+
 
 def test_paired_bootstrap_ratio_validates_inputs_and_denominators() -> None:
     # Empty & non-1D & mismatched lengths

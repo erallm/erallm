@@ -274,22 +274,30 @@ def _stratified_chunk_groups(
     n_total = strata.size
     sizes = {s: int(np.sum(strata == s)) for s in uniq}
     raw = [(s, n_chunks * sizes[s] / n_total) for s in uniq]
+    raw_map = dict(raw)
     counts = {s: min(sizes[s], max(1, math.floor(v))) for s, v in raw}
     rem = n_chunks - sum(counts.values())
     if rem > 0:
-        for s, _ in sorted(raw, key=lambda kv: (-(kv[1] - math.floor(kv[1])), kv[0])):
-            if rem == 0:
+        while rem > 0:
+            progressed = False
+            for s, _ in sorted(raw, key=lambda kv: (-(kv[1] - math.floor(kv[1])), kv[0])):
+                if rem == 0:
+                    break
+                if counts[s] < sizes[s]:
+                    counts[s] += 1
+                    rem -= 1
+                    progressed = True
+            if not progressed:
                 break
-            if counts[s] < sizes[s]:
-                counts[s] += 1
-                rem -= 1
     elif rem < 0:
-        for s, _ in sorted(raw, key=lambda kv: ((kv[1] - math.floor(kv[1])), kv[0])):
-            if rem == 0:
+        idx_of = {s: i for i, s in enumerate(uniq)}
+        while rem < 0:
+            reducible = [s for s in uniq if counts[s] > 1]
+            if not reducible:
                 break
-            if counts[s] > 1:
-                counts[s] -= 1
-                rem += 1
+            s_drop = max(reducible, key=lambda s: (counts[s] - raw_map[s], -idx_of[s]))
+            counts[s_drop] -= 1
+            rem += 1
     if sum(counts.values()) != n_chunks:
         raise ValueError(f"unable to allocate {n_chunks} stratified chunks across {sizes}")
 
@@ -315,8 +323,9 @@ def stratified_paired_bootstrap_ratio(
 
     When `n_chunks` is `None`, resamples individual blocks within each stratum. When `n_chunks`
     is set (e.g. `92` for `ci95_c92`), partitions each stratum into contiguous chunks proportional
-    to stratum size so chunk boundaries never cross strata, then resamples chunks within each
-    stratum.
+    to stratum size so chunk boundaries never cross strata, resamples chunks within each stratum,
+    and aggregates stratum means weighted by original stratum sample counts to prevent unequal
+    chunk lengths from causing stratum weight drift.
     """
     cand = _to_1d_ratio_float(candidate, "candidate")
     ref = _to_1d_ratio_float(reference, "reference")
@@ -330,8 +339,8 @@ def stratified_paired_bootstrap_ratio(
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
         ref_mean = float(ref.mean())
         cand_mean = float(cand.mean())
-    if not math.isfinite(ref_mean) or ref_mean == 0.0:
-        raise ValueError("reference mean must be finite and non-zero")
+    if not math.isfinite(ref_mean) or ref_mean <= 0.0:
+        raise ValueError("reference mean must be finite and strictly positive")
     if not math.isfinite(cand_mean):
         raise ValueError("candidate mean must be finite")
 
@@ -349,13 +358,18 @@ def stratified_paired_bootstrap_ratio(
         for chunks in _stratified_chunk_groups(st, n_chunks):
             ca = np.array([cand[c].sum() for c in chunks], dtype=np.float64)
             cb = np.array([ref[c].sum() for c in chunks], dtype=np.float64)
+            cl = np.array([float(c.size) for c in chunks], dtype=np.float64)
+            n_s = float(cl.sum())
             k = ca.size
             pick = rng.integers(0, k, size=(n_boot, k))
-            num += ca[pick].sum(axis=1)
-            den += cb[pick].sum(axis=1)
+            w_len = cl[pick].sum(axis=1)
+            num += n_s * (ca[pick].sum(axis=1) / w_len)
+            den += n_s * (cb[pick].sum(axis=1) / w_len)
 
-    if np.any(den == 0.0) or not np.all(np.isfinite(den)) or not np.all(np.isfinite(num)):
-        raise ValueError("stratified bootstrap ratio produced a zero or non-finite denominator")
+    if np.any(den <= 0.0) or not np.all(np.isfinite(den)) or not np.all(np.isfinite(num)):
+        raise ValueError(
+            "stratified bootstrap ratio produced a non-positive or non-finite denominator"
+        )
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
         ratios = num / den
         point = cand_mean / ref_mean
@@ -400,22 +414,22 @@ def stratified_paired_bootstrap_diff(
 
     rng = np.random.default_rng(seed)
     num = np.zeros(n_boot, dtype=np.float64)
-    den = np.zeros(n_boot, dtype=np.float64)
+    den = float(cand.size)
     if n_chunks is None:
         uniq = sorted(set(st.tolist()))
         for s in uniq:
             idx = np.flatnonzero(st == s)
             pick = rng.integers(0, idx.size, size=(n_boot, idx.size))
             num += diff[idx][pick].sum(axis=1)
-            den += float(idx.size)
     else:
         for chunks in _stratified_chunk_groups(st, n_chunks):
             cd = np.array([diff[c].sum() for c in chunks], dtype=np.float64)
             cl = np.array([float(c.size) for c in chunks], dtype=np.float64)
+            n_s = float(cl.sum())
             k = cd.size
             pick = rng.integers(0, k, size=(n_boot, k))
-            num += cd[pick].sum(axis=1)
-            den += cl[pick].sum(axis=1)
+            w_len = cl[pick].sum(axis=1)
+            num += n_s * (cd[pick].sum(axis=1) / w_len)
 
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
         boots = (num / den) * scale_f

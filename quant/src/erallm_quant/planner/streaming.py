@@ -170,6 +170,10 @@ class StreamingPlan:
             not sequential_quant_path or bool(base_ckpt),
             "sequential_quant_path=True requires a non-empty base_ckpt",
         )
+        _req(
+            (expert_calib_bundle is None and dense_calib_bundle is None) or bool(public_kld_npz),
+            "expert_calib_bundle/dense_calib_bundle require a non-empty public_kld_npz for 16-gram decontamination audit",
+        )
         b = self.budget
         inv = self.inventory
         bpw_tag = _format_bpw_tag(b.target_bpw)
@@ -512,7 +516,8 @@ def plan_streaming(
         "pool_names": pool_names,
     }
     if units_by_layer is not None:
-        prov_payload["units_by_layer_override"] = True
+        assert resolved.units_by_layer is not None
+        prov_payload["units_by_layer_override"] = list(resolved.units_by_layer)
     if pair_grid is not None:
         prov_payload["pair_grid_override"] = pair_grid
     provenance_sha = _canonical_sha256(prov_payload)

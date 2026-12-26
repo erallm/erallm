@@ -20,9 +20,9 @@ from erallm_quant.planner import (
     BudgetSpec,
     CurveBank,
     StreamingPlan,
-    get_v3_candidate,
     plan,
     plan_model_dir,
+    plan_v3_candidate,
 )
 
 _GIB = float(1024**3)
@@ -226,7 +226,7 @@ def run_plan_model_cmd(
     *,
     model_dir: str,
     bpw: str | None,
-    probe: str,
+    probe: str | None,
     out_path: str | None,
     as_json: bool,
     site: str | None = None,
@@ -242,6 +242,7 @@ def run_plan_model_cmd(
     sequential: bool = False,
     base_ckpt: str | None = None,
     ple_bin_path: str | None = None,
+    public_kld_npz: str | None = None,
     expert_calib_bundle: str | None = None,
     dense_calib_bundle: str | None = None,
 ) -> int:
@@ -253,62 +254,80 @@ def run_plan_model_cmd(
         allowed_r = prof.allowed_read_roots
         allowed_w = prof.allowed_write_roots
 
-    eff_bpw = bpw
-    eff_probe = probe
-    eff_pair_grid = pair_grid
-    eff_units: Sequence[int] | None = None
-    eff_tail = probe_tail_frac
-    eff_cold = cold_min_bits
-    eff_yaqa = bool(yaqa_fisher)
-    eff_safe = bool(safe_yaqa)
-    eff_seq = bool(sequential)
-    eff_name: str | None = None
-
     if candidate is not None:
+        conflicts: list[str] = []
         if bpw is not None:
-            raise ValueError("cannot combine --candidate with --bpw")
-        cand = get_v3_candidate(candidate)
-        eff_bpw = cand.target_bpw
-        eff_probe = cand.probe_mode
-        eff_pair_grid = pair_grid if pair_grid is not None else cand.pair_grid
-        eff_units = cand.units_by_layer
-        eff_tail = probe_tail_frac if probe_tail_frac is not None else cand.probe_tail_frac
-        eff_cold = cold_min_bits if cold_min_bits is not None else cand.cold_min_bits
-        eff_yaqa = cand.yaqa_fisher
-        eff_safe = cand.safe_yaqa
-        eff_seq = cand.sequential_quant_path
-        eff_name = f"qwen4_35b_{cand.variant.replace('.', 'p')}_v3_cand"
-    elif eff_bpw is None:
-        raise ValueError("plan-model requires --bpw (or --candidate)")
+            conflicts.append("--bpw")
+        if probe is not None:
+            conflicts.append("--probe")
+        if pair_grid is not None:
+            conflicts.append("--pair-grid")
+        if units_by_layer_json is not None:
+            conflicts.append("--units-by-layer-json")
+        if probe_tail_frac is not None:
+            conflicts.append("--probe-tail-frac")
+        if cold_min_bits is not None:
+            conflicts.append("--cold-min-bits")
+        if yaqa_fisher:
+            conflicts.append("--yaqa-fisher")
+        if safe_yaqa:
+            conflicts.append("--safe-yaqa")
+        if sequential:
+            conflicts.append("--sequential")
+        if conflicts:
+            raise ValueError(
+                f"cannot combine frozen --candidate {candidate!r} with override flags: {', '.join(conflicts)}"
+            )
+        if not fisher_dir:
+            raise ValueError(f"--candidate {candidate!r} requires --fisher-dir")
+        if not base_ckpt:
+            raise ValueError(f"--candidate {candidate!r} requires --base-ckpt")
+        result, recipe_dict = plan_v3_candidate(
+            model_dir,
+            candidate,
+            fisher_dir=fisher_dir,
+            base_ckpt=base_ckpt,
+            expert_calib_bundle=expert_calib_bundle,
+            dense_calib_bundle=dense_calib_bundle,
+            public_kld_npz=public_kld_npz,
+            ple_bin_path=ple_bin_path,
+            allowed_read_roots=allowed_r,
+        )
+        eff_name: str | None = recipe_dict["name"]
+    else:
+        if bpw is None:
+            raise ValueError("plan-model requires --bpw (or --candidate)")
+        eff_probe = probe if probe is not None else "two-point"
+        eff_units: Sequence[int] | None = None
+        if units_by_layer_json is not None:
+            eff_units = _load_units_by_layer_json(units_by_layer_json, allowed_read_roots=allowed_r)
+        plan_kwargs: dict[str, Any] = {
+            "probe_mode": eff_probe,
+            "allowed_read_roots": allowed_r,
+        }
+        if probe_tail_frac is not None:
+            plan_kwargs["probe_tail_frac"] = probe_tail_frac
+        if cold_min_bits is not None:
+            plan_kwargs["cold_min_bits"] = cold_min_bits
+        if eff_units is not None:
+            plan_kwargs["units_by_layer"] = eff_units
+        if pair_grid is not None:
+            plan_kwargs["pair_grid"] = pair_grid
 
-    if units_by_layer_json is not None:
-        eff_units = _load_units_by_layer_json(units_by_layer_json, allowed_read_roots=allowed_r)
-
-    plan_kwargs: dict[str, Any] = {
-        "probe_mode": eff_probe,
-        "allowed_read_roots": allowed_r,
-    }
-    if eff_tail is not None:
-        plan_kwargs["probe_tail_frac"] = eff_tail
-    if eff_cold is not None:
-        plan_kwargs["cold_min_bits"] = eff_cold
-    if eff_units is not None:
-        plan_kwargs["units_by_layer"] = eff_units
-    if eff_pair_grid is not None:
-        plan_kwargs["pair_grid"] = eff_pair_grid
-
-    result = plan_model_dir(model_dir, eff_bpw, **plan_kwargs)
-    recipe_dict = result.to_recipe_dict(
-        name=eff_name,
-        expert_calib_bundle=expert_calib_bundle,
-        dense_calib_bundle=dense_calib_bundle,
-        fisher_dir=fisher_dir,
-        yaqa_fisher=eff_yaqa,
-        safe_yaqa=eff_safe,
-        sequential_quant_path=eff_seq,
-        base_ckpt=base_ckpt,
-        ple_bin_path=ple_bin_path,
-    )
+        result = plan_model_dir(model_dir, bpw, **plan_kwargs)
+        eff_name = None
+        recipe_dict = result.to_recipe_dict(
+            name=eff_name,
+            expert_calib_bundle=expert_calib_bundle,
+            dense_calib_bundle=dense_calib_bundle,
+            public_kld_npz=public_kld_npz,
+            fisher_dir=fisher_dir,
+            yaqa_fisher=bool(yaqa_fisher),
+            safe_yaqa=bool(safe_yaqa),
+            sequential_quant_path=bool(sequential),
+            base_ckpt=base_ckpt,
+            ple_bin_path=ple_bin_path,
+        )
     if out_path is not None:
         out_p = Path(out_path).expanduser()
         if allowed_w:

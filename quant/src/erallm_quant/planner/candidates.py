@@ -114,23 +114,58 @@ def load_v3_candidates(path: str | Path | None = None) -> dict[str, V3StreamingC
         raise ValueError("candidate registry must be non-empty")
     out: dict[str, V3StreamingCandidate] = {}
     for key, obj in entries.items():
-        _req(isinstance(obj, dict), f"candidate {key!r} must be a JSON object")
+        if not isinstance(obj, dict):
+            raise ValueError(f"candidate {key!r} must be a JSON object")
+        for s_key in (
+            "variant",
+            "status",
+            "architecture",
+            "target_bpw",
+            "pair_grid",
+            "probe_mode",
+        ):
+            if not isinstance(obj.get(s_key), str):
+                raise ValueError(
+                    f"candidate {key!r} field {s_key!r} must be a string, got {obj.get(s_key)!r}"
+                )
+        for b_key in ("yaqa_fisher", "safe_yaqa", "sequential_quant_path"):
+            if not isinstance(obj.get(b_key), bool):
+                raise ValueError(
+                    f"candidate {key!r} field {b_key!r} must be a bool, got {obj.get(b_key)!r}"
+                )
+        for i_key in ("cold_min_bits", "u_min", "u_max", "u_ref"):
+            if not _is_int(obj.get(i_key)):
+                raise ValueError(
+                    f"candidate {key!r} field {i_key!r} must be an int, got {obj.get(i_key)!r}"
+                )
+        raw_tail = obj.get("probe_tail_frac")
+        if (
+            isinstance(raw_tail, bool)
+            or not isinstance(raw_tail, (int, float))
+            or not _is_finite_num(raw_tail)
+        ):
+            raise ValueError(
+                f"candidate {key!r} field 'probe_tail_frac' must be finite float, got {raw_tail!r}"
+            )
+        raw_units = obj.get("units_by_layer")
+        if not isinstance(raw_units, list) or not all(_is_int(u) for u in raw_units):
+            raise ValueError(f"candidate {key!r} field 'units_by_layer' must be a list of ints")
         cand = V3StreamingCandidate(
-            variant=str(obj["variant"]),
-            status=str(obj["status"]),
-            architecture=str(obj["architecture"]),
-            target_bpw=str(obj["target_bpw"]),
-            pair_grid=str(obj["pair_grid"]),
-            probe_mode=str(obj["probe_mode"]),
-            probe_tail_frac=float(obj["probe_tail_frac"]),
-            cold_min_bits=int(obj["cold_min_bits"]),
-            yaqa_fisher=bool(obj["yaqa_fisher"]),
-            safe_yaqa=bool(obj["safe_yaqa"]),
-            sequential_quant_path=bool(obj["sequential_quant_path"]),
-            u_min=int(obj["u_min"]),
-            u_max=int(obj["u_max"]),
-            u_ref=int(obj["u_ref"]),
-            units_by_layer=tuple(int(u) for u in obj["units_by_layer"]),
+            variant=obj["variant"],
+            status=obj["status"],
+            architecture=obj["architecture"],
+            target_bpw=obj["target_bpw"],
+            pair_grid=obj["pair_grid"],
+            probe_mode=obj["probe_mode"],
+            probe_tail_frac=float(raw_tail),
+            cold_min_bits=obj["cold_min_bits"],
+            yaqa_fisher=obj["yaqa_fisher"],
+            safe_yaqa=obj["safe_yaqa"],
+            sequential_quant_path=obj["sequential_quant_path"],
+            u_min=obj["u_min"],
+            u_max=obj["u_max"],
+            u_ref=obj["u_ref"],
+            units_by_layer=tuple(raw_units),
         )
         _req(cand.variant == key, f"candidate key {key!r} != variant {cand.variant!r}")
         out[key] = cand
