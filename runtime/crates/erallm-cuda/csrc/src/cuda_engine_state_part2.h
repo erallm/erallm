@@ -490,7 +490,7 @@ struct ErallmCudaEngine {
   void copy_logits_to_host(float* out_logits, size_t logits_len);
 
   // Speculative Multi-Row Verify, Delayed-Commit GDN & Native Qwen4 MTP (`cuda_engine_{verify,mtp}.cu`, `decode_frt1_draft.cu`)
-  void init_spec_verify_state(const erallm::BundleTensorIndex& idx);
+  void init_spec_verify_state(const erallm::BundleTensorIndex& idx, int verify_path);
   void init_frt1_draft_state(const erallm::BundleTensorIndex& idx, w6env::Tri mode);
   void
   init_wave3_opt_in_state();  // `cuda_engine_mtp_chain.cu`: small-M v2 + MTP graph/cap (default OFF)

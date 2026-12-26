@@ -59,6 +59,10 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   dev_scope.enter(device_id,
                   "cudaSetDevice(engine_create)");  // caller's device restored by the create entry
   cuda_initialized = true;
+  // Every engine initializes the verifier. Check its device image before uploading weights.
+  int verify_path = trellis::smv2::MODE_OFF;
+  chk_cuda(trellis::trellis_smallm_path(kernel_env.smallm_v2, &verify_path),
+           "CUDA verification requires an SM80+ device and SM80+ kernel image");
   if (profile_on) {
     profiler = std::make_unique<w6prof::Profiler>();  // bound per invocation (`w6prof::EngineStep`)
   }
@@ -499,7 +503,7 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   if (has_ple_l1) {
     ple_streamer.init(&vram, host_ctx, ple_step_batch_bf16, ple_dim);
   }
-  init_spec_verify_state(idx);
+  init_spec_verify_state(idx, verify_path);
   init_dense_scratch();  // after the MTP head: it scans trunk, head and MTP dense linears
   pos = 0;
 }

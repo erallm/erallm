@@ -4,6 +4,7 @@
 #include "cuda_engine_spec.h"
 #include "mtp_chain_plan.h"
 #include "qsa_v2_kernels.cuh"
+#include "trellis_smallm_mma_v2.cuh"
 #include "wave5_hc_prefill.cuh"
 #include "wave5_decode.cuh"
 #include "wave6_preflight.h"
