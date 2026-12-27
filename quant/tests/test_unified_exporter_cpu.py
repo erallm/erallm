@@ -34,7 +34,12 @@ from erallm_quant.export.io_atomic import (
     write_safetensors_atomic,
 )
 from erallm_quant.export.packing_ple_verify import pack_affine_bf16_u16
-from erallm_quant.export.ple_codec import resolve_ple_arm_name
+from erallm_quant.export.ple_codec import (
+    _G5_HI,
+    _G5_LO,
+    PLE_COMPRESS_ARM_SPECS,
+    resolve_ple_arm_name,
+)
 from erallm_quant.policy import resolve_recipe
 
 
@@ -701,3 +706,19 @@ def test_calib_bundle_wiring_and_v2_atomic_all_cli_dispatch(
     assert Path(m_ex.call_args.kwargs["wave3_experts_dir"]) == Path(
         m_exp.call_args.kwargs["out_dir"]
     )
+
+
+def test_ple_compress_g_grid_parity() -> None:
+    """Lock canonical 5-point PLE trellis scale grids matching v0.2.0 Q4PLES1 checkpoints."""
+    assert _G5_LO == (0.85, 0.90, 0.95, 1.00, 1.05)
+    assert _G5_HI == (0.82, 0.88, 0.94, 1.00, 1.06)
+    assert PLE_COMPRESS_ARM_SPECS["ours_unif_2p10"]["g_grid"] == _G5_LO
+    for arm in (
+        "ours_unif_3p10",
+        "ours_unif_4p10",
+        "ours_unif_4p60",
+        "ours_unif_5p10",
+        "ours_unif_5p60",
+        "ours_unif_6p10",
+    ):
+        assert PLE_COMPRESS_ARM_SPECS[arm]["g_grid"] == _G5_HI
