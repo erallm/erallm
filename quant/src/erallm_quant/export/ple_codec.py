@@ -30,8 +30,8 @@ from .io_atomic import (
     TRELLIS_W15_WINDOW,
 )
 
-_G5_LO: tuple[float, ...] = (0.76, 0.88, 1.00, 1.12, 1.24)
-_G5_HI: tuple[float, ...] = (0.82, 0.91, 1.00, 1.09, 1.18)
+_G5_LO: tuple[float, ...] = (0.85, 0.90, 0.95, 1.00, 1.05)
+_G5_HI: tuple[float, ...] = (0.82, 0.88, 0.94, 1.00, 1.06)
 
 PLE_COMPRESS_ARM_SPECS: dict[str, dict[str, Any]] = {
     "ours_unif_2p10": {
