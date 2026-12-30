@@ -38,9 +38,9 @@ export function Rtx4090() {
         </table>
       </div>
       <p className="fine hw__note">
-        erallm {VERSION} (3bac096), all 40 layers on GPU, <code>--speculative off</code>, mean of 2 warm runs, 128 generated tokens.
-        Peak VRAM is the nvidia-smi total with a 512-token prompt; with a 4K prompt it is 15.94 GiB (3.3bpw), 19.43 GiB (4.2bpw)
-        and 22.94 GiB (5.1bpw).
+        erallm {VERSION} (93ac691), all 40 layers on GPU, <code>--speculative off</code>, mean of 2 warm runs, 128 generated tokens.
+        Peak VRAM is the nvidia-smi total with a 512-token prompt; with a 4K prompt it is 14.83 GiB (3.3bpw), 18.51 GiB (4.2bpw)
+        and 21.83 GiB (5.1bpw).
         No baseline runtime was re-measured with {VERSION}, so this table carries no cross-runtime speed claim.
       </p>
     </div>
@@ -112,8 +112,8 @@ const steps: { s: string; state: StepState; label: string; t: string; d: string 
   { s: "Format", state: "done", label: "done", t: "Format and exports", d: "Format contract, conformance vectors, GPU-free CI, exported 3.3bpw, 4.2bpw, 5.1bpw and 6.1bpw checkpoints." },
   { s: "Phase 2", state: "done", label: "done", t: "Quantizer", d: "erallm-quant cutover, 0-diff against the frozen 3.3bpw and 4.2bpw reference exports." },
   { s: "Phase 1", state: "done", label: "done", t: "Runtime", d: "erallm run, serve, bench and check on CUDA and Metal, reading native v1 checkpoints." },
-  { s: "Measure", state: "planned", label: "pending", t: "EvalScope and M4 Max", d: "EvalScope 1.15.1 on the exports and baselines, v2 Metal re-benchmark on M4 Max (5.1bpw on a 48 GB+ Mac, 6.1bpw on 64 GB+)." },
-  { s: "Launch", state: "done", label: `${VERSION} live`, t: "Public release", d: "GitHub Releases (macOS Metal and Linux binaries), crates.io, PyPI and verified HuggingFace checkpoints (3.3bpw, 4.2bpw, 5.1bpw, 6.1bpw)." },
+  { s: "Measure", state: "planned", label: "partial", t: "EvalScope and M4 Max", d: "5-benchmark paired EvalScope 1.15.1 (n=4,958, 8 models, all 28 pairs statistically tied at p >= 0.0829) published in metrics.json and README. Full 16,551-item suite (MMLU-Pro, LiveCodeBench v5, paired BF16) and v2 M4 Max re-benchmark pending." },
+  { s: "Launch", state: "done", label: `${VERSION} live`, t: "Public release", d: "GitHub Releases (macOS Metal, Linux nocuda, and Windows x64 CUDA/nocuda binaries), crates.io, PyPI and verified HuggingFace checkpoints (3.3bpw, 4.2bpw, 5.1bpw, 6.1bpw)." },
 ];
 
 // One block per benchmark: BF16 measured, EraLLM rows reserved until the run lands. Same visual language as the M4 Max
@@ -210,7 +210,7 @@ const qa = [
   ["Which checkpoints and baselines are compared?", "Four exported checkpoints: 3.3bpw (manifest efee59b2), 4.2bpw (fc16d853), 5.1bpw (a7cb3b23) and 6.1bpw (78351087), against 17 baselines from four families: Unsloth Dynamic UD-Q2_K_XL to UD-Q6_K_XL (5), ExLlamaV3 3.17 to 6.08bpw (5), ISTA GSQ-RCO IQ3_XXS, Q3_K, Q3_K_XL and Q4_K_S with a Q8_0 ngram table (4), and GGUF Q2_K, Q4_K_M and Q8_0 (3). Headline pairs: GGUF Q4_K_M for 3.3bpw, UD-Q4_K_XL and ExLlamaV3 4.17bpw for 4.2bpw and 5.1bpw, ExLlamaV3 6.08bpw and Q8_0 for 6.1bpw. All 21 points use the same teacher, tokens and scoring rule; re-scoring UD-Q4_K_XL on a T4 and ExLlamaV3 4.17bpw on an L4 stays within 3.96e-5 KL of the RTX 4090 runs."],
   ["Where does EraLLM not win?", "On Chat 152i, 4.2bpw has 6.5% higher macro KL than UD-Q4_K_XL (0.035512 vs 0.033355, 95% CI ratio 1.023 to 1.112), while it is 5.2% lower on Public 530k (0.047462 vs 0.050064) and 5.91 GiB smaller (27.85 vs 33.75 GiB). At the same disk size, 5.1bpw is 25.4% lower on Chat 152i than UD-Q4_K_XL. On Chat 152i, 6.1bpw ties ExLlamaV3 6.08bpw and Q8_0 within the 95% CI, and two baselines stay undominated on that set: Q8_0 (55.87 GiB) and UD-Q5_K_XL (0.024083 at 40.23 GiB, 3.3% below 5.1bpw and 0.10 GiB smaller than 6.1bpw)."],
   ["Which differences are statistically significant?", "Intervals are 95% paired bootstrap ratios (92 stratified chunks on Public 530k). Public KL: 3.3bpw vs Q4_K_M −12.0% (ratio 0.865 to 0.897), 4.2bpw vs UD-Q4_K_XL −5.2% (0.937 to 0.959), 5.1bpw vs UD-Q4_K_XL −32.6% (0.665 to 0.682), 6.1bpw vs ExLlamaV3 6.08bpw −5.4% (0.936 to 0.957). Chat 152i: 3.3bpw −18.7%, 4.2bpw +6.5%, 5.1bpw −25.4% (0.710 to 0.781), 6.1bpw −4.1% (tie)."],
-  ["What is not measured yet?", "Task accuracy (EvalScope 1.15.1, pending a full re-run with a wider reasoning cap), Apple M4 Max speed on the v2 exports (the M4 Max figures are historical, from prior checkpoints of the same size class), 5.1bpw on any Mac, 6.1bpw on any GPU larger than 24 GiB or any Mac, and erallm speed on every GPU other than RTX 4090. Bits per weight are 8 × (shard bytes + PLE bytes) / 56,376,690,595 parameters: 3.3030, 4.2401, 5.0988 and 6.1430. Disk GiB counts the whole checkpoint directory: 21.70, 27.85, 33.48 and 40.33 GiB."],
+  ["What is not measured yet?", "Full 6-benchmark EvalScope 1.15.1 (MMLU-Pro 12,032, LiveCodeBench v5 880, and paired BF16 remain pending; the completed 5-benchmark paired matrix across n=4,958 items and 8 models spans 84.59% to 85.24% pooled with all 28 pairs statistically tied at McNemar p >= 0.0829), Apple M4 Max speed on the v2 exports (the M4 Max figures are historical, from prior checkpoints of the same size class), 5.1bpw on any Mac, 6.1bpw on any GPU larger than 24 GiB or any Mac, and erallm speed on every GPU other than RTX 4090. Bits per weight are 8 × (shard bytes + PLE bytes) / 56,376,690,595 parameters: 3.3030, 4.2401, 5.0988 and 6.1430. Disk GiB counts the whole checkpoint directory: 21.70, 27.85, 33.48 and 40.33 GiB."],
 ] as const;
 
 export function Faq() {

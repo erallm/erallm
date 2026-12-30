@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "metrics_date": "2026-12-22",
+  "metrics_date": "2026-12-30",
   "base_model": "Qwen/Qwen4-35B-A3B",
   "total_params": 56376690595,
   "bpw_formula": "8 * (shard_bytes + ple_bytes) / total_params",
@@ -38,7 +38,33 @@
   "evalscope": {
     "version": "1.15.1",
     "items": 16551,
-    "status": "pending"
+    "status": "partial_5bench_paired",
+    "paired_5bench": {
+      "status": "measured",
+      "common_items": 4958,
+      "benchmarks": {
+        "global_mmlu_lite": { "items": 2400, "thinking": false, "max_tokens": 64 },
+        "gsm8k": { "items": 1319, "thinking": false, "max_tokens": 1024 },
+        "ifeval": { "items": 541, "thinking": false, "max_tokens": 1024, "note": "prompt-level strict; item #7 uniformly rescored with nltk 3.10.4" },
+        "math_500": { "items": 500, "thinking": true, "max_tokens": 8192 },
+        "gpqa_diamond": { "items": 198, "thinking": true, "max_tokens": 8192 }
+      },
+      "seed": 20261207,
+      "temperature": 0.0,
+      "all_28_pairs_mcnemar_min_p": 0.08294,
+      "pairwise_agreement_range": [0.9312, 0.9445],
+      "pending_full_suite": ["mmlu_pro (12,032)", "livecodebench_v5 (880)", "paired BF16"],
+      "models": {
+        "e33": { "disk_gib": 21.7, "global_mmlu_lite": 0.801667, "ifeval": 0.77634, "gsm8k": 0.948446, "gpqa_diamond": 0.732323, "math_500": 0.972, "macro": 0.846155, "pooled": 0.85236, "correct": 4226 },
+        "e42": { "disk_gib": 27.85, "global_mmlu_lite": 0.799167, "ifeval": 0.772643, "gsm8k": 0.937074, "gpqa_diamond": 0.732323, "math_500": 0.968, "macro": 0.841841, "pooled": 0.847317, "correct": 4201 },
+        "e51": { "disk_gib": 33.48, "global_mmlu_lite": 0.7925, "ifeval": 0.789279, "gsm8k": 0.937832, "gpqa_diamond": 0.727273, "math_500": 0.968, "macro": 0.842977, "pooled": 0.845906, "correct": 4194 },
+        "e61": { "disk_gib": 40.33, "global_mmlu_lite": 0.796667, "ifeval": 0.76525, "gsm8k": 0.946929, "gpqa_diamond": 0.717172, "math_500": 0.964, "macro": 0.838003, "pooled": 0.846914, "correct": 4199 },
+        "udq4": { "disk_gib": 33.75, "global_mmlu_lite": 0.799583, "ifeval": 0.774492, "gsm8k": 0.936315, "gpqa_diamond": 0.737374, "math_500": 0.968, "macro": 0.843153, "pooled": 0.847721, "correct": 4203 },
+        "x417": { "disk_gib": 38.28, "global_mmlu_lite": 0.797083, "ifeval": 0.77634, "gsm8k": 0.947688, "gpqa_diamond": 0.747475, "math_500": 0.972, "macro": 0.848117, "pooled": 0.850545, "correct": 4217 },
+        "udq5": { "disk_gib": 40.23, "global_mmlu_lite": 0.8, "ifeval": 0.770795, "gsm8k": 0.943139, "gpqa_diamond": 0.757576, "math_500": 0.974, "macro": 0.849102, "pooled": 0.850746, "correct": 4218 },
+        "udq6": { "disk_gib": 48.63, "global_mmlu_lite": 0.795417, "ifeval": 0.781885, "gsm8k": 0.946929, "gpqa_diamond": 0.727273, "math_500": 0.96, "macro": 0.842301, "pooled": 0.848124, "correct": 4205 }
+      }
+    }
   },
   "reference_bf16": {
     "disk_gib": 105.84,
@@ -76,16 +102,17 @@
       },
       "rtx4090": {
         "status": "measured",
-        "runtime_version": "0.2.0",
-        "runtime_git": "3bac09656ab9",
-        "scope": "erallm v0.2.0 (3bac096) on RTX 4090, 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens (nvidia-smi total GPU peak VRAM)",
-        "prefill_tps": 11471.7,
-        "prefill_4k_tps": 12567.1,
-        "text512_tps": 216.0,
-        "code512_tps": 215.5,
-        "text4k_tps": 206.7,
-        "peak_vram_512_gib": 15.62,
-        "peak_vram_4k_gib": 15.94
+        "runtime_version": "0.3.0-rc",
+        "measured_binary_version": "0.2.0",
+        "runtime_git": "93ac691baa84",
+        "scope": "erallm v0.3.0 candidate build (commit 93ac691; binary version 0.2.0 prior to release bump) on RTX 4090 (9 MiB idle), 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens, 9/9 bitwise hash match vs v0.2.0 (nvidia-smi total GPU peak VRAM)",
+        "prefill_tps": 11503.0,
+        "prefill_4k_tps": 12509.5,
+        "text512_tps": 215.6,
+        "code512_tps": 214.8,
+        "text4k_tps": 206.0,
+        "peak_vram_512_gib": 14.51,
+        "peak_vram_4k_gib": 14.83
       },
       "mac_m4_max": {
         "status": "historical",
@@ -128,16 +155,17 @@
       },
       "rtx4090": {
         "status": "measured",
-        "runtime_version": "0.2.0",
-        "runtime_git": "3bac09656ab9",
-        "scope": "erallm v0.2.0 (3bac096) on RTX 4090, 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens (nvidia-smi total GPU peak VRAM)",
-        "prefill_tps": 11159.8,
-        "prefill_4k_tps": 12533.2,
-        "text512_tps": 213.7,
-        "code512_tps": 213.1,
-        "text4k_tps": 203.7,
-        "peak_vram_512_gib": 19.11,
-        "peak_vram_4k_gib": 19.43
+        "runtime_version": "0.3.0-rc",
+        "measured_binary_version": "0.2.0",
+        "runtime_git": "93ac691baa84",
+        "scope": "erallm v0.3.0 candidate build (commit 93ac691; binary version 0.2.0 prior to release bump) on RTX 4090 (9 MiB idle), 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens, 9/9 bitwise hash match vs v0.2.0 (nvidia-smi total GPU peak VRAM)",
+        "prefill_tps": 11023.9,
+        "prefill_4k_tps": 12535.1,
+        "text512_tps": 213.2,
+        "code512_tps": 213.7,
+        "text4k_tps": 204.4,
+        "peak_vram_512_gib": 18.18,
+        "peak_vram_4k_gib": 18.51
       },
       "mac_m4_max": {
         "status": "historical",
@@ -180,16 +208,17 @@
       },
       "rtx4090": {
         "status": "measured",
-        "runtime_version": "0.2.0",
-        "runtime_git": "3bac09656ab9",
-        "scope": "erallm v0.2.0 (3bac096) on RTX 4090, 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens (nvidia-smi total GPU peak VRAM)",
-        "prefill_tps": 8284.5,
-        "prefill_4k_tps": 9984.0,
-        "text512_tps": 146.0,
-        "code512_tps": 146.7,
-        "text4k_tps": 142.5,
-        "peak_vram_512_gib": 22.61,
-        "peak_vram_4k_gib": 22.94
+        "runtime_version": "0.3.0-rc",
+        "measured_binary_version": "0.2.0",
+        "runtime_git": "93ac691baa84",
+        "scope": "erallm v0.3.0 candidate build (commit 93ac691; binary version 0.2.0 prior to release bump) on RTX 4090 (9 MiB idle), 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens, 9/9 bitwise hash match vs v0.2.0 (nvidia-smi total GPU peak VRAM)",
+        "prefill_tps": 8525.6,
+        "prefill_4k_tps": 9958.9,
+        "text512_tps": 147.3,
+        "code512_tps": 147.1,
+        "text4k_tps": 142.9,
+        "peak_vram_512_gib": 21.5,
+        "peak_vram_4k_gib": 21.83
       },
       "mac_m4_max": {
         "status": "pending",
@@ -233,7 +262,7 @@
       },
       "rtx4090": {
         "status": "unsupported",
-        "scope": "erallm v0.2.0 check ok; 25.86 GiB non-PLE shards exceed single 24 GiB RTX 4090 VRAM (requires >=32 GB GPU or >=64 GB Mac)"
+        "scope": "erallm v0.3.0 candidate build (commit 93ac691; binary version 0.2.0 prior to release bump) check ok; 25.86 GiB non-PLE shards exceed single 24 GiB RTX 4090 VRAM (requires >=32 GB GPU or >=64 GB Mac)"
       },
       "mac_m4_max": {
         "status": "pending",

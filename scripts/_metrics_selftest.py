@@ -227,14 +227,14 @@ def _test_missing_extra_and_status(repo: Path, mc: Any) -> None:
                 mc.FIGURES_HTML_REL,
                 (root / mc.FIGURES_HTML_REL)
                 .read_text(encoding="utf-8")
-                .replace("text512: 216.0", "text512: 216.2", 1),
+                .replace("text512: 215.6", "text512: 216.2", 1),
                 "figures.html stale 216.2 mutation",
             ),
             (
                 mc.FIGURES_HTML_REL,
                 (root / mc.FIGURES_HTML_REL)
                 .read_text(encoding="utf-8")
-                .replace("text512: 216.0", "text512: 215.9", 1),
+                .replace("text512: 215.6", "text512: 215.9", 1),
                 "figures.html drift 215.9 mutation",
             ),
             (
@@ -270,7 +270,7 @@ def _test_missing_extra_and_status(repo: Path, mc: Any) -> None:
                 mc.README_HERO_SVGS[0],
                 (root / mc.README_HERO_SVGS[0])
                 .read_text(encoding="utf-8")
-                .replace("213.7 tok/s", "214.0 tok/s", 1),
+                .replace("213.2 tok/s", "214.0 tok/s", 1),
                 "hero-banner-light.svg stale 214.0 mutation",
             ),
             (
@@ -305,7 +305,7 @@ def _test_missing_extra_and_status(repo: Path, mc: Any) -> None:
         m_path.write_text(json.dumps(m_u42), encoding="utf-8")
         _, errs = mc.check_metrics(root)
         assert any("hero banner alt text claims numeric RTX 4090" in e for e in errs), errs
-        rm_vram_only = rm_orig.replace("213.7 tok/s", "19.11 GiB VRAM on RTX 4090", 1)
+        rm_vram_only = rm_orig.replace("213.2 tok/s", "18.18 GiB VRAM on RTX 4090", 1)
         (root / mc.README_REL).write_text(rm_vram_only, encoding="utf-8")
         _, errs = mc.check_metrics(root)
         (root / mc.README_REL).write_text(rm_orig, encoding="utf-8")
@@ -324,16 +324,16 @@ def run_self_test(mc: Any, repo_override: Path | None = None) -> int:
             (mc.PRESETS_REL, "4.2401", "4.2501"),
             (mc.CHECKPOINTS_REL, "efee59b2", "deadbeef"),
             (mc.WEBSITE_TS_REL, "0.047462", "0.049999"),
-            (mc.WEBSITE_TS_REL, '"2026-12-22"', '"2026-12-08"'),
-            (mc.README_REL, "213.7 tok/s", "219.0 tok/s"),
+            (mc.WEBSITE_TS_REL, '"2026-12-30"', '"2026-12-08"'),
+            (mc.README_REL, "213.2 tok/s", "219.0 tok/s"),
             (
                 mc.README_REL,
-                "| **EraLLM 4.2bpw** | 11159.8 tok/s |",
+                "| **EraLLM 4.2bpw** | 11023.9 tok/s |",
                 "| **EraLLM 4.2bpw** | 12999.0 tok/s |",
             ),
             (f"{mc.HF_CARDS_DIR}/Qwen4-35B-A3B-EraLLM-4.2bpw.md", "0.047462", "0.049999"),
             (f"{mc.HF_CARDS_DIR}/Qwen4-35B-A3B-EraLLM-6.1bpw.md", "0.026333", "0.029999"),
-            (mc.LLMS_TXT_REL, "213.7 tok/s", "299.0 tok/s"),
+            (mc.LLMS_TXT_REL, "213.2 tok/s", "299.0 tok/s"),
             (mc.README_REL, "EvalScope 1.15.1", "EvalScope 1.15.1 (3,639 items)"),
             (mc.WEBSITE_TS_REL, "export const fitGroups", "export const fitGroupsRenamed"),
             (mc.WEBSITE_TS_REL, "export const rtx4090Rows", "export const rtx4090RowsRenamed"),

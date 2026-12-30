@@ -70,9 +70,9 @@ export default function Home() {
         <section className="sec" id="hardware" aria-labelledby="h-hw">
           <div className="sec__head"><h2 id="h-hw">One checkpoint, two platforms</h2><span className="kicker">runtime</span></div>
           <p className="sec__lead">
-            The same checkpoint directory loads on NVIDIA CUDA and Apple Metal. RTX 4090 numbers come from erallm {VERSION} on the
-            3.3bpw, 4.2bpw and 5.1bpw exports. 4.2bpw is the speed and fidelity balance (213.7 tok/s decode, 19.11 GiB peak);
-            5.1bpw is the highest-fidelity export on one 24 GiB card (146.0 tok/s, 22.61 GiB peak); 6.1bpw exceeds 24 GiB. Apple
+            The same checkpoint directory loads on NVIDIA CUDA (Linux and Windows x64) and Apple Metal. RTX 4090 numbers come from erallm {VERSION} on the
+            3.3bpw, 4.2bpw and 5.1bpw exports. 4.2bpw is the speed and fidelity balance (213.2 tok/s decode, 18.18 GiB peak);
+            5.1bpw is the highest-fidelity export on one 24 GiB card (147.3 tok/s, 21.50 GiB peak); 6.1bpw exceeds 24 GiB. Apple
             M4 Max numbers are historical, from prior release checkpoints of the same size class.
           </p>
           <div className="hw">
@@ -86,7 +86,7 @@ export default function Home() {
           <div className="sec__head"><h2 id="h-install">Install {VERSION}</h2><span className="kicker">install</span></div>
           <p className="sec__lead">
             {VERSION} is published on <a href={CRATES_URL}>crates.io</a>, <a href={PYPI_URL}>PyPI</a> and{" "}
-            <a href={RELEASE_URL}>GitHub Releases</a> (prebuilt macOS arm64 Metal and Linux <code>-nocuda</code> binaries with{" "}
+            <a href={RELEASE_URL}>GitHub Releases</a> (prebuilt macOS arm64 Metal, Linux <code>-nocuda</code>, and Windows x64 CUDA/<code>-nocuda</code> archives with{" "}
             <code>SHA256SUMS.txt</code>), alongside the verified <a href={HF_COLLECTION}>HuggingFace</a> checkpoints (
             <a href={hfRepoUrl("3.3bpw")}>3.3bpw</a>, <a href={hfRepoUrl("4.2bpw")}>4.2bpw</a>, <a href={hfRepoUrl("5.1bpw")}>5.1bpw</a>, <a href={hfRepoUrl("6.1bpw")}>6.1bpw</a>). Building from source also works,
             and <code>erallm check</code> verifies the bundled minimal checkpoint with no GPU needed.
@@ -99,7 +99,7 @@ export default function Home() {
               </div>
               <Code text={INSTALL} />
               <p className="fine hw__note">
-                Prebuilt binaries (macOS Metal, Linux <code>-nocuda</code>) and <code>SHA256SUMS.txt</code> are on{" "}
+                Prebuilt binaries (macOS Metal, Linux <code>-nocuda</code>, Windows x64 CUDA/<code>-nocuda</code>) and <code>SHA256SUMS.txt</code> are on{" "}
                 <a href={RELEASE_URL}>GitHub Releases</a>. Packages: <a href={CRATES_URL}>crates.io</a>,{" "}
                 <a href={PYPI_URL}>PyPI</a> (<code>erallm-eval</code> is published separately). Checkpoints:{" "}
                 <a href={HF_COLLECTION}>HuggingFace</a>. <code>erallm</code> also resolves <code>&lt;org&gt;/&lt;repo&gt;[:rev]</code> references from the local HF Hub cache or via <code>hf</code> on <code>PATH</code> (pass <code>--offline</code> for cache-only).
@@ -118,7 +118,7 @@ export default function Home() {
 
         <section className="sec" id="roadmap" aria-labelledby="h-road">
           <div className="sec__head"><h2 id="h-road">Next steps</h2><span className="kicker">roadmap</span></div>
-          <p className="sec__lead">The format, four exports, the quantizer and the runtime cutover are done. {VERSION} packages (crates.io, PyPI, GitHub Releases) and verified HuggingFace checkpoints are live. EvalScope results and the v2 M4 Max re-benchmark come next.</p>
+          <p className="sec__lead">The format, four exports, the quantizer and the runtime cutover are done. {VERSION} packages (crates.io, PyPI, GitHub Releases) and verified HuggingFace checkpoints are live. Paired 5-benchmark EvalScope 1.15.1 results (n=4,958) are published; full 16,551-item EvalScope and the v2 M4 Max re-benchmark come next.</p>
           <NextSteps />
         </section>
 
