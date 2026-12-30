@@ -8,6 +8,26 @@ All notable changes to EraLLM public interfaces, defaults, and format contracts 
 
 
 
+
+## [0.3.0] - 2026-12-30
+
+### Added
+- `quant`: Add zero-profile header-only model inventory, exact rational budget resolver, 2-point within-layer MCKP allocator with cold guard, schema v3 streaming probe options, and the plan-model CLI subcommand.
+- `quant`: Add streaming 2-point expert quantization (`probe_mode="two_point"`) to `driver.run_experts` with 2% tail measurement, slope-guard full-grid fallback, `cold_min_bits=0` default, and zero-cliff/downward-cap bounds in `auto_homologous_u_bounds`.
+- `quant`: Add architecture-agnostic joint-allocation planner, per-layer dense export policies, schema_version=3 recipes, and the plan-bank CLI.
+- `quant,eval`: Extend `erallm_quant.planner` and `erallm-quant plan-model` with opt-in `units_by_layer`, `pair_grid`, Fisher/SafeYAQA, and sequential-propagation overrides plus frozen v3 streaming candidate specs (`erallm_quant.planner.candidates`), add strictly within-stratum `stratified_paired_bootstrap_ratio` and `stratified_paired_bootstrap_diff` to `erallm_eval.stats`, and add synthesized `tokenizer.json` export-reserve regression coverage.
+- `runtime,ci`: Add native Windows x64 (x86_64-pc-windows-msvc) runtime, CUDA 12.8 MSVC build/multi-arch fatbin support, windows-2022 0-GPU CI, and Windows zip release packaging. Windows binaries link the static C runtime (no VC++ Redistributable), and the PLE warm-up uses `PrefetchVirtualMemory`.
+
+### Changed
+- `runtime`: Build CUDA sources directly from Cargo, check SM80 support before weight upload, release uploaded Linux shard mappings before page-cache hints, and overlap host PLE decoding with the first CUDA layer.
+- `eval,docs`: Refresh RTX 4090 throughput and peak VRAM across all exported Qwen4-35B-A3B v2 tiers (`93ac691`, 0.93-1.11 GiB lower peak VRAM with 9/9 bitwise output parity vs v0.2.0) and publish the 5-benchmark paired EvalScope 1.15.1 matrix (`n=4,958`, 8 models, all 28 pairs statistically tied at McNemar `p >= 0.0829`).
+
+### Fixed
+- `runtime`: Coalesce per-layer MoE bit-group allocations (`trellis`, `suh`, `svh`) into three 256-byte-aligned GPU slabs in `erallm-cuda` (trunk and MTP layers), eliminating per-group `cudaMalloc` 2 MiB physical page fragmentation on mixed-rate checkpoints without changing kernel ABIs.
+- `quant`: Restore the canonical 5-point PLE trellis scale grids (`_G5_LO` and `_G5_HI`) in `erallm_quant.export.ple_codec` so fresh BF16 Stage C exports match released Q4PLES1 checkpoints bit-for-bit (+0.028 dB PLE SQNR on 2,048 sampled rows).
+- `quant`: Fix plan-model for Qwen4 BF16 directories containing vision weights, source-layout depthwise convolutions and tokenizer-compat assets. The text checkpoint budget excludes the vision tower.
+- `runtime,format,eval`: Remove dead Metal internal helpers, update stale prefill-auto comments and post-v0.2.0 CLI deprecation/help wording, and harden Q4PLES1 header parsing and paired-bootstrap validation with regression tests.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

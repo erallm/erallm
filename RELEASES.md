@@ -6,8 +6,8 @@ This document is the release and compatibility contract for EraLLM (`erallm/eral
 
 EraLLM uses lockstep Semantic Versioning (`0.MINOR.PATCH` before `1.0.0`, `MAJOR.MINOR.PATCH` at and after `1.0.0`) across all workspace Rust crates (`erallm`, `erallm-format`, `erallm-runtime`, `erallm-assets`, `erallm-tokenizer`, `erallm-metal`, `erallm-cuda`, `erallm-server`), Python packages (`erallm`, `erallm-format`, `erallm-quant`, `erallm-eval`), and Git tags (`v0.X.Y`).
 
-- Until `1.0.0`, **`0.MINOR` is the breaking digit** and **`0.x.PATCH` is a backwards-compatible fix**. Cargo's default caret requirement (`^0.2.0`) enforces this automatically (`>=0.2.0, <0.3.0`).
-- PyPI / PEP 440 resolvers do not treat `0.MINOR` as breaking automatically. Internal Python dependencies pin `erallm-format>=0.2.0,<0.3.0` (the current lockstep `0.2.x` release); downstream Python users on `0.x` should pin `~=0.2.0` or `<0.3.0`.
+- Until `1.0.0`, **`0.MINOR` is the breaking digit** and **`0.x.PATCH` is a backwards-compatible fix**. Cargo's default caret requirement (`^0.3.0`) enforces this automatically (`>=0.3.0, <0.4.0`).
+- PyPI / PEP 440 resolvers do not treat `0.MINOR` as breaking automatically. Internal Python dependencies pin `erallm-format>=0.3.0,<0.4.0` (the current lockstep `0.3.x` release); downstream Python users on `0.x` should pin `~=0.3.0` or `<0.4.0`.
 - **On-disk Checkpoint format (`erallm-checkpoint` v1) is versioned independently** from `0.x` software releases. Immutable **Codec** IDs (`trellis-w15`, `affine`, `raw`), the `trellis-w15` codebook digest (`37f72431`), and the `Q4PLES1` container magic are never mutated in place ([ADR-0003](docs/adr/0003-immutable-codec-identifiers.md)). Any published native v1 **Checkpoint** (`format_version: 1`) remains readable across `0.x` and `1.x` releases that support `format_version: 1`.
 
 ## What we consider breaking
@@ -56,8 +56,8 @@ Feature-based with a maximum gap of 6 weeks for merged user-visible fixes. Secur
 
 | Line | Status | Fixes | Supported until |
 |---|---|---|---|
-| `0.2.x` | current | all (bugs and security) | superseded by `0.3.0` |
-| `< 0.2.0` | unsupported | none | ended at `0.2.0` |
+| `0.3.x` | current | all (bugs and security) | superseded by `0.4.0` |
+| `< 0.3.0` | unsupported | none | ended at `0.3.0` |
 
 Issues reported against unsupported lines are closed with a link to this table unless they reproduce on the current supported line.
 
@@ -73,9 +73,9 @@ None during `0.x`: bug and security fixes ship as the next patch on the current 
 - Every deprecation is announced in `CHANGELOG.md`.
 - **Minimum window:** During `0.x`, deprecated items stay for at least one full `0.MINOR` release and at least 90 days before removal. Post-`1.0.0`, deprecated items stay for at least one `MINOR` release and 6 months before removal in the next `MAJOR` release.
 
-### Active `0.2.x` Deprecations
+### Active `0.3.x` Deprecations
 
-The following `0.1.x` surfaces remain deprecated on the `0.2.x` line (removal occurs no earlier than 90 days and one full `0.MINOR` cycle after deprecation warnings landed, i.e., `>=0.3.0`):
+The following `0.1.x` surfaces remain deprecated on the `0.3.x` line (removal occurs no earlier than 90 days and one full `0.MINOR` cycle after deprecation warnings landed, i.e., `>=0.4.0`):
 
 | Surface | Deprecated item | Replacement / target behavior |
 |---|---|---|

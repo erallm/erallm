@@ -43,7 +43,7 @@ from erallm_eval.stats import (
     stratified_paired_bootstrap_ratio,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "ComparisonRecord",
