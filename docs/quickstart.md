@@ -34,7 +34,7 @@ cargo build --locked --release -p erallm --features cuda
 You should see (exact git SHA and compiled backends depend on your host):
 
 ```text
-erallm 0.2.0
+erallm 0.3.0
 git: <commit-sha>
 format: erallm-checkpoint v1
 codebook: trellis-w15 37f724318112c5fe1a586c3de2cc7f59fc3a9d7fc00ec0f703baecb7cb9b54cf
