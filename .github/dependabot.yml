@@ -7,6 +7,9 @@ updates:
     commit-message:
       prefix: "build"
       include: "scope"
+    groups:
+      cargo-minor-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: uv
     directory: /
     schedule:
@@ -14,6 +17,9 @@ updates:
     commit-message:
       prefix: "build"
       include: "scope"
+    groups:
+      python-minor-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -21,6 +27,9 @@ updates:
     commit-message:
       prefix: "build"
       include: "scope"
+    groups:
+      actions-minor-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: npm
     directory: /website
     schedule:
@@ -28,3 +37,6 @@ updates:
     commit-message:
       prefix: "build"
       include: "scope"
+    groups:
+      website-minor-patch:
+        update-types: ["minor", "patch"]

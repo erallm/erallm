@@ -30,6 +30,7 @@ fn toolkit_layout_follows_target() {
             build_support::lib_dirs(root, arch, false),
             [
                 root.join("lib64"),
+                root.join("lib"),
                 root.join(format!("targets/{dir}-linux/lib"))
             ]
         );
@@ -128,6 +129,16 @@ fn msvc_crt_and_windows_runtime_discovery() {
     assert_eq!(
         build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), false, true),
         ("dylib", "cudart")
+    );
+    // On Linux, prefer `libcudart_static.a` whenever present (independent of MSVC CRT mode).
+    std::fs::write(lib_x64.join("libcudart_static.a"), b"").unwrap();
+    assert_eq!(
+        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), false, false),
+        ("static", "cudart_static")
+    );
+    assert_eq!(
+        build_support::cudart_link_lib(std::slice::from_ref(&lib_x64), false, true),
+        ("static", "cudart_static")
     );
     // A `/MD` build must not pull the static CRT through cudart_static.lib (LNK4098).
     assert_eq!(

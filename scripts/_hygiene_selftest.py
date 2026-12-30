@@ -188,7 +188,61 @@ def run_hygiene_self_test(root: Path) -> int:
         if not rep.errors:
             failures.append(f"{tag}: expected unlisted matrix runner violation")
 
-    total = 20 + len(line_cases) + len(fs_cases)
+    # 33-36. Release publish event guard, pull_request_target checkout ban, and website build prune.
+    rep_pub = Report("config")
+    check_workflow(
+        rep_pub,
+        ".github/workflows/release-binaries.yml",
+        {
+            "on": {"push": {"tags": ["v*"]}, "workflow_dispatch": None},
+            "permissions": {"contents": "read"},
+            "concurrency": {"cancel-in-progress": False},
+            "jobs": {
+                "publish": {
+                    "runs-on": "ubuntu-latest",
+                    "if": "startsWith(github.ref, 'refs/tags/v')",
+                    "timeout-minutes": 10,
+                    "steps": [],
+                }
+            },
+        },
+    )
+    if not rep_pub.errors:
+        failures.append("release_publish_guard: expected missing github.event_name == 'push' error")
+
+    rep_prt = Report("config")
+    check_workflow(
+        rep_prt,
+        ".github/workflows/labeler.yml",
+        {
+            "on": {"pull_request_target": {}},
+            "permissions": {"contents": "read"},
+            "concurrency": {"cancel-in-progress": True},
+            "jobs": {
+                "label": {
+                    "runs-on": "ubuntu-latest",
+                    "permissions": {"contents": "read", "pull-requests": "write"},
+                    "timeout-minutes": 5,
+                    "steps": [{"uses": "actions/checkout@" + "a" * 40}],
+                }
+            },
+        },
+    )
+    if not rep_prt.errors:
+        failures.append("prt_checkout: expected pull_request_target checkout violation")
+
+    web_gen_ws = pad_py(base / "website_gen_ok")
+    for sub in ("node_modules", ".void", "dist", ".cloudflare"):
+        w(web_gen_ws / "website" / sub / "gen.js", 'const p = "/' + 'tmp/build";\n')
+    if check_privacy_and_policy(web_gen_ws).errors:
+        failures.append("website_gen_ok: unexpected violation inside generated website dirs")
+
+    web_src_ws = pad_py(base / "website_src_bad")
+    w(web_src_ws / "website/src/bad.ts", 'const p = "/' + 'tmp/build";\n')
+    if not check_privacy_and_policy(web_src_ws).errors:
+        failures.append("website_src_bad: expected violation inside website/src")
+
+    total = 24 + len(line_cases) + len(fs_cases)
     shutil.rmtree(base)
     for f in failures:
         print(f"  FAIL: {f}")

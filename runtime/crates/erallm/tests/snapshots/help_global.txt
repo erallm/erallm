@@ -5,11 +5,12 @@ USAGE:
   erallm <COMMAND> --help
 
 COMMANDS:
-  serve    Start the OpenAI-compatible HTTP/SSE server
-  run      Generate text from a single prompt
-  bench    Benchmark prefill/decode throughput
-  check    Run 0-GPU self-checks or validate a Checkpoint directory
-  version  Print version, git revision, format, codebook digest, and compiled backends
+  serve        Start the OpenAI-compatible HTTP/SSE server
+  run          Generate text from a single prompt
+  bench        Benchmark prefill/decode throughput
+  check        Run 0-GPU self-checks or validate a Checkpoint directory
+  completions  Print shell completion script (bash, zsh, fish, powershell)
+  version      Print version, git revision, format, codebook digest, and compiled backends
 
 GLOBAL OPTIONS:
   -h, --help                Print help

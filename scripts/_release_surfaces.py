@@ -49,6 +49,111 @@ LIVE_PYPI_PACKAGES: tuple[str, ...] = (
 )
 _PLANNED_VER_RE = re.compile(r"^###\s+Planned\s+`v(\d+\.\d+\.\d+)`", re.MULTILINE)
 _TAG_URL_RE = re.compile(r"/releases/tag/v\d+\.\d+\.\d+")
+_SEMVER_PARTS_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+_SHA256_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})[ ][ \*](.+)$")
+_SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _parse_ver_tuple(ver: str) -> tuple[int, int, int]:
+    m = _SEMVER_PARTS_RE.fullmatch(ver.strip())
+    if not m:
+        raise ValueError(f"invalid version `{ver}` (expected X.Y.Z)")
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def release_archive_names(ver: str) -> set[str]:
+    """Canonical downloadable binary/runtime archive filenames for a release version."""
+    tag = f"v{ver}"
+    archives = {
+        f"erallm-{tag}-aarch64-apple-darwin.tar.gz",
+        f"erallm-{tag}-x86_64-unknown-linux-gnu-nocuda.tar.gz",
+        f"erallm-{tag}-aarch64-unknown-linux-gnu-nocuda.tar.gz",
+        f"erallm-{tag}-x86_64-pc-windows-msvc-nocuda.zip",
+        f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12.zip",
+        f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12-runtime.zip",
+    }
+    if _parse_ver_tuple(ver) > (0, 3, 0):
+        archives.add(f"erallm-{tag}-x86_64-unknown-linux-gnu-cuda12.tar.gz")
+        archives.add(f"erallm-{tag}-x86_64-unknown-linux-gnu-cuda12-runtime.tar.gz")
+    return archives
+
+
+def release_asset_names(ver: str) -> set[str]:
+    """All required GitHub Release assets for `ver` (archives, checksums, and SBOM)."""
+    assets = release_archive_names(ver) | {"SHA256SUMS.txt"}
+    if _parse_ver_tuple(ver) > (0, 3, 0):
+        assets.add(f"erallm-v{ver}-sbom.cdx.json")
+    return assets
+
+
+def _parse_checksum_manifest(text: str) -> tuple[dict[str, str], list[str]]:
+    sums: dict[str, str] = {}
+    errors: list[str] = []
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        m = _SHA256_LINE_RE.match(line)
+        if not m:
+            errors.append(f"SHA256SUMS.txt:{lineno}: malformed line")
+            continue
+        name = m.group(2).strip()
+        if name in sums:
+            errors.append(f"SHA256SUMS.txt:{lineno}: duplicate entry `{name}`")
+            continue
+        sums[name] = m.group(1).lower()
+    return sums, errors
+
+
+def verify_device_gate_receipts(
+    root: Path, ver: str, *, expected_sha: str = ""
+) -> tuple[bool, list[str]]:
+    """Verify ADR-0005 / ADR-0007 RTX 4090 (CUDA) and Apple Silicon (Metal) device gate receipts."""
+    receipt_path = root / "eval/published/release_gates" / f"v{ver}.json"
+    if not receipt_path.is_file():
+        return False, [f"missing device gate receipt `{receipt_path.relative_to(root)}`"]
+    try:
+        doc = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return False, [f"invalid device gate receipt JSON: {exc}"]
+    if not isinstance(doc, dict):
+        return False, ["device gate receipt must be a JSON object"]
+    errs: list[str] = []
+    if doc.get("version") != ver or doc.get("tag") != f"v{ver}":
+        errs.append(f"receipt version/tag mismatch (expected {ver}/v{ver})")
+    sha = doc.get("commit_sha")
+    if not isinstance(sha, str) or not _SHA40_RE.fullmatch(sha):
+        errs.append("receipt commit_sha must be a 40-char lowercase git SHA")
+    elif expected_sha and sha != expected_sha:
+        errs.append(f"receipt commit_sha `{sha}` != expected `{expected_sha}`")
+    gates = doc.get("gates")
+    if not isinstance(gates, dict):
+        errs.append("receipt missing `gates` object")
+        return False, errs
+    cuda = gates.get("cuda")
+    if not (
+        isinstance(cuda, dict)
+        and cuda.get("status") == "pass"
+        and isinstance(cuda.get("device"), str)
+        and bool(cuda["device"].strip())
+        and isinstance(cuda.get("receipt_ref"), str)
+        and bool(cuda["receipt_ref"].strip())
+    ):
+        errs.append("receipt missing passing `gates.cuda` (device + receipt_ref)")
+    metal = gates.get("metal")
+    if not (
+        isinstance(metal, dict)
+        and metal.get("status") == "pass"
+        and isinstance(metal.get("device"), str)
+        and bool(metal["device"].strip())
+        and metal.get("shader_manifest_zero_ulp") is True
+        and isinstance(metal.get("receipt_ref"), str)
+        and bool(metal["receipt_ref"].strip())
+    ):
+        errs.append(
+            "receipt missing passing `gates.metal` (device + shader_manifest_zero_ulp + receipt_ref)"
+        )
+    return (len(errs) == 0), errs
 
 
 class VersionLike(Protocol):
@@ -347,6 +452,7 @@ def verify_live_release(
     *,
     timeout: float = 15.0,
     fetch_fn: FetchFn | None = None,
+    allow_prerelease: bool = False,
 ) -> dict[str, Any]:
     """Read-only HTTP verification across GitHub Release, crates.io, PyPI, erallm.dev, and org profile."""
     fetch = fetch_fn or _default_fetch
@@ -356,32 +462,99 @@ def verify_live_release(
     def _rec(surface: str, url: str, ok: bool, detail: str) -> None:
         checks.append({"surface": surface, "url": url, "ok": ok, "detail": detail})
 
-    # 1. GitHub Release tag + expected assets
+    # 1. GitHub Release tag, publication state, uploaded non-zero assets, and SHA256SUMS.txt integrity
     gh_url = f"https://api.github.com/repos/erallm/erallm/releases/tags/{tag}"
     st, body = fetch(gh_url, timeout)
-    expected_assets = {
-        f"erallm-{tag}-aarch64-apple-darwin.tar.gz",
-        f"erallm-{tag}-x86_64-unknown-linux-gnu-nocuda.tar.gz",
-        f"erallm-{tag}-aarch64-unknown-linux-gnu-nocuda.tar.gz",
-        f"erallm-{tag}-x86_64-pc-windows-msvc-nocuda.zip",
-        f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12.zip",
-        f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12-runtime.zip",
-        "SHA256SUMS.txt",
-    }
+    expected_assets = release_asset_names(ver)
     if st != 200:
         _rec("github-release", gh_url, False, f"HTTP {st}")
     else:
         try:
             payload = json.loads(body)
             got_tag = payload.get("tag_name")
-            got_assets = {a.get("name") for a in payload.get("assets", []) if isinstance(a, dict)}
-            missing = sorted(expected_assets - got_assets)
+            is_draft = payload.get("draft")
+            is_pre = payload.get("prerelease")
+            raw_assets = payload.get("assets", [])
+            assets_by_name = {
+                a["name"]: a
+                for a in raw_assets
+                if isinstance(a, dict) and isinstance(a.get("name"), str)
+            }
+            missing = sorted(expected_assets - set(assets_by_name))
+            bad_assets: list[str] = []
+            for name in sorted(expected_assets & set(assets_by_name)):
+                meta = assets_by_name[name]
+                state = meta.get("state")
+                size = meta.get("size")
+                if state != "uploaded":
+                    bad_assets.append(f"{name}(state={state!r})")
+                elif not isinstance(size, int) or size <= 0:
+                    bad_assets.append(f"{name}(size={size!r})")
             if got_tag != tag:
                 _rec("github-release", gh_url, False, f"tag_name `{got_tag}` != `{tag}`")
+            elif is_draft is not False:
+                _rec("github-release", gh_url, False, f"release draft={is_draft!r} (must be False)")
+            elif not allow_prerelease and is_pre is not False:
+                _rec(
+                    "github-release",
+                    gh_url,
+                    False,
+                    f"release prerelease={is_pre!r} (must be False for promoted release)",
+                )
             elif missing:
                 _rec("github-release", gh_url, False, f"missing asset(s): {', '.join(missing)}")
+            elif bad_assets:
+                _rec(
+                    "github-release",
+                    gh_url,
+                    False,
+                    f"invalid/incomplete asset(s): {', '.join(bad_assets)}",
+                )
             else:
-                _rec("github-release", gh_url, True, f"{tag} with {len(expected_assets)} assets")
+                sums_meta = assets_by_name["SHA256SUMS.txt"]
+                sums_url = str(
+                    sums_meta.get("browser_download_url")
+                    or f"https://github.com/erallm/erallm/releases/download/{tag}/SHA256SUMS.txt"
+                )
+                s_st, s_body = fetch(sums_url, timeout)
+                if s_st != 200:
+                    _rec("github-release", sums_url, False, f"SHA256SUMS.txt HTTP {s_st}")
+                else:
+                    sums_map, sums_errs = _parse_checksum_manifest(s_body)
+                    required_hashed = expected_assets - {"SHA256SUMS.txt"}
+                    missing_hashes = sorted(required_hashed - set(sums_map))
+                    digest_mismatches: list[str] = []
+                    for name in sorted(required_hashed & set(sums_map)):
+                        api_digest = assets_by_name[name].get("digest")
+                        if (
+                            isinstance(api_digest, str)
+                            and api_digest.startswith("sha256:")
+                            and api_digest.removeprefix("sha256:").lower() != sums_map[name]
+                        ):
+                            digest_mismatches.append(name)
+                    if sums_errs:
+                        _rec("github-release", sums_url, False, "; ".join(sums_errs[:3]))
+                    elif missing_hashes:
+                        _rec(
+                            "github-release",
+                            sums_url,
+                            False,
+                            f"SHA256SUMS.txt missing entries: {', '.join(missing_hashes)}",
+                        )
+                    elif digest_mismatches:
+                        _rec(
+                            "github-release",
+                            sums_url,
+                            False,
+                            f"SHA256SUMS.txt vs GitHub digest mismatch: {', '.join(digest_mismatches)}",
+                        )
+                    else:
+                        _rec(
+                            "github-release",
+                            gh_url,
+                            True,
+                            f"{tag} published with {len(expected_assets)} verified uploaded assets",
+                        )
         except json.JSONDecodeError as exc:
             _rec("github-release", gh_url, False, f"invalid JSON: {exc}")
 

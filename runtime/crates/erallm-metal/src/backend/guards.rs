@@ -574,7 +574,7 @@ mod tests {
             Some("fp32"),
             false
         ));
-        // Astra R2 M2: every prerequisite has a named unmet reason (Wave 6A open rejects it as a conflict).
+        // Every prerequisite has a named unmet reason (conflicting backend options are rejected at open).
         let ok = (256, false, true, true, Some("fp32"), true);
         let unmet =
             |m, mega, ly, fuse, gdn, pipe| batched_prefill_unmet(m, mega, ly, fuse, gdn, pipe);

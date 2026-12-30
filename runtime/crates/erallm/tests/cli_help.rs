@@ -46,10 +46,37 @@ fn subcommand_help_matches_snapshots() {
         ("run", include_str!("snapshots/help_run.txt")),
         ("bench", include_str!("snapshots/help_bench.txt")),
         ("check", include_str!("snapshots/help_check.txt")),
+        (
+            "completions",
+            include_str!("snapshots/help_completions.txt"),
+        ),
     ] {
         assert_snapshot(&[cmd, "--help"], golden);
         assert_snapshot(&["help", cmd], golden);
     }
+}
+
+#[test]
+fn completions_emits_all_supported_shells_and_rejects_unknown() {
+    for (shell, marker) in [
+        ("bash", "_erallm_completions"),
+        ("zsh", "#compdef erallm"),
+        ("fish", "complete -c erallm"),
+        ("powershell", "Register-ArgumentCompleter"),
+    ] {
+        let out = help(&["completions", shell]);
+        assert!(
+            out.contains(marker),
+            "erallm completions {shell} missing `{marker}`:\n{out}"
+        );
+    }
+    let bad = Command::new(env!("CARGO_BIN_EXE_erallm"))
+        .args(["completions", "tcsh"])
+        .output()
+        .expect("spawn erallm completions tcsh");
+    assert!(!bad.status.success());
+    let err = String::from_utf8_lossy(&bad.stderr);
+    assert!(err.contains("unsupported shell"), "{err}");
 }
 
 #[test]

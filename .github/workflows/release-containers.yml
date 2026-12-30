@@ -1,0 +1,103 @@
+# Build and publish EraLLM OCI container images (`ghcr.io/erallm/erallm`) on stable tags.
+# 100% 0-GPU GitHub-hosted runners (ADR-0005).
+# - `push` tag `vX.Y.Z`: builds, smoke-tests, pushes to GHCR, and attests image provenance.
+# - `workflow_dispatch`: builds and smoke-tests locally only (never pushes).
+name: Release Containers (GHCR)
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-containers-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-check-image:
+    name: build & smoke-test 0-GPU check image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - id: ver
+        name: Validate lockstep version
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/v* ]]; then
+            python3 scripts/release.py check . --expect-tag "${GITHUB_REF_NAME}"
+            ver="${GITHUB_REF_NAME#v}"
+          else
+            python3 scripts/release.py check .
+            ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          fi
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build local 0-GPU check OCI image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: packaging/docker/Dockerfile
+          load: true
+          push: false
+          tags: erallm-local:check
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke-test 0-GPU container (--version and minimal checkpoint)
+        run: |
+          docker run --rm erallm-local:check --version
+          docker run --rm -v "${PWD}/format/vectors/minimal_checkpoint:/ckpt:ro" \
+            erallm-local:check check /ckpt --json
+
+  publish:
+    name: publish GHCR images (tag push only)
+    needs: [build-check-image]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment:
+      name: release
+      url: https://github.com/erallm/erallm/pkgs/container/erallm
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: push-check
+        name: Push 0-GPU check image to GHCR
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: packaging/docker/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/erallm/erallm:${{ github.ref_name }}
+            ghcr.io/erallm/erallm:latest
+          cache-from: type=gha
+      - name: Attest build provenance for GHCR image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/erallm/erallm
+          subject-digest: ${{ steps.push-check.outputs.digest }}
+          push-to-registry: true

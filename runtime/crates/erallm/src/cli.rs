@@ -12,6 +12,7 @@ use erallm_runtime::{
 };
 use erallm_tokenizer::{normalize_reasoning_effort, resolve_reasoning_effort};
 
+pub use crate::completions::ShellKind as Shell;
 pub use crate::help::HelpTopic;
 pub use crate::hf_resolve::resolve_model_ref;
 pub use crate::serve_opts::{
@@ -68,6 +69,8 @@ pub enum Command {
     Bench(BenchCmd),
     /// Run 0-GPU self-tests, checkpoint validation, or offline backend audit exports.
     Check(CheckCmd),
+    /// Print static shell completion script.
+    Completions(Shell),
     /// Print version information.
     Version,
     /// Print CLI usage help.
@@ -81,7 +84,7 @@ impl Command {
             Self::Serve(c) => &c.load.deprecations,
             Self::Run(c) => &c.load.deprecations,
             Self::Bench(c) => &c.load.deprecations,
-            Self::Check(_) | Self::Version | Self::Help(_) => &[],
+            Self::Check(_) | Self::Completions(_) | Self::Version | Self::Help(_) => &[],
         }
     }
 }
@@ -429,6 +432,7 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
             Some("run") => HelpTopic::Run,
             Some("bench") => HelpTopic::Bench,
             Some("check") => HelpTopic::Check,
+            Some("completions") => HelpTopic::Completions,
             _ => HelpTopic::Global,
         })),
         "-V" | "--version" | "version" => Ok(Command::Version),
@@ -436,6 +440,10 @@ pub fn parse_args(args: &[String]) -> Result<Command> {
         "run" => parse_run(rest),
         "bench" => parse_bench(rest),
         "check" => parse_check(rest),
+        "completions" => Ok(match crate::completions::parse_completions_args(rest)? {
+            Some(shell) => Command::Completions(shell),
+            None => Command::Help(HelpTopic::Completions),
+        }),
         other => bail!("unknown command '{other}' (run `erallm --help` for usage)"),
     }
 }

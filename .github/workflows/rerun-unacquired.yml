@@ -103,8 +103,8 @@ jobs:
             --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')"
           unacquired=()
           for job in $candidates; do
-            if gh api "repos/${GH_REPO}/check-runs/${job}/annotations" --jq '.[].message' \
-              | grep -Fq "was not acquired by Runner"; then
+            ann="$(gh api "repos/${GH_REPO}/check-runs/${job}/annotations" --jq '.[].message')"
+            if grep -Fq "was not acquired by Runner" <<<"$ann"; then
               unacquired+=("$job")
             fi
           done

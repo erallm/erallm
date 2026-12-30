@@ -82,6 +82,7 @@ testpaths = [
     "format/python/tests",
     "quant/tests",
     "eval/tests",
+    "scripts/tests",
 ]
 markers = [
     "gpu: requires local Apple Silicon or NVIDIA CUDA hardware (never run in CI)",

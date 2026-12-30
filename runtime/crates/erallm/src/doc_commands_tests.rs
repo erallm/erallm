@@ -48,7 +48,7 @@ fn validate_doc_command(argv: &[String], root: &Path) -> Result<()> {
                 resolve_model_ref_offline_only(raw, exists)?;
             }
         }
-        Command::Version | Command::Help(_) => {}
+        Command::Completions(_) | Command::Version | Command::Help(_) => {}
     }
     Ok(())
 }
@@ -174,6 +174,7 @@ fn help_flags_and_cli_parser_stay_in_parity() {
         ("run", HelpTopic::Run),
         ("bench", HelpTopic::Bench),
         ("check", HelpTopic::Check),
+        ("completions", HelpTopic::Completions),
     ];
     let mut all_help_flags = extract_long_flags(&help_text(HelpTopic::Global));
     for (subcmd, topic) in topics {

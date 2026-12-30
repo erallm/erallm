@@ -36,6 +36,7 @@ from _release_surfaces import (
     MANAGED_SURFACE_FILES,
     check_release_surfaces,
     plan_surface_edits,
+    verify_device_gate_receipts,
     verify_live_release,
 )
 from commit_check import ALLOWED_SCOPES, BOT_AUTHORS, scan_privacy
@@ -674,7 +675,9 @@ def cmd_verify_live(args: argparse.Namespace) -> int:
         if ws_ver is None or errs:
             return _fail_errors(errs)
         ver_s = str(ws_ver)
-    receipt = verify_live_release(ver_s, timeout=args.timeout)
+    receipt = verify_live_release(
+        ver_s, timeout=args.timeout, allow_prerelease=bool(args.allow_prerelease)
+    )
     payload = json.dumps(receipt, indent=2)
     if args.out:
         out_path = Path(args.out)
@@ -682,6 +685,24 @@ def cmd_verify_live(args: argparse.Namespace) -> int:
         out_path.write_text(payload + "\n", encoding="utf-8")
     print(payload)
     return 0 if receipt["ok"] else 1
+
+
+def cmd_check_gates(args: argparse.Namespace) -> int:
+    root = Path(args.repo).resolve()
+    try:
+        ver_s = str(SemVer.parse(args.version))
+    except ValueError as exc:
+        return _err(f"ERROR: {exc}", 2)
+    ready, errs = verify_device_gate_receipts(root, ver_s, expected_sha=args.sha)
+    if args.json:
+        print(json.dumps({"version": ver_s, "ready": ready, "errors": errs}, indent=2))
+    elif ready:
+        print(f"[device-gates] ok: v{ver_s} CUDA + Metal receipts verified")
+    else:
+        return _fail_errors(
+            errs, f"[device-gates] pending: v{ver_s} lacks verified device receipts"
+        )
+    return 0 if ready else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -729,6 +750,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_live.add_argument("--version", default="")
     p_live.add_argument("--timeout", type=float, default=15.0)
     p_live.add_argument("--out", default="")
+    p_live.add_argument("--allow-prerelease", action="store_true")
+
+    p_gates = _sp(
+        "check-gates",
+        "Verify ADR-0005 / ADR-0007 CUDA + Metal device gate receipts for a version",
+        cmd_check_gates,
+        repo="opt",
+    )
+    p_gates.add_argument("--version", required=True)
+    p_gates.add_argument("--sha", default="")
+    p_gates.add_argument("--json", action="store_true")
 
     def _run_st(_: argparse.Namespace) -> int:
         return run_self_test(sys.modules[__name__])

@@ -2,7 +2,7 @@
 
 Build the native `erallm` Rust binary (or install the latest release directly from crates.io / [GitHub Releases](https://github.com/erallm/erallm/releases)), verify a native `erallm-checkpoint` v1 directory, run local token generation, and query the OpenAI-compatible HTTP server with zero GPU and no account. The 5-minute budget reflects a measured macOS arm64 cold release build (`33.4s` build plus under `5s` for verification commands); first-time builds on slower hosts or cold toolchain downloads can take longer.
 
-> **Fastest install:** Run `cargo install --locked erallm` (macOS Metal) or `cargo install --locked erallm --features cuda` (Linux NVIDIA CUDA; set `CUDA_ARCH=sm_XX` for non-`sm_89` GPUs), or `uv pip install erallm` for the Python quantizer + format packages. Prebuilt macOS Metal and 0-GPU Linux `-nocuda` tarballs are attached to [GitHub Releases](https://github.com/erallm/erallm/releases). Continue below if you want to build from a local source checkout and run the checked-in conformance vector.
+> **Fastest install:** Use the SHA-256-verified one-line installer (`curl -LsSf https://raw.githubusercontent.com/erallm/erallm/main/scripts/install.sh | bash` on macOS/Linux, or `irm https://raw.githubusercontent.com/erallm/erallm/main/scripts/install.ps1 | iex` on Windows x64), `cargo binstall erallm`, or `cargo install --locked erallm` (macOS Metal) / `cargo install --locked erallm --features cuda` (Linux NVIDIA CUDA; set `CUDA_ARCH=sm_XX` for non-`sm_89` GPUs), or `uv pip install erallm` for the Python quantizer + format packages. Prebuilt macOS Metal, Linux (`-nocuda`, plus Linux x86_64 CUDA 12 starting after `v0.3.0`), and Windows x64 (CUDA 12 and `-nocuda`) archives are attached to [GitHub Releases](https://github.com/erallm/erallm/releases). OCI container images (`packaging/docker/Dockerfile`) are also published to GHCR on stable releases. Continue below if you want to build from a local source checkout and run the checked-in conformance vector.
 
 ## Before you start
 
@@ -151,6 +151,8 @@ Steps 1 to 4 verified that your local `erallm` binary enforces the `erallm-check
 
 ## Next steps
 
+- Enable shell tab-completions for `bash`, `zsh`, `fish`, or `powershell`: `./target/release/erallm completions zsh` (see `erallm completions --help`)
+- Browse the full documentation index and extension guides: [docs/README.md](README.md) and [docs/extending.md](extending.md)
 - Read the checkpoint format and `Q4PLES1` container contracts: [format/FORMAT.md](../format/FORMAT.md) and [format/containers/q4ples1/CONTAINER.md](../format/containers/q4ples1/CONTAINER.md)
 - Review the unified quantization policy (`3.3`, `4.2`, `5.1`, `6.1` bpw), preflight guards, and calibration bundle contract: [quant/README.md](../quant/README.md)
 - Run the full 0-GPU contributor verification suite (`./scripts/check.sh full`): [CONTRIBUTING.md](../CONTRIBUTING.md)

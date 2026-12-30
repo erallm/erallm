@@ -27,7 +27,8 @@ Single source of truth for the release version is `workspace.package.version` in
 4. After the release-prep PR merges to `main`, create and push the annotated tag `vX.Y.Z` (never tag an unmerged commit):
    - `.github/workflows/release-rust.yml` publishes all 8 crates to crates.io in L0 -> L3 order via OIDC.
    - `.github/workflows/release-python.yml` publishes all 4 Python packages to PyPI via OIDC + PEP 740 attestations (or TestPyPI for `vX.Y.Z-rc.N` rehearsal tags).
-   - `.github/workflows/release-binaries.yml` builds and attaches macOS Metal and Linux `-nocuda` tarballs plus `SHA256SUMS.txt` to the GitHub Release.
+   - `.github/workflows/release-binaries.yml` builds, unpack-verifies on toolkit-free runners, attests via SLSA build provenance, and attaches macOS Metal, Linux x86_64 CUDA 12 (+ companion cuBLAS runtime), Linux `-nocuda` (`x86_64`/`aarch64`), and Windows x64 CUDA 12 (+ companion cuBLAS runtime) / `-nocuda` archives, `erallm-vX.Y.Z-sbom.cdx.json`, and `SHA256SUMS.txt` to the GitHub Release (keeping the release in pre-release status if ADR-0005 / ADR-0007 device gate receipts in `eval/published/release_gates/vX.Y.Z.json` are missing).
+   - `.github/workflows/release-containers.yml` builds, smoke-tests, pushes, and attests OCI images at `ghcr.io/erallm/erallm`.
    - `.github/workflows/site.yml` builds, verifies, and deploys `erallm.dev` to Cloudflare Pages.
 5. Complete the **External Surface Completion Checklist** below, including `python3 scripts/release.py verify-live`.
 
@@ -86,7 +87,7 @@ Single source of truth for the release version is `workspace.package.version` in
 
 A release, publication, or sync is **complete** only when every applicable external surface is verified live (or explicitly recorded as **blocked** with the blocking surface, exact missing credential/gate, and next owner):
 
-- [ ] **GitHub Release, crates.io, PyPI** (Branch 1): tag `vX.Y.Z` release exists with macOS Metal + Linux `-nocuda` tarballs and `SHA256SUMS.txt`; all 8 crates live on crates.io; all 4 packages live on PyPI.
+- [ ] **GitHub Release, crates.io, PyPI, GHCR** (Branch 1): tag `vX.Y.Z` release exists (not draft; promoted out of pre-release only after ADR-0005 / ADR-0007 device gate receipts land) with macOS Metal, Linux x86_64 CUDA 12 + runtime (for `> 0.3.0`), Linux `-nocuda`, Windows x64 CUDA 12 + runtime / `-nocuda`, CycloneDX SBOM (for `> 0.3.0`), `SHA256SUMS.txt`, and provenance attestations; all 8 crates live on crates.io; all 4 packages live on PyPI; GHCR OCI image live.
 - [ ] **Org profile (`erallm/.github`)**: `profile/README.md` version, links, and checkpoint summary match the published release.
 - [ ] **Hugging Face (`erallm-dev` & Space)**: every exported checkpoint repo in `eval/published/metrics.json` has synced weights, `manifest.json` matching the recorded SHA-256, synced Model Card `README.md`, updated Collection membership, and synced HF Space if deployed.
 - [ ] **Website (`erallm.dev`)**: Cloudflare Pages production deploy succeeded on `main`; `/`, `/llms.txt`, `/sitemap.xml`, and `/fig/*.webp` serve the expected version and metrics.
@@ -113,7 +114,9 @@ Active release workflows under `.github/workflows/` are validated by `scripts/hy
 
 - `.github/workflows/release-python.yml`: 4 Python packages (`erallm-format`, `erallm-quant`, `erallm-eval`, `erallm`) to TestPyPI on `vX.Y.Z-rc.N` and PyPI on `vX.Y.Z` via OIDC + PEP 740 attestations.
 - `.github/workflows/release-rust.yml`: 8 Rust crates in L0 -> L3 order to crates.io on stable `vX.Y.Z` tags via OIDC Trusted Publishing.
-- `.github/workflows/release-binaries.yml`: macOS Metal and Linux `-nocuda` tarballs + `SHA256SUMS.txt` attached to GitHub Releases on `vX.Y.Z`.
+- `.github/workflows/release-binaries.yml`: macOS Metal, Linux x86_64 CUDA 12 (+ runtime), Linux `-nocuda` (`x86_64`/`aarch64`), Windows x64 CUDA 12 (+ runtime) / `-nocuda` archives, CycloneDX 1.5 SBOM, `SHA256SUMS.txt`, and SLSA provenance attestations attached to GitHub Releases on `push` tags `vX.Y.Z` (never on `workflow_dispatch`).
+- `.github/workflows/release-containers.yml`: builds, smoke-tests, pushes, and attests OCI container images to `ghcr.io/erallm/erallm` on `push` tags `vX.Y.Z`.
+- `.github/workflows/security-audit.yml`: weekly scheduled `cargo-deny`, Python `pip-audit`, SBOM/manifest self-tests, and local link audit.
 - `.github/workflows/site.yml`: static build, `site-commands`, `site-content`, CSP/host-path gate, and Cloudflare Pages deploy.
 
 ### One-time repository and registry bootstrap

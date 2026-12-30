@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -31,10 +32,16 @@ DEP_SECTIONS = ("dependencies", "build-dependencies", "dev-dependencies")
 HOSTED_RUNNERS = frozenset(
     {"ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "windows-2022"}
 )
-RERUN_ACTIONS_WRITE = ("actions", "write", ".github/workflows/rerun-unacquired.yml:rerun")
-RELEASE_WORKFLOWS_WRITE_ALLOWLIST = frozenset(
-    {f".github/workflows/release-{k}.yml" for k in ("rust", "python", "binaries")}
+EXTRA_WRITE_ALLOWLIST = frozenset(
+    {
+        ("actions", "write", ".github/workflows/rerun-unacquired.yml:rerun"),
+        ("pull-requests", "write", ".github/workflows/labeler.yml:label"),
+    }
 )
+RELEASE_WORKFLOWS_WRITE_ALLOWLIST = frozenset(
+    {f".github/workflows/release-{k}.yml" for k in ("rust", "python", "binaries", "containers")}
+)
+WEBSITE_GENERATED_SUBDIRS = frozenset({"node_modules", ".void", "dist", ".cloudflare"})
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 
 REQUIRED_ROOT_FILES = (
@@ -125,7 +132,7 @@ def check_permissions(rep: Report, where: str, perms: object, allow_release: boo
         return
     allowed = {"read", "none"} | ({"write"} if allow_release else set())
     for scope, level in perms.items():
-        if level not in allowed and (scope, level, where) != RERUN_ACTIONS_WRITE:
+        if level not in allowed and (scope, level, where) not in EXTRA_WRITE_ALLOWLIST:
             rep.fail(f"{where}: permission `{scope}: {level}` exceeds policy")
 
 
@@ -204,6 +211,12 @@ def check_workflow(rep: Report, rel: str, doc: object) -> None:
     if not isinstance(jobs, dict) or not jobs:
         rep.fail(f"{rel}: no jobs")
         return
+    on_cfg = doc.get("on", doc.get(True))
+    uses_prt = (
+        on_cfg == "pull_request_target"
+        or (isinstance(on_cfg, list) and "pull_request_target" in on_cfg)
+        or (isinstance(on_cfg, dict) and "pull_request_target" in on_cfg)
+    )
     for jid, job in jobs.items():
         if not isinstance(job, dict):
             rep.fail(f"{rel}: job `{jid}` must be a mapping")
@@ -212,8 +225,14 @@ def check_workflow(rep: Report, rel: str, doc: object) -> None:
         check_runner(rep, f"{rel}:{jid}", job.get("runs-on"), job.get("strategy"))
         if "timeout-minutes" not in job:
             rep.fail(f"{rel}: job `{jid}` lacks `timeout-minutes`")
+        if allow_release and jid.startswith("publish"):
+            cond = str(job.get("if", ""))
+            if "github.event_name == 'push'" not in cond:
+                rep.fail(f"{rel}:{jid}: publish job must guard on `github.event_name == 'push'`")
         for step in job.get("steps", []) or []:
             uses = step.get("uses", "") if isinstance(step, dict) else ""
+            if uses_prt and uses.startswith("actions/checkout"):
+                rep.fail(f"{rel}:{jid}: `pull_request_target` workflow must not run `{uses}`")
             if (
                 uses
                 and not uses.startswith("./")
@@ -652,40 +671,47 @@ def check_privacy_and_policy(root: Path) -> Report:
         ".mypy_cache",
     }
     scanned = 0
-    for p in sorted(root.rglob("*")):
-        if not p.is_file():
-            continue
-        rel_parts = p.relative_to(root).parts
-        if any(x in skip_dirs for x in rel_parts):
-            continue
-        if p.suffix in (".bin", ".png", ".jpg", ".pdf", ".lock"):
-            continue
-        rel = str(p.relative_to(root))
-        scanned += 1
-        txt = p.read_text(errors="ignore")
-        # Skip policy documentation mentioning pattern classes in prose.
-        is_doc = rel.endswith(".md")
-        if not is_doc:
-            for label, pat in STRUCTURAL_PRIVACY_PATTERNS:
-                m = pat.search(txt)
-                if m:
-                    rep.fail(f"{rel}: structural privacy violation ({label}): `{m.group(0)}`")
-            if rel != "scripts/hygiene_checks.py":
-                m_tmp = tmp_re.search(txt)
-                if m_tmp:
-                    rep.fail(f"{rel}: forbidden temp-dir usage `{m_tmp.group(0)}`")
-        if rel.startswith(".github/workflows/"):
-            m_gpu = gpu_ci_re.search(txt)
-            if m_gpu:
-                rep.fail(f"{rel}: forbidden GPU/self-hosted CI trigger `{m_gpu.group(0)}`")
-        if (
-            rel in pub_surface_files
-            or (rel.startswith("docs/hf_model_cards/") and rel.endswith(".md"))
-            or (rel.startswith("runtime/crates/erallm/tests/") and rel.endswith(".txt"))
-        ):
-            m_pub = PUBLIC_CODENAME_RE.search(txt)
-            if m_pub:
-                rep.fail(f"{rel}: internal codename leaked on public surface `{m_pub.group(0)}`")
+    for dirpath, dirnames, filenames in os.walk(root):
+        cur = Path(dirpath)
+        rel_dir = () if cur == root else cur.relative_to(root).parts
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in skip_dirs
+            and not (rel_dir == ("website",) and d in WEBSITE_GENERATED_SUBDIRS)
+        )
+        for fname in sorted(filenames):
+            p = cur / fname
+            if p.suffix in (".bin", ".png", ".jpg", ".pdf", ".lock"):
+                continue
+            rel = str(p.relative_to(root))
+            scanned += 1
+            txt = p.read_text(errors="ignore")
+            # Skip policy documentation mentioning pattern classes in prose.
+            is_doc = rel.endswith(".md")
+            if not is_doc:
+                for label, pat in STRUCTURAL_PRIVACY_PATTERNS:
+                    m = pat.search(txt)
+                    if m:
+                        rep.fail(f"{rel}: structural privacy violation ({label}): `{m.group(0)}`")
+                if rel != "scripts/hygiene_checks.py":
+                    m_tmp = tmp_re.search(txt)
+                    if m_tmp:
+                        rep.fail(f"{rel}: forbidden temp-dir usage `{m_tmp.group(0)}`")
+            if rel.startswith(".github/workflows/"):
+                m_gpu = gpu_ci_re.search(txt)
+                if m_gpu:
+                    rep.fail(f"{rel}: forbidden GPU/self-hosted CI trigger `{m_gpu.group(0)}`")
+            if (
+                rel in pub_surface_files
+                or (rel.startswith("docs/hf_model_cards/") and rel.endswith(".md"))
+                or (rel.startswith("runtime/crates/erallm/tests/") and rel.endswith(".txt"))
+            ):
+                m_pub = PUBLIC_CODENAME_RE.search(txt)
+                if m_pub:
+                    rep.fail(
+                        f"{rel}: internal codename leaked on public surface `{m_pub.group(0)}`"
+                    )
     if scanned < 20:
         rep.fail(f"privacy scanned floor failed ({scanned} < 20)")
     rep.summary = (
