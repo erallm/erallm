@@ -228,9 +228,11 @@ fn cublas_dll_from_import_lib(lib_path: &Path) -> ImportLibProbe {
 /// that supplies `cublas.lib` (`prebuilt_lib_dir`, then each Toolkit root's `lib_dirs`).
 ///
 /// On MSVC, the linked `cublas.lib` import library is authoritative so a stray DLL from another
-/// CUDA major version in the same root cannot produce a mismatched `/DELAYLOAD` (LNK4199). If
-/// `cublas.lib` contains no recognizable import entry, fall back to a unique `cublas64_<major>.dll`
-/// beside that directory/root, and never fall back to a later Toolkit root.
+/// CUDA major version cannot produce a mismatched `/DELAYLOAD` (LNK4199). A prebuilt `cublas.lib`
+/// in `prebuilt_lib_dir` must yield a unique recognizable import (never falling back to
+/// neighboring DLLs); for a Toolkit root whose `cublas.lib` has no recognizable import entry, fall
+/// back only to a unique `cublas64_<major>.dll` in that same root's `bin/` directories, never to a
+/// later Toolkit root.
 pub fn find_cublas_dll_with_prebuilt(
     prebuilt_lib_dir: Option<&Path>,
     roots: &[PathBuf],
@@ -241,14 +243,9 @@ pub fn find_cublas_dll_with_prebuilt(
         if let Some(dir) = prebuilt_lib_dir {
             let lib_path = dir.join("cublas.lib");
             if lib_path.is_file() {
-                let bin = dir.join("bin");
-                let bin_x64 = dir.join("bin/x64");
                 return match cublas_dll_from_import_lib(&lib_path) {
                     ImportLibProbe::Found(dll) => Some(dll),
-                    ImportLibProbe::Ambiguous => None,
-                    ImportLibProbe::NotFound => {
-                        find_cublas_dll_in_dirs([dir, bin.as_path(), bin_x64.as_path()])
-                    }
+                    ImportLibProbe::Ambiguous | ImportLibProbe::NotFound => None,
                 };
             }
         }

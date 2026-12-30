@@ -270,6 +270,21 @@ fn cublas_import_lib_and_prebuilt_precedence() {
         Some("cublas64_12.dll")
     );
     std::fs::write(prebuilt.join("cublas.lib"), b"").unwrap();
+    std::fs::write(prebuilt.join("cublas64_13.dll"), b"").unwrap();
+    assert_eq!(
+        build_support::find_cublas_dll_with_prebuilt(
+            Some(&prebuilt),
+            std::slice::from_ref(&root13),
+            "x86_64",
+            true
+        ),
+        None
+    );
+    std::fs::write(
+        prebuilt.join("cublas.lib"),
+        b"!<arch>\n\0cublasCreate_v2\0unknown_blas.dll\0",
+    )
+    .unwrap();
     assert_eq!(
         build_support::find_cublas_dll_with_prebuilt(
             Some(&prebuilt),
