@@ -274,8 +274,20 @@ try {
             if ($rec.HadExisting -and (Test-Path -LiteralPath $rec.Bak)) {
                 if ($rec.Mutated) {
                     try {
+                        $alreadyIdentical = $false
                         if (Test-Path -LiteralPath $rec.Dest) {
-                            [System.IO.File]::Replace($rec.Bak, $rec.Dest, $null, $true)
+                            try {
+                                $destHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $rec.Dest).Hash
+                                $bakHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $rec.Bak).Hash
+                                $alreadyIdentical = ($destHash -eq $bakHash)
+                            } catch {
+                                $alreadyIdentical = $false
+                            }
+                        }
+                        if ($alreadyIdentical) {
+                            Remove-Item -LiteralPath $rec.Bak -Force -ErrorAction SilentlyContinue
+                        } elseif (Test-Path -LiteralPath $rec.Dest) {
+                            [System.IO.File]::Replace($rec.Bak, $rec.Dest, [System.Management.Automation.Language.NullString]::Value, $true)
                         } else {
                             Move-Item -LiteralPath $rec.Bak -Destination $rec.Dest -Force
                         }

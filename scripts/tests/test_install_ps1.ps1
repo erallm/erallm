@@ -266,8 +266,9 @@ try {
         }
     }
     if (@(Get-ChildItem -LiteralPath $destPreserve -Force -Filter ".*.new.*").Count -ne 0 -or
+        @(Get-ChildItem -LiteralPath $destPreserve -Force -Filter ".*.bak.*").Count -ne 0 -or
         @(Get-ChildItem -LiteralPath $destPreserve -Force -Filter ".erallm-*").Count -ne 0) {
-        throw "leftover staging files after rollback in $destPreserve"
+        throw "leftover staging/backup files after rollback in $destPreserve"
     }
     Write-Host "[test-install-ps1] PASS: all 9 Windows offline installer, startup verification & atomic rollback checks passed"
 } finally {
