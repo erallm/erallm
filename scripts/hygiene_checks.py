@@ -655,7 +655,11 @@ def check_privacy_and_policy(root: Path) -> Report:
         r"--" + r"ignored|--include-" + r"ignored|self-" + r"hosted|nvidia-" + r"smi|--gp" + r"us\b"
     )
     review_tag_re = re.compile(
-        r"\b(?:As" + r"tra\s+R\d+|Rou" + r"nd\s+\d+\s+\[P\d+)", re.IGNORECASE
+        r"(?:^|[^A-Za-z0-9])(?:As"
+        + r"tra\s+R\d+|Rou"
+        + r"nd\s+\d+\s+\[P\d+|rou"
+        + r"nd[ _-]*\d+[ _-]+(?:adversarial[ _-]+)?(?:review|regressions?))(?![A-Za-z0-9])",
+        re.IGNORECASE,
     )
     source_exts = {".rs", ".py", ".h", ".c", ".cpp", ".cu", ".cuh"}
     pub_surface_files = {

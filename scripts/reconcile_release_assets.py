@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Safe GitHub Release asset reconciliation & ADR-0005/0007 promotion guard (stdlib only).
 
-Used by `.github/workflows/release-binaries.yml` when re-running a release tag:
-1. Fails closed if an existing promoted (`prerelease == false`) release lacks verified
-   device gate receipts (`--gate-ready false`).
-2. For each local release asset:
-   - If absent remotely, schedules it for upload (without `--clobber`).
-   - If present remotely, verifies `state == "uploaded"`, `size > 0`, and exact SHA-256
-     match (using the GitHub API `digest` field when present, or downloading the remote
-     asset bytes when `digest` is null/absent; fails closed on download failure or mismatch).
-   - Skips uploading already-matching assets so immutable release assets are never clobbered.
+Delegates all asset SHA-256 verification, managed receipt-notes updates, and promotion-only
+verification to `scripts/release_integrity.py`.
+
+Modes:
+- `reconcile` (default, tag push): verifies local assets against an existing release without
+  clobbering, fails closed if an existing promoted release lacks verified device gate receipts,
+  and computes both `should_promote` and independent `should_update_notes`.
+- `promote` (promotion-only workflow_dispatch): verifies already-uploaded release assets and
+  `SHA256SUMS.txt` against verified post-tag device gate receipts WITHOUT rebuilding archives.
 """
 
 from __future__ import annotations
@@ -20,24 +20,16 @@ import json
 import os
 import sys
 import tempfile
-import urllib.error
-import urllib.request
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-FetchBytesFn = Callable[[str, dict[str, str], float], tuple[int, bytes]]
-
-
-def _default_fetch_bytes(url: str, headers: dict[str, str], timeout: float) -> tuple[int, bytes]:
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return int(getattr(resp, "status", 200)), resp.read()
-    except urllib.error.HTTPError as exc:
-        return int(exc.code), exc.read() if exc.fp else b""
-    except Exception:
-        return 0, b""
+from release_integrity import (
+    FetchBytesFn,
+    reconcile_release_notes,
+    release_asset_names,
+    resolve_remote_asset_sha256,
+    verify_existing_release_for_promotion,
+)
 
 
 def reconcile_existing_release(
@@ -45,12 +37,15 @@ def reconcile_existing_release(
     local_assets: list[Path],
     *,
     gate_ready: bool,
+    gate_doc: dict[str, Any] | None = None,
+    repo: str = "erallm/erallm",
+    commit_sha: str = "",
+    receipt_sha: str = "",
     token: str = "",
     timeout: float = 60.0,
     fetch_bytes: FetchBytesFn | None = None,
 ) -> dict[str, Any]:
     """Compare local assets against an existing GitHub Release without blind overwrites."""
-    fetcher = fetch_bytes or _default_fetch_bytes
     existing_prerelease = release_payload.get("prerelease")
     if existing_prerelease is False and not gate_ready:
         raise ValueError(
@@ -73,50 +68,41 @@ def reconcile_existing_release(
             missing_assets.append(str(path))
             continue
 
-        state = meta.get("state")
-        size = meta.get("size")
-        if state != "uploaded" or not isinstance(size, int) or size <= 0:
-            raise ValueError(
-                f"remote asset `{path.name}` is incomplete (state={state!r}, size={size!r}); "
-                "delete the corrupted asset manually before re-running"
-            )
-
         local_sha = hashlib.sha256(path.read_bytes()).hexdigest()
-        api_digest = meta.get("digest")
-        if isinstance(api_digest, str) and api_digest.startswith("sha256:"):
-            remote_sha = api_digest.removeprefix("sha256:").lower()
-        else:
-            dl_url = str(meta.get("url") or meta.get("browser_download_url") or "").strip()
-            if not dl_url:
-                raise ValueError(
-                    f"remote asset `{path.name}` lacks API digest and download URL; refusing blind overwrite"
-                )
-            headers = {
-                "User-Agent": "erallm-release-reconcile/1.0 (+https://github.com/erallm/erallm)",
-                "Accept": "application/octet-stream",
-            }
-            if token and "api.github.com" in dl_url:
-                headers["Authorization"] = f"Bearer {token}"
-            st, data = fetcher(dl_url, headers, timeout)
-            if st != 200 or not data:
-                raise ValueError(
-                    f"failed to fetch remote asset `{path.name}` for SHA-256 verification (HTTP {st}); "
-                    "refusing blind overwrite"
-                )
-            remote_sha = hashlib.sha256(data).hexdigest()
-
+        remote_sha, _src = resolve_remote_asset_sha256(
+            meta,
+            asset_name=path.name,
+            token=token,
+            timeout=timeout,
+            fetch_bytes=fetch_bytes,
+        )
         if remote_sha != local_sha:
             raise ValueError(
                 f"refusing to overwrite existing asset `{path.name}` with mismatched SHA-256 "
-                f"(remote={remote_sha}, local={local_sha})"
+                f"(remote={remote_sha}, local={local_sha}); use the promotion-only workflow "
+                "(`workflow_dispatch` with action=promote) to promote original artifacts without rebuilding"
             )
         verified_existing.append(path.name)
 
+    should_update_notes = False
+    updated_body = str(release_payload.get("body") or "")
+    if gate_doc is not None and gate_ready:
+        updated_body, should_update_notes = reconcile_release_notes(
+            updated_body,
+            gate_doc,
+            repo=repo,
+            commit_sha=commit_sha or str(gate_doc.get("commit_sha") or ""),
+            receipt_sha=receipt_sha,
+        )
+
     return {
+        "mode": "reconcile",
         "existing_prerelease": bool(existing_prerelease),
         "should_promote": bool(existing_prerelease) and gate_ready,
+        "should_update_notes": should_update_notes,
         "missing_assets": missing_assets,
         "verified_existing": verified_existing,
+        "updated_body": updated_body,
     }
 
 
@@ -130,6 +116,26 @@ def run_self_test() -> int:
         a_file.write_bytes(a_bytes)
         b_file.write_bytes(b_bytes)
         a_sha = hashlib.sha256(a_bytes).hexdigest()
+        valid_gate = {
+            "version": "0.4.0",
+            "tag": "v0.4.0",
+            "commit_sha": "a" * 40,
+            "receipt_manifest": "eval/published/release_gates/v0.4.0.json",
+            "ready": True,
+            "errors": [],
+            "gates": {
+                "cuda": {
+                    "device": "NVIDIA GeForce RTX 4090",
+                    "receipt_ref": "eval/published/v0.4.0-cuda.json",
+                },
+                "metal": {
+                    "device": "Apple M4 Max",
+                    "shader_manifest_sha256": "c" * 64,
+                    "receipt_ref": "eval/published/v0.4.0-metal.json",
+                },
+            },
+        }
+        receipt_pin = "b" * 40
 
         # 1. Existing non-prerelease with gate_ready=False MUST fail closed.
         try:
@@ -140,10 +146,11 @@ def run_self_test() -> int:
         except ValueError as exc:
             assert "promoted non-prerelease" in str(exc)
 
-        # 2. Matching API digest skips upload; missing asset is queued; prerelease + gate_ready promotes.
+        # 2. Matching API digest skips upload; missing asset queued; prerelease + gate promotes.
         plan = reconcile_existing_release(
             {
                 "prerelease": True,
+                "body": "Intro notes.\n\n### Device gate receipts (ADR-0005 / ADR-0007)\n\nPENDING\n",
                 "assets": [
                     {
                         "name": "a.tar.gz",
@@ -155,12 +162,46 @@ def run_self_test() -> int:
             },
             [a_file, b_file],
             gate_ready=True,
+            gate_doc=valid_gate,
+            commit_sha="a" * 40,
+            receipt_sha=receipt_pin,
         )
         assert plan["missing_assets"] == [str(b_file)]
         assert plan["verified_existing"] == ["a.tar.gz"]
         assert plan["should_promote"] is True
+        assert plan["should_update_notes"] is True
+        assert "Intro notes." in plan["updated_body"]
+        assert f"/blob/{receipt_pin}/eval/published/v0.4.0-cuda.json" in plan["updated_body"]
+        assert "PENDING" not in plan["updated_body"]
 
-        # 3. Null API digest fetches remote bytes: matching bytes skip upload; mismatched bytes fail closed.
+        # 3. Existing STABLE release (prerelease=False) with PENDING notes MUST still refresh notes!
+        plan_stable = reconcile_existing_release(
+            {
+                "prerelease": False,
+                "body": "PENDING",
+                "assets": [
+                    {
+                        "name": "a.tar.gz",
+                        "state": "uploaded",
+                        "size": len(a_bytes),
+                        "digest": f"sha256:{a_sha}",
+                    }
+                ],
+            },
+            [a_file],
+            gate_ready=True,
+            gate_doc=valid_gate,
+            commit_sha="a" * 40,
+            receipt_sha=receipt_pin,
+        )
+        assert plan_stable["should_promote"] is False
+        assert plan_stable["should_update_notes"] is True
+        assert (
+            f"/blob/{receipt_pin}/eval/published/v0.4.0-metal.json" in plan_stable["updated_body"]
+        )
+        assert "PENDING" not in plan_stable["updated_body"]
+
+        # 4. Null API digest fetches remote bytes: matching passes; mismatch & HTTP failure fail closed.
         plan_null_ok = reconcile_existing_release(
             {
                 "prerelease": True,
@@ -180,50 +221,31 @@ def run_self_test() -> int:
         )
         assert plan_null_ok["missing_assets"] == [] and plan_null_ok["should_promote"] is False
 
-        try:
-            reconcile_existing_release(
-                {
-                    "prerelease": True,
-                    "assets": [
-                        {
-                            "name": "a.tar.gz",
-                            "state": "uploaded",
-                            "size": len(a_bytes),
-                            "digest": None,
-                            "browser_download_url": "https://example.invalid/a.tar.gz",
-                        }
-                    ],
-                },
-                [a_file],
-                gate_ready=False,
-                fetch_bytes=lambda _u, _h, _t: (200, b"tampered-remote"),
-            )
-            raise AssertionError("expected mismatch failure on null digest fallback")
-        except ValueError as exc:
-            assert "mismatched SHA-256" in str(exc)
-
-        # 4. Null API digest with HTTP download failure MUST fail closed (never clobber).
-        try:
-            reconcile_existing_release(
-                {
-                    "prerelease": True,
-                    "assets": [
-                        {
-                            "name": "a.tar.gz",
-                            "state": "uploaded",
-                            "size": len(a_bytes),
-                            "digest": None,
-                            "browser_download_url": "https://example.invalid/a.tar.gz",
-                        }
-                    ],
-                },
-                [a_file],
-                gate_ready=False,
-                fetch_bytes=lambda _u, _h, _t: (502, b""),
-            )
-            raise AssertionError("expected download failure on null digest")
-        except ValueError as exc:
-            assert "failed to fetch remote asset" in str(exc)
+        for label, ret, needle in (
+            ("mismatch", (200, b"tampered-remote"), "mismatched SHA-256"),
+            ("http-502", (502, b""), "failed to fetch remote asset"),
+        ):
+            try:
+                reconcile_existing_release(
+                    {
+                        "prerelease": True,
+                        "assets": [
+                            {
+                                "name": "a.tar.gz",
+                                "state": "uploaded",
+                                "size": len(a_bytes),
+                                "digest": None,
+                                "browser_download_url": "https://example.invalid/a.tar.gz",
+                            }
+                        ],
+                    },
+                    [a_file],
+                    gate_ready=False,
+                    fetch_bytes=lambda _u, _h, _t, r=ret: r,
+                )
+                raise AssertionError(f"expected failure for {label}")
+            except ValueError as exc:
+                assert needle in str(exc), exc
 
         # 5. Starter / zero-byte asset MUST fail closed.
         try:
@@ -239,15 +261,103 @@ def run_self_test() -> int:
         except ValueError as exc:
             assert "incomplete" in str(exc)
 
-    print("[reconcile-release-assets] ok: 5/5 synthetic safety cases passed")
+        # 6. Promotion-only mode verifies original release assets WITHOUT rebuilding local archives.
+        req_assets = sorted(release_asset_names("0.4.0"))
+        asset_blobs = {n: f"orig-bytes-{n}".encode() for n in req_assets if n != "SHA256SUMS.txt"}
+        sums_bytes = (
+            "\n".join(
+                f"{hashlib.sha256(asset_blobs[n]).hexdigest()}  {n}" for n in sorted(asset_blobs)
+            )
+            + "\n"
+        ).encode("utf-8")
+        sums_sha = hashlib.sha256(sums_bytes).hexdigest()
+        release_040 = {
+            "tag_name": "v0.4.0",
+            "draft": False,
+            "prerelease": True,
+            "body": "Release notes header.\n\n### Device gate receipts (ADR-0005 / ADR-0007)\n\nPENDING\n",
+            "assets": [
+                {
+                    "name": "SHA256SUMS.txt",
+                    "state": "uploaded",
+                    "size": len(sums_bytes),
+                    "digest": f"sha256:{sums_sha}",
+                    "browser_download_url": "https://example.invalid/SHA256SUMS.txt",
+                },
+                *[
+                    {
+                        "name": n,
+                        "state": "uploaded",
+                        "size": len(asset_blobs[n]),
+                        # Leave one archive digest null to exercise byte-verification fallback!
+                        "digest": (
+                            None
+                            if n.endswith("gnu-cuda12.tar.gz")
+                            else f"sha256:{hashlib.sha256(asset_blobs[n]).hexdigest()}"
+                        ),
+                        "browser_download_url": f"https://example.invalid/{n}",
+                    }
+                    for n in sorted(asset_blobs)
+                ],
+            ],
+        }
+
+        def _promo_fetch(url: str, _h: dict[str, str], _t: float) -> tuple[int, bytes]:
+            fname = url.rsplit("/", 1)[-1]
+            if fname == "SHA256SUMS.txt":
+                return 200, sums_bytes
+            if fname in asset_blobs:
+                return 200, asset_blobs[fname]
+            return 404, b""
+
+        promo = verify_existing_release_for_promotion(
+            release_040,
+            "0.4.0",
+            valid_gate,
+            repo="erallm/erallm",
+            commit_sha="a" * 40,
+            receipt_sha=receipt_pin,
+            fetch_bytes=_promo_fetch,
+        )
+        assert promo["should_promote"] is True and promo["should_update_notes"] is True
+        assert len(promo["verified_assets"]) == len(req_assets)
+        assert "Release notes header." in promo["updated_body"]
+        assert f"/blob/{receipt_pin}/eval/published/v0.4.0-cuda.json" in promo["updated_body"]
+
+        # Promotion fails closed when null-digest archive download fails (404).
+        try:
+            verify_existing_release_for_promotion(
+                release_040,
+                "0.4.0",
+                valid_gate,
+                repo="erallm/erallm",
+                commit_sha="a" * 40,
+                receipt_sha=receipt_pin,
+                fetch_bytes=lambda u, _h, _t: (
+                    (200, sums_bytes) if u.endswith("SHA256SUMS.txt") else (404, b"")
+                ),
+            )
+            raise AssertionError("expected promotion failure on missing null-digest archive bytes")
+        except ValueError as exc:
+            assert "failed to fetch remote asset" in str(exc)
+
+    print("[reconcile-release-assets] ok: 7/7 synthetic reconciliation & promotion cases passed")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Safe GitHub Release asset reconciliation")
+    p = argparse.ArgumentParser(description="Safe GitHub Release asset reconciliation & promotion")
     p.add_argument("--self-test", action="store_true")
+    p.add_argument("--mode", choices=("reconcile", "promote"), default="reconcile")
+    p.add_argument("--version", default="")
     p.add_argument("--release-json", type=Path, default=None)
+    p.add_argument("--gate-json", type=Path, default=None)
     p.add_argument("--gate-ready", choices=("true", "false"), default="false")
+    p.add_argument("--repo", default="erallm/erallm")
+    p.add_argument("--commit-sha", default="")
+    p.add_argument("--receipt-sha", default="")
+    p.add_argument("--expected-sums-sha256", default="")
+    p.add_argument("--notes-out", type=Path, default=None)
     p.add_argument("--assets", nargs="*", default=[])
     args = p.parse_args(argv)
     if args.self_test:
@@ -256,17 +366,43 @@ def main(argv: list[str] | None = None) -> int:
         print("error: --release-json is required", file=sys.stderr)
         return 2
     payload = json.loads(args.release_json.read_text(encoding="utf-8"))
+    gate_doc = json.loads(args.gate_json.read_text(encoding="utf-8")) if args.gate_json else None
+    gate_ready = (
+        bool(gate_doc.get("ready")) if gate_doc is not None else (args.gate_ready == "true")
+    )
     try:
-        plan = reconcile_existing_release(
-            payload,
-            [Path(a) for a in args.assets],
-            gate_ready=(args.gate_ready == "true"),
-            token=os.environ.get("GH_TOKEN", ""),
-        )
+        if args.mode == "promote":
+            if not args.version or gate_doc is None:
+                raise ValueError("--version and --gate-json are required for --mode promote")
+            plan = verify_existing_release_for_promotion(
+                payload,
+                args.version,
+                gate_doc,
+                repo=args.repo,
+                commit_sha=args.commit_sha or str(gate_doc.get("commit_sha") or ""),
+                receipt_sha=args.receipt_sha,
+                token=os.environ.get("GH_TOKEN", ""),
+                expected_sums_sha256=args.expected_sums_sha256,
+            )
+        else:
+            plan = reconcile_existing_release(
+                payload,
+                [Path(a) for a in args.assets],
+                gate_ready=gate_ready,
+                gate_doc=gate_doc,
+                repo=args.repo,
+                commit_sha=args.commit_sha,
+                receipt_sha=args.receipt_sha,
+                token=os.environ.get("GH_TOKEN", ""),
+            )
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(plan, indent=2))
+    if args.notes_out is not None and plan.get("should_update_notes"):
+        args.notes_out.parent.mkdir(parents=True, exist_ok=True)
+        args.notes_out.write_text(str(plan["updated_body"]), encoding="utf-8")
+    summary = {k: v for k, v in plan.items() if k != "updated_body"}
+    print(json.dumps(summary, indent=2))
     return 0
 
 

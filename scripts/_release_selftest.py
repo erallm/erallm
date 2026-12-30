@@ -27,7 +27,11 @@ def _seed_surface_files(
             f"| Public launch v0.1.0: GitHub | Done |\n"
             f"| `crates.io` / `PyPI` packages & `v{ver}` prebuilt binaries | Done |\n"
         ),
-        "website/src/data/metrics.ts": f'export const VERSION = "v{ver}";\n',
+        "website/src/data/metrics.ts": (
+            f'export const VERSION = "v{ver}";\n'
+            'export const RELEASE_PLATFORMS = "macOS Metal, Linux nocuda, and Windows x64 CUDA/nocuda";\n'
+            'export const RTX4090_MEASURED = { version: "v0.3.0", git: "93ac691" } as const;\n'
+        ),
         "website/public/llms.txt": (
             f"> EraLLM runtime. v{ver} is live on GitHub Releases "
             "(prebuilt macOS Metal, Linux nocuda, and Windows x64 CUDA/nocuda archives), crates.io.\n"

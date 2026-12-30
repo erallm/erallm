@@ -28,6 +28,11 @@ Single source of truth for the release version is `workspace.package.version` in
    - `.github/workflows/release-rust.yml` publishes all 8 crates to crates.io in L0 -> L3 order via OIDC.
    - `.github/workflows/release-python.yml` publishes all 4 Python packages to PyPI via OIDC + PEP 740 attestations (or TestPyPI for `vX.Y.Z-rc.N` rehearsal tags).
    - `.github/workflows/release-binaries.yml` builds, unpack-verifies on toolkit-free runners, attests via SLSA build provenance, and attaches macOS Metal, Linux x86_64 CUDA 12 (+ companion cuBLAS runtime), Linux `-nocuda` (`x86_64`/`aarch64`), and Windows x64 CUDA 12 (+ companion cuBLAS runtime) / `-nocuda` archives, `erallm-vX.Y.Z-sbom.cdx.json`, and `SHA256SUMS.txt` to the GitHub Release (keeping the release in pre-release status if ADR-0005 / ADR-0007 device gate receipts in `eval/published/release_gates/vX.Y.Z.json` are missing).
+   - Once post-tag RTX 4090 (CUDA) and Apple Silicon (Metal) device gate receipts merge to `main`, promote the existing pre-release (or refresh receipt links on an existing stable release) **without rebuilding or clobbering archives** by dispatching the promotion-only job:
+     ```bash
+     gh workflow run release-binaries.yml --ref main -f action=promote -f tag=vX.Y.Z
+     ```
+     This job checks out `main` (for receipts) and `refs/tags/vX.Y.Z` (for frozen `MSL_MANIFEST.sha256` and commit SHA), verifies `SHA256SUMS.txt` SLSA provenance and every uploaded asset SHA-256, updates only the managed receipt section pinned to the verified receipt commit SHA, and promotes the release out of pre-release status.
    - `.github/workflows/release-containers.yml` builds, smoke-tests, pushes, and attests OCI images at `ghcr.io/erallm/erallm`.
    - `.github/workflows/site.yml` builds, verifies, and deploys `erallm.dev` to Cloudflare Pages.
 5. Complete the **External Surface Completion Checklist** below, including `python3 scripts/release.py verify-live`.
@@ -114,7 +119,7 @@ Active release workflows under `.github/workflows/` are validated by `scripts/hy
 
 - `.github/workflows/release-python.yml`: 4 Python packages (`erallm-format`, `erallm-quant`, `erallm-eval`, `erallm`) to TestPyPI on `vX.Y.Z-rc.N` and PyPI on `vX.Y.Z` via OIDC + PEP 740 attestations.
 - `.github/workflows/release-rust.yml`: 8 Rust crates in L0 -> L3 order to crates.io on stable `vX.Y.Z` tags via OIDC Trusted Publishing.
-- `.github/workflows/release-binaries.yml`: macOS Metal, Linux x86_64 CUDA 12 (+ runtime), Linux `-nocuda` (`x86_64`/`aarch64`), Windows x64 CUDA 12 (+ runtime) / `-nocuda` archives, CycloneDX 1.5 SBOM, `SHA256SUMS.txt`, and SLSA provenance attestations attached to GitHub Releases on `push` tags `vX.Y.Z` (never on `workflow_dispatch`).
+- `.github/workflows/release-binaries.yml`: macOS Metal, Linux x86_64 CUDA 12 (+ runtime), Linux `-nocuda` (`x86_64`/`aarch64`), Windows x64 CUDA 12 (+ runtime) / `-nocuda` archives, CycloneDX 1.5 SBOM, `SHA256SUMS.txt`, and SLSA provenance attestations attached to GitHub Releases on `push` tags `vX.Y.Z`; `workflow_dispatch` defaults to `action=dry-run` (never publishes) and offers `action=promote` (`tag=vX.Y.Z`) to verify original assets, SLSA provenance, and post-tag device receipts without rebuilding.
 - `.github/workflows/release-containers.yml`: builds, smoke-tests, pushes, and attests OCI container images to `ghcr.io/erallm/erallm` on `push` tags `vX.Y.Z`.
 - `.github/workflows/security-audit.yml`: weekly scheduled `cargo-deny`, Python `pip-audit`, SBOM/manifest self-tests, and local link audit.
 - `.github/workflows/site.yml`: static build, `site-commands`, `site-content`, CSP/host-path gate, and Cloudflare Pages deploy.

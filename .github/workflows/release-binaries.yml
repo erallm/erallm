@@ -2,8 +2,11 @@
 # checksums to GitHub Releases using 100% GitHub-hosted 0-GPU runners (ADR-0005).
 # - `push` tag `vX.Y.Z`: validates lockstep version, builds Unix/Linux-CUDA/Windows archives,
 #   unpacks and smoke-tests every final archive on clean runners, attests provenance, and publishes.
-# - `workflow_dispatch`: runs preflight, target builds, and clean-runner unpack verification only
-#   (never publishes a GitHub Release even if dispatched on a tag).
+# - `workflow_dispatch` (action=dry-run, default): runs preflight, target builds, and clean-runner
+#   unpack verification only (never publishes a GitHub Release even if dispatched on a tag).
+# - `workflow_dispatch` (action=promote, tag=vX.Y.Z): promotion-only path after post-tag ADR-0005 /
+#   ADR-0007 device receipts land on `main`; verifies original uploaded assets, checksums, and SLSA
+#   provenance without rebuilding archives, updates the managed receipt section, and promotes.
 name: Release Binaries
 
 on:
@@ -11,12 +14,25 @@ on:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
+    inputs:
+      action:
+        description: "Workflow mode: dry-run (build + unpack verify only) or promote (promote existing release after receipts land)"
+        type: choice
+        default: dry-run
+        options:
+          - dry-run
+          - promote
+      tag:
+        description: "Existing release tag to promote (required when action=promote, e.g. v0.4.0)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-binaries-${{ github.ref }}
+  group: release-binaries-${{ github.ref }}-${{ inputs.action || 'push' }}-${{ inputs.tag || '' }}
   cancel-in-progress: false
 
 env:
@@ -27,6 +43,7 @@ env:
 jobs:
   preflight:
     name: preflight (lockstep version & tag guard)
+    if: github.event_name == 'push' || inputs.action != 'promote'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -616,36 +633,26 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
+          RECEIPT_SHA="$(git -C .receipt-main rev-parse HEAD)"
           gate_ready="false"
-          if python3 scripts/release.py check-gates --repo .receipt-main --version "${VERSION}" --sha "${COMMIT_SHA}" --json > dist/device-gate.json; then
+          if python3 scripts/release.py check-gates \
+              --repo .receipt-main \
+              --tag-repo . \
+              --version "${VERSION}" \
+              --sha "${COMMIT_SHA}" \
+              --receipt-sha "${RECEIPT_SHA}" \
+              --json > dist/device-gate.json; then
             gate_ready="true"
           fi
           prerelease_args=()
           if [[ "$gate_ready" != "true" ]]; then
             prerelease_args=(--prerelease)
           fi
-          gate_status="$(python3 - dist/device-gate.json "${GITHUB_REPOSITORY}" "${COMMIT_SHA}" <<'PY'
+          gate_block="$(PYTHONPATH=scripts python3 - dist/device-gate.json "${GITHUB_REPOSITORY}" "${COMMIT_SHA}" "${RECEIPT_SHA}" <<'PY'
           import json, sys
+          from release_integrity import render_device_gate_block
           doc = json.loads(open(sys.argv[1], encoding="utf-8").read())
-          repo, sha = sys.argv[2], sys.argv[3]
-          if doc.get("ready"):
-              c = doc["gates"]["cuda"]
-              m = doc["gates"]["metal"]
-              c_url = f"https://github.com/{repo}/blob/main/{c['receipt_ref']}"
-              m_url = f"https://github.com/{repo}/blob/main/{m['receipt_ref']}"
-              print(
-                  f"VERIFIED for `{sha}` (manifest `{doc['receipt_manifest']}` on `main`): "
-                  f"CUDA ({c['device']}): [{c['receipt_ref']}]({c_url}); "
-                  f"Metal ({m['device']}, 0-ULP shader manifest `{m['shader_manifest_sha256'][:12]}`): "
-                  f"[{m['receipt_ref']}]({m_url})."
-              )
-          else:
-              reasons = "; ".join(doc.get("errors", [])[:3]) or "receipt manifest missing"
-              print(
-                  f"PENDING: Published as a GitHub pre-release because verified CUDA + Metal device gate "
-                  f"receipts (`eval/published/release_gates/v{doc['version']}.json` on `main`) are not yet "
-                  f"verified for `{sha}` ({reasons}; ADR-0005 / ADR-0007)."
-              )
+          print(render_device_gate_block(doc, repo=sys.argv[2], commit_sha=sys.argv[3], receipt_sha=sys.argv[4]))
           PY
           )"
 
@@ -655,10 +662,10 @@ jobs:
           | Asset | Platform | Included backends |
           |---|---|---|
           | \`erallm-v${VERSION}-aarch64-apple-darwin.tar.gz\` | macOS Apple Silicon (arm64) | Metal, mock |
-          | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12.tar.gz\` | Linux x86_64 NVIDIA CUDA 12.8 (\`sm_80/86/89/90/100/120\` + \`compute_120\` PTX) | CUDA, mock |
+          | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12.tar.gz\` | Linux x86_64 (glibc >= 2.39 / Ubuntu 24.04+) NVIDIA CUDA 12.8 (\`sm_80/86/89/90/100/120\` + \`compute_120\` PTX) | CUDA, mock |
           | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12-runtime.tar.gz\` | Companion Linux cuBLAS 12.8 libraries (for systems without CUDA 12 Toolkit) | \`libcublas.so.12\`, \`libcublasLt.so.12\` |
-          | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-nocuda.tar.gz\` | Linux x86_64 (0-GPU / check only) | mock (no CUDA) |
-          | \`erallm-v${VERSION}-aarch64-unknown-linux-gnu-nocuda.tar.gz\` | Linux aarch64 (0-GPU / check only) | mock (no CUDA) |
+          | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-nocuda.tar.gz\` | Linux x86_64 (glibc >= 2.39 / Ubuntu 24.04+, 0-GPU / check only) | mock (no CUDA) |
+          | \`erallm-v${VERSION}-aarch64-unknown-linux-gnu-nocuda.tar.gz\` | Linux aarch64 (glibc >= 2.39 / Ubuntu 24.04+, 0-GPU / check only) | mock (no CUDA) |
           | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12.zip\` | Windows x64 NVIDIA CUDA 12.8 (\`sm_80/86/89/90/100/120\` + \`compute_120\` PTX) | CUDA, mock |
           | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12-runtime.zip\` | Companion Windows cuBLAS 12.8 DLLs (for systems without CUDA 12 Toolkit) | \`cublas64_12.dll\`, \`cublasLt64_12.dll\` |
           | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-nocuda.zip\` | Windows x64 (0-GPU / check only) | mock (no CUDA) |
@@ -684,17 +691,20 @@ jobs:
           gh attestation verify erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12.tar.gz --repo erallm/erallm
           \`\`\`
 
-          ### Device gate receipts (ADR-0005 / ADR-0007)
-
-          ${gate_status}
+          ${gate_block}
           EOF
 
           assets=(dist/erallm-*.tar.gz dist/erallm-*.zip "dist/erallm-v${VERSION}-sbom.cdx.json" dist/SHA256SUMS.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > dist/existing-release.json
             python3 scripts/reconcile_release_assets.py \
+              --mode reconcile \
               --release-json dist/existing-release.json \
-              --gate-ready "${gate_ready}" \
+              --gate-json dist/device-gate.json \
+              --repo "${GITHUB_REPOSITORY}" \
+              --commit-sha "${COMMIT_SHA}" \
+              --receipt-sha "${RECEIPT_SHA}" \
+              --notes-out dist/UPDATED_NOTES.md \
               --assets "${assets[@]}" > dist/reconcile-plan.json
             mapfile -t missing_assets < <(python3 -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["missing_assets"]))' dist/reconcile-plan.json)
             if [[ "${#missing_assets[@]}" -gt 0 && -n "${missing_assets[0]}" ]]; then
@@ -703,8 +713,16 @@ jobs:
               echo "[publish] All ${#assets[@]} release assets already uploaded with matching SHA-256; skipping upload."
             fi
             should_promote="$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1]))["should_promote"] else "false")' dist/reconcile-plan.json)"
+            should_update_notes="$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1]))["should_update_notes"] else "false")' dist/reconcile-plan.json)"
+            edit_args=()
             if [[ "$should_promote" == "true" ]]; then
-              gh release edit "$TAG" --prerelease=false --notes-file dist/RELEASE_NOTES.md
+              edit_args+=(--prerelease=false)
+            fi
+            if [[ "$should_update_notes" == "true" ]]; then
+              edit_args+=(--notes-file dist/UPDATED_NOTES.md)
+            fi
+            if [[ "${#edit_args[@]}" -gt 0 ]]; then
+              gh release edit "$TAG" "${edit_args[@]}"
             fi
           else
             gh release create "$TAG" "${assets[@]}" \
@@ -712,4 +730,92 @@ jobs:
               --notes-file dist/RELEASE_NOTES.md \
               --generate-notes \
               "${prerelease_args[@]}"
+          fi
+
+  promote-release:
+    name: promote existing GitHub Release (verify original assets & receipts without rebuild)
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'promote'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://github.com/${{ github.repository }}/releases/tag/${{ inputs.tag }}
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - name: Validate release tag input
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$INPUT_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "ERROR: inputs.tag must match vX.Y.Z (got '${INPUT_TAG}')" >&2
+            exit 1
+          fi
+          echo "tag=${INPUT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+      - name: Checkout trusted main branch for promotion scripts and post-tag receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
+      - name: Checkout frozen release tag for shader manifest and commit SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          path: .tag-checkout
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Verify post-tag receipts, original release assets, SLSA provenance, and promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          mkdir -p dist
+          TAG_SHA="$(git -C .tag-checkout rev-parse HEAD)"
+          RECEIPT_SHA="$(git -C .receipt-main rev-parse HEAD)"
+          python3 .receipt-main/scripts/release.py check-gates \
+            --repo .receipt-main \
+            --tag-repo .tag-checkout \
+            --version "${VERSION}" \
+            --sha "${TAG_SHA}" \
+            --receipt-sha "${RECEIPT_SHA}" \
+            --json > dist/device-gate.json
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > dist/existing-release.json
+          gh release download "$TAG" --pattern "SHA256SUMS.txt" --dir dist --clobber
+          gh attestation verify dist/SHA256SUMS.txt \
+            --repo "${GITHUB_REPOSITORY}" \
+            --source-ref "refs/tags/${TAG}" \
+            --source-digest "${TAG_SHA}" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release-binaries.yml"
+          sums_sha="$(sha256sum dist/SHA256SUMS.txt | awk '{print $1}')"
+          python3 .receipt-main/scripts/reconcile_release_assets.py \
+            --mode promote \
+            --version "${VERSION}" \
+            --release-json dist/existing-release.json \
+            --gate-json dist/device-gate.json \
+            --repo "${GITHUB_REPOSITORY}" \
+            --commit-sha "${TAG_SHA}" \
+            --receipt-sha "${RECEIPT_SHA}" \
+            --expected-sums-sha256 "${sums_sha}" \
+            --notes-out dist/UPDATED_NOTES.md > dist/promote-plan.json
+          cat dist/promote-plan.json
+          should_promote="$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1]))["should_promote"] else "false")' dist/promote-plan.json)"
+          should_update_notes="$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1]))["should_update_notes"] else "false")' dist/promote-plan.json)"
+          edit_args=()
+          if [[ "$should_promote" == "true" ]]; then
+            edit_args+=(--prerelease=false)
+          fi
+          if [[ "$should_update_notes" == "true" ]]; then
+            edit_args+=(--notes-file dist/UPDATED_NOTES.md)
+          fi
+          if [[ "${#edit_args[@]}" -gt 0 ]]; then
+            gh release edit "$TAG" "${edit_args[@]}"
+          else
+            echo "[promote-release] ${TAG} is already promoted with up-to-date verified receipt notes."
           fi

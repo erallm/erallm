@@ -1,0 +1,215 @@
+"""Synthetic self-tests for ADR-0005/0007 device gates, null-digest live verify, and platform surfaces."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from _release_surfaces import (
+    inspect_device_gate_receipts,
+    plan_surface_edits,
+    verify_device_gate_receipts,
+    verify_live_release,
+)
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_040: Any) -> None:
+    # Null archive digest MUST trigger download fallback (404 -> FAIL; matching bytes -> PASS).
+    def _null_cuda_404(url: str, timeout: float) -> tuple[int, str]:
+        st, body = ok_040(url, timeout)
+        if "api.github.com" in url:
+            payload = json.loads(body)
+            for a in payload["assets"]:
+                if a["name"].endswith("gnu-cuda12.tar.gz"):
+                    a["digest"] = None
+            return st, json.dumps(payload)
+        if url.endswith("gnu-cuda12.tar.gz"):
+            return 404, ""
+        return st, body
+
+    null_404_rec = verify_live_release("0.4.0", fetch_fn=_null_cuda_404)
+    assert null_404_rec["ok"] is False and any(
+        c["surface"] == "github-release" and not c["ok"] for c in null_404_rec["checks"]
+    ), null_404_rec["checks"]
+
+    # Null SHA256SUMS.txt digest MUST fail closed unless an independent digest is supplied.
+    def _null_sums_digest(url: str, timeout: float) -> tuple[int, str]:
+        st, body = ok_040(url, timeout)
+        if "api.github.com" in url:
+            payload = json.loads(body)
+            for a in payload["assets"]:
+                if a["name"] == "SHA256SUMS.txt":
+                    a["digest"] = None
+            return st, json.dumps(payload)
+        return st, body
+
+    null_sums_rec = verify_live_release("0.4.0", fetch_fn=_null_sums_digest)
+    assert null_sums_rec["ok"] is False and any(
+        c["surface"] == "github-release" and "lacks a trusted" in c["detail"]
+        for c in null_sums_rec["checks"]
+    ), null_sums_rec["checks"]
+
+    # ADR-0005 / ADR-0007 device gate receipt verifier & version-derived surface matrix.
+    with tempfile.TemporaryDirectory() as td:
+        groot = Path(td)
+        ok_g, errs_g = verify_device_gate_receipts(groot, "0.4.0")
+        assert not ok_g and errs_g
+        sha_ok = "a" * 40
+        msl_bytes = b"deadbeef  main.metal\n"
+        _write_text(
+            groot / "runtime/crates/erallm-metal/shaders/MSL_MANIFEST.sha256",
+            msl_bytes.decode("utf-8"),
+        )
+        msl_sha = hashlib.sha256(msl_bytes).hexdigest()
+        cuda_ref = "eval/published/results/v0.4.0-cuda.json"
+        metal_ref = "eval/published/results/v0.4.0-metal.json"
+        cuda_arch = {
+            "status": "pass",
+            "device": "NVIDIA GeForce RTX 4090",
+            "commit_sha": sha_ok,
+        }
+        metal_arch = {
+            "status": "pass",
+            "device": "Apple M4 Max",
+            "commit_sha": sha_ok,
+            "shader_manifest_zero_ulp": True,
+            "shader_manifest_sha256": msl_sha,
+        }
+        _write_text(groot / cuda_ref, json.dumps(cuda_arch))
+        _write_text(groot / metal_ref, json.dumps(metal_arch))
+        valid_receipt: dict[str, Any] = {
+            "version": "0.4.0",
+            "tag": "v0.4.0",
+            "commit_sha": sha_ok,
+            "gates": {
+                "cuda": {
+                    "status": "pass",
+                    "device": "NVIDIA GeForce RTX 4090",
+                    "receipt_ref": cuda_ref,
+                },
+                "metal": {
+                    "status": "pass",
+                    "device": "Apple M4 Max",
+                    "shader_manifest_zero_ulp": True,
+                    "shader_manifest_sha256": msl_sha,
+                    "receipt_ref": metal_ref,
+                },
+            },
+        }
+        receipt_file = groot / "eval/published/release_gates/v0.4.0.json"
+        _write_text(receipt_file, json.dumps(valid_receipt))
+        assert verify_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok) == (True, [])
+        info = inspect_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
+        assert info["ready"] is True and info["gates"]["metal"]["shader_manifest_sha256"] == msl_sha
+        assert not verify_device_gate_receipts(groot, "0.4.0", expected_sha="b" * 40)[0]
+
+        for mutate_name, bad_doc in (
+            (
+                "cpu-cuda",
+                {
+                    **valid_receipt,
+                    "gates": {
+                        **valid_receipt["gates"],
+                        "cuda": {**valid_receipt["gates"]["cuda"], "device": "CPU"},
+                    },
+                },
+            ),
+            (
+                "h100-cuda",
+                {
+                    **valid_receipt,
+                    "gates": {
+                        **valid_receipt["gates"],
+                        "cuda": {**valid_receipt["gates"]["cuda"], "device": "NVIDIA H100"},
+                    },
+                },
+            ),
+            (
+                "cpu-metal",
+                {
+                    **valid_receipt,
+                    "gates": {
+                        **valid_receipt["gates"],
+                        "metal": {**valid_receipt["gates"]["metal"], "device": "CPU"},
+                    },
+                },
+            ),
+            (
+                "missing-ref",
+                {
+                    **valid_receipt,
+                    "gates": {
+                        **valid_receipt["gates"],
+                        "cuda": {
+                            **valid_receipt["gates"]["cuda"],
+                            "receipt_ref": "eval/published/missing.json",
+                        },
+                    },
+                },
+            ),
+            (
+                "escape-ref",
+                {
+                    **valid_receipt,
+                    "gates": {
+                        **valid_receipt["gates"],
+                        "metal": {**valid_receipt["gates"]["metal"], "receipt_ref": "../README.md"},
+                    },
+                },
+            ),
+            (
+                "wrong-msl-sha",
+                {
+                    **valid_receipt,
+                    "gates": {
+                        **valid_receipt["gates"],
+                        "metal": {
+                            **valid_receipt["gates"]["metal"],
+                            "shader_manifest_sha256": "1" * 64,
+                        },
+                    },
+                },
+            ),
+        ):
+            _write_text(receipt_file, json.dumps(bad_doc))
+            ok_bad, errs_bad = verify_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
+            assert not ok_bad and errs_bad, f"expected device gate rejection for {mutate_name}"
+
+        # Archived receipt with status=fail MUST be rejected even when summary says status=pass.
+        _write_text(receipt_file, json.dumps(valid_receipt))
+        _write_text(groot / cuda_ref, json.dumps({**cuda_arch, "status": "fail"}))
+        assert not verify_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)[0]
+        _write_text(groot / cuda_ref, json.dumps(cuda_arch))
+        _write_text(groot / metal_ref, json.dumps({**metal_arch, "status": "fail"}))
+        assert not verify_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)[0]
+        _write_text(groot / metal_ref, json.dumps(metal_arch))
+
+        # Surface rules derive Linux CUDA platform claims across README, llms.txt, AND metrics.ts.
+        sroot = groot / "surf"
+        for rel, body in base_seed.items():
+            _write_text(sroot / rel, body)
+        ed_030 = plan_surface_edits(sroot, rel_mod.SemVer(0, 3, 0))
+        assert "land in the next release" in ed_030[sroot / "README.md"]
+        assert "Linux nocuda" in ed_030[sroot / "website/public/llms.txt"]
+        assert (
+            'RELEASE_PLATFORMS = "macOS Metal, Linux nocuda, and Windows x64 CUDA/nocuda"'
+            in ed_030[sroot / "website/src/data/metrics.ts"]
+        )
+        ed_040 = plan_surface_edits(sroot, rel_mod.SemVer(0, 4, 0))
+        assert "Linux x86_64 CUDA 12/`-nocuda`" in ed_040[sroot / "README.md"]
+        assert "land in the next release" not in ed_040[sroot / "README.md"]
+        assert "Linux x86_64 CUDA 12/nocuda" in ed_040[sroot / "website/public/llms.txt"]
+        assert "CycloneDX SBOM" in ed_040[sroot / "website/public/llms.txt"]
+        assert "Linux x86_64 CUDA 12/nocuda" in ed_040[sroot / "website/src/data/metrics.ts"]
+        assert (
+            'RTX4090_MEASURED = { version: "v0.3.0", git: "93ac691" }'
+            in ed_040[sroot / "website/src/data/metrics.ts"]
+        )

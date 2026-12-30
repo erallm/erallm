@@ -12,14 +12,12 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from _release_integrity_selftest import test_integrity_and_device_gates
 from _release_pr_prep import LOCK_UV_PACKAGES, _check_lockfile_versions
 from _release_surfaces import (
     LIVE_CRATES,
     LIVE_PYPI_PACKAGES,
-    inspect_device_gate_receipts,
-    plan_surface_edits,
     release_asset_names,
-    verify_device_gate_receipts,
     verify_live_release,
 )
 
@@ -524,118 +522,8 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
             c["surface"] == "github-release" and req_040 in c["detail"] for c in miss_040["checks"]
         )
 
-    # 6. ADR-0005 / ADR-0007 device gate receipt verifier & version-derived surface matrix.
-    with tempfile.TemporaryDirectory() as td:
-        groot = Path(td)
-        ok_g, errs_g = verify_device_gate_receipts(groot, "0.4.0")
-        assert not ok_g and errs_g
-        sha_ok = "a" * 40
-        msl_sha = "1" * 64
-        cuda_ref = "eval/published/results/v0.4.0-cuda.json"
-        metal_ref = "eval/published/results/v0.4.0-metal.json"
-        _write_text(groot / cuda_ref, '{"ok": true}\n')
-        _write_text(groot / metal_ref, '{"ok": true}\n')
-        valid_receipt: dict[str, Any] = {
-            "version": "0.4.0",
-            "tag": "v0.4.0",
-            "commit_sha": sha_ok,
-            "gates": {
-                "cuda": {
-                    "status": "pass",
-                    "device": "NVIDIA GeForce RTX 4090",
-                    "receipt_ref": cuda_ref,
-                },
-                "metal": {
-                    "status": "pass",
-                    "device": "Apple M3 Max",
-                    "shader_manifest_zero_ulp": True,
-                    "shader_manifest_sha256": msl_sha,
-                    "receipt_ref": metal_ref,
-                },
-            },
-        }
-        receipt_file = groot / "eval/published/release_gates/v0.4.0.json"
-        _write_text(receipt_file, json.dumps(valid_receipt))
-        assert verify_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok) == (True, [])
-        info = inspect_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
-        assert info["ready"] is True and info["gates"]["metal"]["shader_manifest_sha256"] == msl_sha
-        assert not verify_device_gate_receipts(groot, "0.4.0", expected_sha="b" * 40)[0]
-
-        # Negative cases: fake CPU devices, missing/escaping receipt_ref, missing shader_manifest_sha256.
-        for mutate_name, bad_doc in (
-            (
-                "cpu-cuda",
-                {
-                    **valid_receipt,
-                    "gates": {
-                        **valid_receipt["gates"],
-                        "cuda": {**valid_receipt["gates"]["cuda"], "device": "CPU"},
-                    },
-                },
-            ),
-            (
-                "cpu-metal",
-                {
-                    **valid_receipt,
-                    "gates": {
-                        **valid_receipt["gates"],
-                        "metal": {**valid_receipt["gates"]["metal"], "device": "CPU"},
-                    },
-                },
-            ),
-            (
-                "missing-ref",
-                {
-                    **valid_receipt,
-                    "gates": {
-                        **valid_receipt["gates"],
-                        "cuda": {
-                            **valid_receipt["gates"]["cuda"],
-                            "receipt_ref": "eval/published/missing.json",
-                        },
-                    },
-                },
-            ),
-            (
-                "escape-ref",
-                {
-                    **valid_receipt,
-                    "gates": {
-                        **valid_receipt["gates"],
-                        "metal": {**valid_receipt["gates"]["metal"], "receipt_ref": "../README.md"},
-                    },
-                },
-            ),
-            (
-                "bad-msl-sha",
-                {
-                    **valid_receipt,
-                    "gates": {
-                        **valid_receipt["gates"],
-                        "metal": {
-                            **valid_receipt["gates"]["metal"],
-                            "shader_manifest_sha256": "short",
-                        },
-                    },
-                },
-            ),
-        ):
-            _write_text(receipt_file, json.dumps(bad_doc))
-            ok_bad, errs_bad = verify_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
-            assert not ok_bad and errs_bad, f"expected device gate rejection for {mutate_name}"
-
-        # Surface rules derive Linux CUDA platform claims from version (> 0.3.0 vs <= 0.3.0).
-        sroot = groot / "surf"
-        for rel, body in base_seed.items():
-            _write_text(sroot / rel, body)
-        ed_030 = plan_surface_edits(sroot, rel_mod.SemVer(0, 3, 0))
-        assert "land in the next release" in ed_030[sroot / "README.md"]
-        assert "Linux nocuda" in ed_030[sroot / "website/public/llms.txt"]
-        ed_040 = plan_surface_edits(sroot, rel_mod.SemVer(0, 4, 0))
-        assert "Linux x86_64 CUDA 12/`-nocuda`" in ed_040[sroot / "README.md"]
-        assert "land in the next release" not in ed_040[sroot / "README.md"]
-        assert "Linux x86_64 CUDA 12/nocuda" in ed_040[sroot / "website/public/llms.txt"]
-        assert "CycloneDX SBOM" in ed_040[sroot / "website/public/llms.txt"]
+    # 6. Null-digest live verify, ADR-0005/0007 device gate receipts, and versioned platform surfaces.
+    test_integrity_and_device_gates(rel_mod, base_seed, ok_040)
 
     # Missing any Windows ZIP asset MUST fail github-release.
     for omitted in (

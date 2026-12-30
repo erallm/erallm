@@ -63,6 +63,10 @@ export const HF_COLLECTION = "https://huggingface.co/collections/erallm-dev/qwen
 export const REPO = "https://github.com/erallm/erallm";
 /** Current published release tag across GitHub Releases, crates.io and PyPI. */
 export const VERSION = "v0.3.0";
+/** Prebuilt binary platforms shipped by VERSION on GitHub Releases (managed by scripts/release.py prepare). */
+export const RELEASE_PLATFORMS = "macOS Metal, Linux nocuda, and Windows x64 CUDA/nocuda";
+/** Runtime release and commit that produced the published RTX 4090 benchmark table in eval/published/metrics.json. */
+export const RTX4090_MEASURED = { version: "v0.3.0", git: "93ac691" } as const;
 export const RELEASE_URL = `${REPO}/releases/tag/${VERSION}`;
 export const CRATES_URL = "https://crates.io/crates/erallm";
 export const PYPI_URL = "https://pypi.org/project/erallm/";

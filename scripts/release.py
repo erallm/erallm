@@ -693,7 +693,17 @@ def cmd_check_gates(args: argparse.Namespace) -> int:
         ver_s = str(SemVer.parse(args.version))
     except ValueError as exc:
         return _err(f"ERROR: {exc}", 2)
-    info = inspect_device_gate_receipts(root, ver_s, expected_sha=args.sha)
+    if args.tag_repo:
+        tag_root = Path(args.tag_repo).resolve()
+    elif (root / "runtime/crates/erallm-metal/shaders/MSL_MANIFEST.sha256").is_file():
+        tag_root = root
+    elif (Path.cwd() / "runtime/crates/erallm-metal/shaders/MSL_MANIFEST.sha256").is_file():
+        tag_root = Path.cwd().resolve()
+    else:
+        tag_root = root
+    info = inspect_device_gate_receipts(
+        root, ver_s, expected_sha=args.sha, tag_root=tag_root, receipt_sha=args.receipt_sha
+    )
     if args.json:
         print(json.dumps(info, indent=2))
     elif info["ready"]:
@@ -760,6 +770,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_gates.add_argument("--version", required=True)
     p_gates.add_argument("--sha", default="")
+    p_gates.add_argument("--tag-repo", default="")
+    p_gates.add_argument("--receipt-sha", default="")
     p_gates.add_argument("--json", action="store_true")
 
     def _run_st(_: argparse.Namespace) -> int:

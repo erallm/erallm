@@ -127,7 +127,7 @@ if (Test-Path -LiteralPath $StageDir) {
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
 $stagedNew = [System.Collections.Generic.List[string]]::new()
-$swapped = [System.Collections.Generic.List[hashtable]]::new()
+$records = [System.Collections.Generic.List[hashtable]]::new()
 $commitDone = $false
 
 try {
@@ -175,25 +175,54 @@ try {
         Bak  = (Join-Path $AbsInstallDir ".erallm.exe.bak.$PID")
     })
 
+    # Phase 0: verify startup in isolated staged layout (exe + sibling DLLs) BEFORE touching live files.
+    $verifyDir = Join-Path $StageDir "verify"
+    New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
+    foreach ($item in $installPlan) {
+        Copy-Item -LiteralPath $item.Src -Destination (Join-Path $verifyDir (Split-Path -Leaf $item.Dest)) -Force
+    }
+    $verifyExe = Join-Path $verifyDir "erallm.exe"
+    $verifyOut = & $verifyExe --version 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $buildCmd = if ($UseCuda) { "cargo install --locked erallm --features cuda" } else { "cargo install --locked erallm" }
+        throw "Staged binary failed startup verification ('erallm.exe --version', exit $LASTEXITCODE); prior installation (if any) was left untouched. Output: $($verifyOut -join ' '). Build from source instead: $buildCmd"
+    }
+
     # Phase 1: stage ALL replacement files before touching any live file.
     foreach ($item in $installPlan) {
         $stagedNew.Add($item.New)
         Copy-Item -LiteralPath $item.Src -Destination $item.New -Force
     }
 
-    # Phase 2: transactional swap with automatic rollback in finally if any move fails.
+    # Phase 2a: register recovery entries and snapshot existing live files BEFORE any mutation.
     foreach ($item in $installPlan) {
-        $hadBak = $false
-        if (Test-Path -LiteralPath $item.Dest) {
-            Move-Item -LiteralPath $item.Dest -Destination $item.Bak -Force
-            $hadBak = $true
+        $hadExisting = Test-Path -LiteralPath $item.Dest
+        $rec = @{
+            Dest        = $item.Dest
+            New         = $item.New
+            Bak         = $item.Bak
+            HadExisting = $hadExisting
+            Mutated     = $false
+            Restored    = $false
         }
-        $swapped.Add(@{ Dest = $item.Dest; Bak = $item.Bak; HadBak = $hadBak })
-        Move-Item -LiteralPath $item.New -Destination $item.Dest -Force
+        $records.Add($rec)
+        if ($hadExisting) {
+            Copy-Item -LiteralPath $item.Dest -Destination $item.Bak -Force
+        }
+    }
+
+    # Phase 2b: atomic replacement (File.Replace keeps live target present on disk).
+    foreach ($rec in $records) {
+        $rec.Mutated = $true
+        if ($rec.HadExisting -and (Test-Path -LiteralPath $rec.Dest)) {
+            [System.IO.File]::Replace($rec.New, $rec.Dest, $rec.Bak, $true)
+        } else {
+            Move-Item -LiteralPath $rec.New -Destination $rec.Dest -Force
+        }
     }
     $commitDone = $true
-    foreach ($rec in $swapped) {
-        if (Test-Path -LiteralPath $rec.Bak) {
+    foreach ($rec in $records) {
+        if ($rec.HadExisting -and (Test-Path -LiteralPath $rec.Bak)) {
             Remove-Item -LiteralPath $rec.Bak -Force -ErrorAction SilentlyContinue
         }
     }
@@ -215,12 +244,25 @@ try {
         Write-Host "[erallm-install] Companion CUDA 12 cuBLAS DLLs installed beside erallm.exe."
     }
 } finally {
-    if (-not $commitDone -and $swapped.Count -gt 0) {
-        for ($i = $swapped.Count - 1; $i -ge 0; $i--) {
-            $rec = $swapped[$i]
-            if ($rec.HadBak -and (Test-Path -LiteralPath $rec.Bak)) {
-                Move-Item -LiteralPath $rec.Bak -Destination $rec.Dest -Force -ErrorAction SilentlyContinue
-            } elseif (-not $rec.HadBak -and (Test-Path -LiteralPath $rec.Dest)) {
+    if (-not $commitDone -and $records.Count -gt 0) {
+        for ($i = $records.Count - 1; $i -ge 0; $i--) {
+            $rec = $records[$i]
+            if ($rec.HadExisting -and (Test-Path -LiteralPath $rec.Bak)) {
+                if ($rec.Mutated) {
+                    try {
+                        if (Test-Path -LiteralPath $rec.Dest) {
+                            [System.IO.File]::Replace($rec.Bak, $rec.Dest, $null, $true)
+                        } else {
+                            Move-Item -LiteralPath $rec.Bak -Destination $rec.Dest -Force
+                        }
+                        $rec.Restored = $true
+                    } catch {
+                        Write-Warning "[erallm-install] Failed to restore '$($rec.Dest)'; original backup preserved at '$($rec.Bak)': $($_.Exception.Message)"
+                    }
+                } elseif (Test-Path -LiteralPath $rec.Dest) {
+                    Remove-Item -LiteralPath $rec.Bak -Force -ErrorAction SilentlyContinue
+                }
+            } elseif (-not $rec.HadExisting -and $rec.Mutated -and (Test-Path -LiteralPath $rec.Dest)) {
                 Remove-Item -LiteralPath $rec.Dest -Force -ErrorAction SilentlyContinue
             }
         }
@@ -230,9 +272,11 @@ try {
             Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
         }
     }
-    foreach ($rec in $swapped) {
-        if (Test-Path -LiteralPath $rec.Bak) {
-            Remove-Item -LiteralPath $rec.Bak -Force -ErrorAction SilentlyContinue
+    if ($commitDone) {
+        foreach ($rec in $records) {
+            if ($rec.HadExisting -and (Test-Path -LiteralPath $rec.Bak)) {
+                Remove-Item -LiteralPath $rec.Bak -Force -ErrorAction SilentlyContinue
+            }
         }
     }
     if (Test-Path -LiteralPath $StageDir) {

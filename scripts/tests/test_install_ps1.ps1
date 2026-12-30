@@ -15,6 +15,41 @@ if (Test-Path -LiteralPath $WorkBase) {
 }
 New-Item -ItemType Directory -Force -Path $WorkBase | Out-Null
 
+function New-StubExe {
+    param([string]$OutPath, [string]$Message, [int]$ExitCode = 0)
+    $parent = Split-Path -Parent $OutPath
+    if (-not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    $escapedMsg = $Message.Replace('\', '\\').Replace('"', '\"')
+    $srcPath = Join-Path $WorkBase ("stub-" + [guid]::NewGuid().ToString("N") + ".cs")
+    $code = @"
+using System;
+public static class Program {
+    public static int Main(string[] args) {
+        if ($ExitCode == 0) {
+            Console.WriteLine("$escapedMsg");
+        } else {
+            Console.Error.WriteLine("$escapedMsg");
+        }
+        return $ExitCode;
+    }
+}
+"@
+    [System.IO.File]::WriteAllText($srcPath, $code, [System.Text.UTF8Encoding]::new($false))
+    $csc = @(
+        (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+        (Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe")
+    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $csc) {
+        throw "Windows .NET csc.exe not found to compile offline stub executable"
+    }
+    $out = & $csc /nologo /target:exe /optimize+ "/out:$OutPath" $srcPath 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $OutPath)) {
+        throw "csc.exe failed to build $OutPath : $($out -join ' ')"
+    }
+}
+
 function New-ZipFromMap {
     param([string]$ZipPath, [hashtable]$Files)
     $stage = Join-Path $WorkBase ("zipsrc-" + [guid]::NewGuid().ToString("N"))
@@ -26,7 +61,12 @@ function New-ZipFromMap {
             if (-not (Test-Path -LiteralPath $parent)) {
                 New-Item -ItemType Directory -Force -Path $parent | Out-Null
             }
-            [System.IO.File]::WriteAllText($dst, [string]$Files[$rel], [System.Text.UTF8Encoding]::new($false))
+            $val = $Files[$rel]
+            if ($val -is [byte[]]) {
+                [System.IO.File]::WriteAllBytes($dst, $val)
+            } else {
+                [System.IO.File]::WriteAllText($dst, [string]$val, [System.Text.UTF8Encoding]::new($false))
+            }
         }
         if (Test-Path -LiteralPath $ZipPath) {
             Remove-Item -LiteralPath $ZipPath -Force
@@ -39,8 +79,24 @@ function New-ZipFromMap {
     }
 }
 
+$StubDir = Join-Path $WorkBase "stubs"
+New-StubExe -OutPath (Join-Path $StubDir "prior.exe") -Message "erallm 0.3.0 (prior)" -ExitCode 0
+New-StubExe -OutPath (Join-Path $StubDir "nocuda.exe") -Message "erallm 0.4.0 (nocuda)" -ExitCode 0
+New-StubExe -OutPath (Join-Path $StubDir "cuda12.exe") -Message "erallm 0.4.0 (cuda12)" -ExitCode 0
+New-StubExe -OutPath (Join-Path $StubDir "bad_startup.exe") -Message "simulated loader failure" -ExitCode 1
+
+$PriorBytes = [System.IO.File]::ReadAllBytes((Join-Path $StubDir "prior.exe"))
+$NoCudaBytes = [System.IO.File]::ReadAllBytes((Join-Path $StubDir "nocuda.exe"))
+$CudaBytes = [System.IO.File]::ReadAllBytes((Join-Path $StubDir "cuda12.exe"))
+$BadStartupBytes = [System.IO.File]::ReadAllBytes((Join-Path $StubDir "bad_startup.exe"))
+
 function Seed-ReleaseDir {
-    param([string]$ReleaseDir, [string]$Version = "0.4.0", [switch]$DropCublasLt)
+    param(
+        [string]$ReleaseDir,
+        [string]$Version = "0.4.0",
+        [switch]$DropCublasLt,
+        [switch]$FailingExe
+    )
     New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
     $tag = "v$Version"
     $entries = [System.Collections.Generic.List[string]]::new()
@@ -48,9 +104,10 @@ function Seed-ReleaseDir {
     foreach ($variant in @("nocuda", "cuda12")) {
         $pkg = "erallm-$tag-x86_64-pc-windows-msvc-$variant"
         $zipName = "$pkg.zip"
+        $exeBytes = if ($FailingExe) { $BadStartupBytes } elseif ($variant -eq "cuda12") { $CudaBytes } else { $NoCudaBytes }
         $hash = New-ZipFromMap -ZipPath (Join-Path $ReleaseDir $zipName) -Files @{
-            "$pkg\erallm.exe"            = "NEW_EXE_$variant"
-            "$pkg\LICENSE"               = "Apache-2.0"
+            "$pkg\erallm.exe"             = $exeBytes
+            "$pkg\LICENSE"                = "Apache-2.0"
             "$pkg\THIRD_PARTY_NOTICES.md" = "Notices"
         }
         $entries.Add("$hash  $zipName")
@@ -67,7 +124,6 @@ function Seed-ReleaseDir {
     $rtHash = New-ZipFromMap -ZipPath (Join-Path $ReleaseDir $rtName) -Files $rtFiles
     $entries.Add("$rtHash  $rtName")
 
-    # Add extra unrelated entries to exercise multi-line SHA256SUMS.txt matching.
     $entries.Add(("0" * 64) + "  erallm-$tag-aarch64-apple-darwin.tar.gz")
     $entries.Add(("1" * 64) + "  erallm-$tag-x86_64-unknown-linux-gnu-nocuda.tar.gz")
     $sumsText = (($entries | Sort-Object) -join "`n") + "`n"
@@ -97,19 +153,23 @@ try {
     $relOk = Join-Path $WorkBase "rel-ok"
     Seed-ReleaseDir -ReleaseDir $relOk -Version "0.4.0"
 
-    # 1. -NoCuda offline install from multi-line SHA256SUMS.txt.
+    # 1. -NoCuda offline install from multi-line SHA256SUMS.txt + startup check.
     $destNc = Join-Path $WorkBase "dest-nocuda"
     & $Installer -Version "v0.4.0" -LocalDir $relOk -InstallDir $destNc -NoCuda -NoModifyPath
-    if ((Get-Content -LiteralPath (Join-Path $destNc "erallm.exe") -Raw) -ne "NEW_EXE_nocuda") {
-        throw "nocuda erallm.exe content mismatch"
+    $outNc = (& (Join-Path $destNc "erallm.exe") --version) | Out-String
+    if ($LASTEXITCODE -ne 0 -or $outNc.Trim() -ne "erallm 0.4.0 (nocuda)") {
+        throw "nocuda erallm.exe output mismatch: '$outNc'"
     }
     Write-Host "[test-install-ps1] ok: -NoCuda offline install"
 
     # 2. -Cuda offline install installs exe + both cuBLAS DLLs + EULA cleanly.
     $destCu = Join-Path $WorkBase "dest-cuda"
-    & $Installer -Version "0.4.0" -LocalDir $relOk -InstallDir $destCu -Cuda -NoModifyPath
+    & $Installer -Version "v0.4.0" -LocalDir $relOk -InstallDir $destCu -Cuda -NoModifyPath
+    $outCu = (& (Join-Path $destCu "erallm.exe") --version) | Out-String
+    if ($LASTEXITCODE -ne 0 -or $outCu.Trim() -ne "erallm 0.4.0 (cuda12)") {
+        throw "cuda erallm.exe output mismatch: '$outCu'"
+    }
     foreach ($pair in @(
-        @("erallm.exe", "NEW_EXE_cuda12"),
         @("cublas64_12.dll", "NEW_CUBLAS_DLL"),
         @("cublasLt64_12.dll", "NEW_CUBLASLT_DLL"),
         @("NVIDIA_CUDA_EULA.txt", "NVIDIA_EULA_TEXT")
@@ -125,7 +185,8 @@ try {
     # Pre-seed prior install for negative preservation checks.
     $destPreserve = Join-Path $WorkBase "dest-preserve"
     New-Item -ItemType Directory -Force -Path $destPreserve | Out-Null
-    foreach ($f in @("erallm.exe", "cublas64_12.dll", "cublasLt64_12.dll", "NVIDIA_CUDA_EULA.txt")) {
+    [System.IO.File]::WriteAllBytes((Join-Path $destPreserve "erallm.exe"), $PriorBytes)
+    foreach ($f in @("cublas64_12.dll", "cublasLt64_12.dll", "NVIDIA_CUDA_EULA.txt")) {
         [System.IO.File]::WriteAllText((Join-Path $destPreserve $f), "PRIOR_$f", [System.Text.UTF8Encoding]::new($false))
     }
 
@@ -158,8 +219,15 @@ try {
         & $Installer -Version "v0.4.0" -LocalDir $relMissDll -InstallDir $destPreserve -Cuda -NoModifyPath
     }
 
-    # 7. Locked erallm.exe during Phase 2 swap rolls back ALREADY-SWAPPED DLLs cleanly.
-    $lockStream = [System.IO.File]::Open((Join-Path $destPreserve "erallm.exe"), [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    # 7. Checksum-valid non-starting exe fails Phase 0 startup verification BEFORE mutating live files.
+    $relBadStart = Join-Path $WorkBase "rel-bad-startup"
+    Seed-ReleaseDir -ReleaseDir $relBadStart -Version "0.4.0" -FailingExe
+    Assert-Fails -Label "startup-verification-failure" -ExpectedPattern "failed startup verification" -Action {
+        & $Installer -Version "v0.4.0" -LocalDir $relBadStart -InstallDir $destPreserve -Cuda -NoModifyPath
+    }
+
+    # 8. Read-locked erallm.exe during Phase 2b File.Replace rolls back ALREADY-SWAPPED DLLs cleanly.
+    $lockStream = [System.IO.File]::Open((Join-Path $destPreserve "erallm.exe"), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
     try {
         Assert-Fails -Label "mid-swap-rollback" -ExpectedPattern "." -Action {
             & $Installer -Version "v0.4.0" -LocalDir $relOk -InstallDir $destPreserve -Cuda -NoModifyPath
@@ -168,18 +236,21 @@ try {
         $lockStream.Dispose()
     }
 
-    foreach ($f in @("erallm.exe", "cublas64_12.dll", "cublasLt64_12.dll", "NVIDIA_CUDA_EULA.txt")) {
+    $priorOut = (& (Join-Path $destPreserve "erallm.exe") --version) | Out-String
+    if ($LASTEXITCODE -ne 0 -or $priorOut.Trim() -ne "erallm 0.3.0 (prior)") {
+        throw "preservation/rollback failed for erallm.exe: got '$priorOut'"
+    }
+    foreach ($f in @("cublas64_12.dll", "cublasLt64_12.dll", "NVIDIA_CUDA_EULA.txt")) {
         $got = Get-Content -LiteralPath (Join-Path $destPreserve $f) -Raw
         if ($got -ne "PRIOR_$f") {
             throw "preservation/rollback failed for '$f': expected 'PRIOR_$f', got '$got'"
         }
     }
     if (@(Get-ChildItem -LiteralPath $destPreserve -Force -Filter ".*.new.*").Count -ne 0 -or
-        @(Get-ChildItem -LiteralPath $destPreserve -Force -Filter ".*.bak.*").Count -ne 0 -or
         @(Get-ChildItem -LiteralPath $destPreserve -Force -Filter ".erallm-*").Count -ne 0) {
-        throw "leftover temp/backup files after rollback in $destPreserve"
+        throw "leftover staging files after rollback in $destPreserve"
     }
-    Write-Host "[test-install-ps1] PASS: all 7 Windows offline installer & atomic rollback checks passed"
+    Write-Host "[test-install-ps1] PASS: all 8 Windows offline installer, startup verification & atomic rollback checks passed"
 } finally {
     if (Test-Path -LiteralPath $WorkBase) {
         Remove-Item -LiteralPath $WorkBase -Recurse -Force -ErrorAction SilentlyContinue

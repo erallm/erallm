@@ -266,20 +266,36 @@ rm -rf "$stage_dir"
 mkdir -p "$stage_dir"
 
 staged_new=()
-swapped_dests=()
-swapped_had_bak=()
+backup_dests=()
+backup_paths=()
+item_mutated=()
 commit_done=0
+cleanup_ran=0
 
 cleanup() {
-  local rc=$?
-  if [[ "$commit_done" -eq 0 && "${#swapped_dests[@]}" -gt 0 ]]; then
-    local i dest had_bak
-    for (( i=${#swapped_dests[@]} - 1; i>=0; i-- )); do
-      dest="${swapped_dests[$i]}"
-      had_bak="${swapped_had_bak[$i]}"
-      if [[ "$had_bak" -eq 1 && -e "${dest}.bak.$$" ]]; then
-        mv -f "${dest}.bak.$$" "$dest" 2>/dev/null || true
-      elif [[ "$had_bak" -eq 0 ]]; then
+  local rc="${1:-$?}"
+  if [[ "$cleanup_ran" -eq 1 ]]; then
+    return
+  fi
+  cleanup_ran=1
+  trap '' INT TERM HUP
+  if [[ "$commit_done" -eq 0 && "${#backup_dests[@]}" -gt 0 ]]; then
+    local i dest bak mut
+    for (( i=${#backup_dests[@]} - 1; i>=0; i-- )); do
+      dest="${backup_dests[$i]}"
+      bak="${backup_paths[$i]}"
+      mut="${item_mutated[$i]}"
+      if [[ -n "$bak" && -e "$bak" ]]; then
+        if [[ "$bak" -ef "$dest" ]]; then
+          rm -f "$bak" 2>/dev/null || true
+        elif [[ "$mut" -eq 1 ]]; then
+          if ! mv -f "$bak" "$dest" 2>/dev/null; then
+            echo "error: failed to restore '${dest}'; original backup preserved at '${bak}'" >&2
+          fi
+        elif [[ -e "$dest" ]]; then
+          rm -f "$bak" 2>/dev/null || true
+        fi
+      elif [[ -z "$bak" && "$mut" -eq 1 ]]; then
         rm -f "$dest" 2>/dev/null || true
       fi
     done
@@ -290,15 +306,25 @@ cleanup() {
       rm -f "$p" 2>/dev/null || true
     done
   fi
-  if [[ "${#swapped_dests[@]}" -gt 0 ]]; then
-    for p in "${swapped_dests[@]}"; do
-      rm -f "${p}.bak.$$" 2>/dev/null || true
+  if [[ "$commit_done" -eq 1 && "${#backup_paths[@]}" -gt 0 ]]; then
+    for p in "${backup_paths[@]}"; do
+      [[ -n "$p" ]] && rm -f "$p" 2>/dev/null || true
     done
   fi
   rm -rf "$stage_dir" 2>/dev/null || true
-  exit "$rc"
+  return "$rc"
 }
-trap cleanup EXIT
+
+on_signal() {
+  local sig_rc="$1"
+  cleanup "$sig_rc"
+  exit "$sig_rc"
+}
+
+trap 'rc=$?; cleanup "$rc"; exit "$rc"' EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
 
 echo "[erallm-install] version=${TAG} target=${target} dest=${abs_install_dir}"
 fetch_asset "SHA256SUMS.txt" "${stage_dir}/SHA256SUMS.txt"
@@ -342,6 +368,32 @@ install_srcs+=("$bin_src")
 install_dests+=("${abs_install_dir}/erallm")
 install_modes+=("0755")
 
+# Phase 0: verify startup in isolated staged layout (matching $ORIGIN/lib) BEFORE touching live files.
+verify_dir="${stage_dir}/verify"
+mkdir -p "$verify_dir"
+cp -f "$bin_src" "${verify_dir}/erallm"
+chmod 0755 "${verify_dir}/erallm"
+if [[ -n "$runtime_archive" ]]; then
+  mkdir -p "${verify_dir}/lib"
+  for req_lib in libcublas.so.12 libcublasLt.so.12 NVIDIA_CUDA_EULA.txt; do
+    cp -f "${stage_dir}/runtime/${req_lib}" "${verify_dir}/lib/${req_lib}"
+  done
+fi
+if ! "${verify_dir}/erallm" --version >/dev/null 2>"${stage_dir}/verify.err"; then
+  echo "error: staged binary failed startup verification ('erallm --version'); prior installation (if any) was left untouched." >&2
+  if [[ -s "${stage_dir}/verify.err" ]]; then
+    cat "${stage_dir}/verify.err" >&2
+  fi
+  if [[ "$os_norm" == "linux" ]]; then
+    if [[ -n "$runtime_archive" ]]; then
+      echo "hint: prebuilt Linux binaries require glibc >= 2.39 (Ubuntu 24.04+). Build from source instead: cargo install --locked erallm --features cuda" >&2
+    else
+      echo "hint: prebuilt Linux binaries require glibc >= 2.39 (Ubuntu 24.04+). Build from source instead: cargo install --locked erallm" >&2
+    fi
+  fi
+  exit 1
+fi
+
 # Phase 1: stage ALL replacement files onto the destination filesystem before touching any live file.
 for i in "${!install_srcs[@]}"; do
   dest="${install_dests[$i]}"
@@ -351,22 +403,29 @@ for i in "${!install_srcs[@]}"; do
   chmod "${install_modes[$i]}" "$new_path"
 done
 
-# Phase 2: transactional swap with automatic rollback in EXIT trap if any move fails.
+# Phase 2a: register recovery records and create same-filesystem backups WITHOUT removing live files.
+for i in "${!install_dests[@]}"; do
+  dest="${install_dests[$i]}"
+  bak_path=""
+  if [[ -e "$dest" ]]; then
+    bak_path="${dest}.bak.$$"
+    ln -f "$dest" "$bak_path" 2>/dev/null || cp -pf "$dest" "$bak_path"
+  fi
+  backup_dests+=("$dest")
+  backup_paths+=("$bak_path")
+  item_mutated+=(0)
+done
+
+# Phase 2b: atomic same-filesystem rename replacement (live target is never absent on disk).
 for i in "${!install_dests[@]}"; do
   dest="${install_dests[$i]}"
   new_path="${dest}.new.$$"
-  had_bak=0
-  if [[ -e "$dest" ]]; then
-    mv -f "$dest" "${dest}.bak.$$"
-    had_bak=1
-  fi
-  swapped_dests+=("$dest")
-  swapped_had_bak+=("$had_bak")
+  item_mutated[i]=1
   mv -f "$new_path" "$dest"
 done
 commit_done=1
-for dest in "${swapped_dests[@]}"; do
-  rm -f "${dest}.bak.$$"
+for bak_path in "${backup_paths[@]}"; do
+  [[ -n "$bak_path" ]] && rm -f "$bak_path"
 done
 
 if [[ "$MODIFY_PATH" -eq 1 ]]; then

@@ -247,7 +247,23 @@ def run_hygiene_self_test(root: Path) -> int:
     if not check_privacy_and_policy(rev_tag_ws).errors:
         failures.append("rev_tag_bad: expected historical review tag violation in source")
 
-    total = 25 + len(line_cases) + len(fs_cases)
+    rev_py_fn = pad_py(base / "rev_py_fn_bad")
+    w(
+        rev_py_fn / "quant/tests/test_sample.py",
+        "def test_" + "rou" + "nd1_review_regressions():\n    pass\n",
+    )
+    if not check_privacy_and_policy(rev_py_fn).errors:
+        failures.append("rev_py_fn_bad: expected review-round test name violation in Python")
+
+    rev_py_doc = pad_py(base / "rev_py_doc_bad")
+    w(
+        rev_py_doc / "quant/tests/test_sample.py",
+        '"""' + "Rou" + 'nd 1 adversarial review findings."""\n',
+    )
+    if not check_privacy_and_policy(rev_py_doc).errors:
+        failures.append("rev_py_doc_bad: expected review-round docstring violation in Python")
+
+    total = 27 + len(line_cases) + len(fs_cases)
     shutil.rmtree(base)
     for f in failures:
         print(f"  FAIL: {f}")
