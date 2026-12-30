@@ -146,7 +146,7 @@ impl<'a> Enc<'a> {
         mt: usize,
     ) {
         assert!(s.w6d.k6_smat, "w6d_k6_smat: {ENV_W6D_K6_SMAT}=0");
-        // Astra R1 B1/M1: `stq_xp` capacity and every 32-bit index / ABI scalar checked before either dispatch.
+        // Validate `stq_xp` capacity and every 32-bit index / ABI scalar before either dispatch.
         let abi = crate::stq_kern::wave6d_cfg::w6d_k6_abi(
             (m.k, m.n, mt),
             (x_stride, x_ksliced),

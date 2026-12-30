@@ -5,9 +5,9 @@
 #   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/erallm/erallm/main/scripts/install.ps1))) -Version v0.3.0 -Cuda
 #
 # Guarantees:
-# - Exact filename + SHA-256 verification against SHA256SUMS.txt before unpacking.
-# - Stages inside the destination directory (same volume) and replaces atomically so
-#   download or verification failures preserve any existing installation.
+# - Exact case-sensitive filename + SHA-256 verification against SHA256SUMS.txt before unpacking.
+# - Stages all replacement files before mutating any live file and rolls back on swap failure
+#   so interrupted upgrades never leave mixed binary/DLL versions.
 param(
     [string]$Version = "",
     [string]$InstallDir = "",
@@ -49,19 +49,19 @@ function Resolve-LatestTag {
 
 function Get-ExpectedSha256 {
     param([string]$SumsPath, [string]$FileName)
-    $matches = @()
+    $matchedHashes = [System.Collections.Generic.List[string]]::new()
     foreach ($raw in Get-Content -LiteralPath $SumsPath) {
         $line = $raw.TrimEnd("`r", "`n")
         if ($line -match '^([0-9a-fA-F]{64})[ ][ \*](.+)$') {
-            if ($Matches[2] -eq $FileName) {
-                $matches += $Matches[1].ToLowerInvariant()
+            if ($Matches[2] -ceq $FileName) {
+                $matchedHashes.Add($Matches[1].ToLowerInvariant())
             }
         }
     }
-    if ($matches.Count -ne 1) {
-        throw "Expected exactly one SHA-256 entry for '$FileName' in SHA256SUMS.txt (found $($matches.Count))."
+    if ($matchedHashes.Count -ne 1) {
+        throw "Expected exactly one SHA-256 entry for '$FileName' in SHA256SUMS.txt (found $($matchedHashes.Count))."
     }
-    return $matches[0]
+    return $matchedHashes[0]
 }
 
 function Assert-Sha256 {
@@ -119,14 +119,19 @@ if (-not $BaseUrl) {
 $BaseUrl = $BaseUrl.TrimEnd("/")
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$StageDir = Join-Path $InstallDir ".erallm-stage-$PID"
+$AbsInstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
+$StageDir = Join-Path $AbsInstallDir ".erallm-stage-$PID"
 if (Test-Path -LiteralPath $StageDir) {
     Remove-Item -LiteralPath $StageDir -Recurse -Force
 }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
+$stagedNew = [System.Collections.Generic.List[string]]::new()
+$swapped = [System.Collections.Generic.List[hashtable]]::new()
+$commitDone = $false
+
 try {
-    Write-Host "[erallm-install] version=$Tag target=$Target dest=$InstallDir"
+    Write-Host "[erallm-install] version=$Tag target=$Target dest=$AbsInstallDir"
     $sumsPath = Join-Path $StageDir "SHA256SUMS.txt"
     $archivePath = Join-Path $StageDir $ArchiveName
     Fetch-Asset -FileName "SHA256SUMS.txt" -Dest $sumsPath
@@ -146,6 +151,7 @@ try {
         throw "Expected '$PkgName\erallm.exe' missing inside $ArchiveName"
     }
 
+    $installPlan = [System.Collections.Generic.List[hashtable]]::new()
     if ($RuntimeArchive) {
         $rtUnpacked = Join-Path $StageDir "runtime"
         Expand-Archive -LiteralPath (Join-Path $StageDir $RuntimeArchive) -DestinationPath $rtUnpacked -Force
@@ -154,33 +160,81 @@ try {
             if (-not (Test-Path -LiteralPath $src)) {
                 throw "Expected '$req' missing inside $RuntimeArchive"
             }
-            $tmpDst = Join-Path $InstallDir ".$req.new.$PID"
-            Copy-Item -LiteralPath $src -Destination $tmpDst -Force
-            Move-Item -LiteralPath $tmpDst -Destination (Join-Path $InstallDir $req) -Force
+            $installPlan.Add(@{
+                Src  = $src
+                Dest = (Join-Path $AbsInstallDir $req)
+                New  = (Join-Path $AbsInstallDir ".$req.new.$PID")
+                Bak  = (Join-Path $AbsInstallDir ".$req.bak.$PID")
+            })
         }
     }
+    $installPlan.Add(@{
+        Src  = $exeSrc
+        Dest = (Join-Path $AbsInstallDir "erallm.exe")
+        New  = (Join-Path $AbsInstallDir ".erallm.exe.new.$PID")
+        Bak  = (Join-Path $AbsInstallDir ".erallm.exe.bak.$PID")
+    })
 
-    $exeTmp = Join-Path $InstallDir ".erallm.exe.new.$PID"
-    Copy-Item -LiteralPath $exeSrc -Destination $exeTmp -Force
-    Move-Item -LiteralPath $exeTmp -Destination (Join-Path $InstallDir "erallm.exe") -Force
+    # Phase 1: stage ALL replacement files before touching any live file.
+    foreach ($item in $installPlan) {
+        $stagedNew.Add($item.New)
+        Copy-Item -LiteralPath $item.Src -Destination $item.New -Force
+    }
+
+    # Phase 2: transactional swap with automatic rollback in finally if any move fails.
+    foreach ($item in $installPlan) {
+        $hadBak = $false
+        if (Test-Path -LiteralPath $item.Dest) {
+            Move-Item -LiteralPath $item.Dest -Destination $item.Bak -Force
+            $hadBak = $true
+        }
+        $swapped.Add(@{ Dest = $item.Dest; Bak = $item.Bak; HadBak = $hadBak })
+        Move-Item -LiteralPath $item.New -Destination $item.Dest -Force
+    }
+    $commitDone = $true
+    foreach ($rec in $swapped) {
+        if (Test-Path -LiteralPath $rec.Bak) {
+            Remove-Item -LiteralPath $rec.Bak -Force -ErrorAction SilentlyContinue
+        }
+    }
 
     if (-not $NoModifyPath) {
         $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
         $parts = @($userPath -split ';' | Where-Object { $_ })
-        if ($parts -notcontains $InstallDir) {
-            $newPath = if ($userPath) { "$userPath;$InstallDir" } else { $InstallDir }
+        if ($parts -notcontains $AbsInstallDir) {
+            $newPath = if ($userPath) { "$userPath;$AbsInstallDir" } else { $AbsInstallDir }
             [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-            Write-Host "[erallm-install] Added $InstallDir to User PATH (restart shell to pick up)."
+            Write-Host "[erallm-install] Added $AbsInstallDir to User PATH (restart shell to pick up)."
         }
     }
 
-    Write-Host "[erallm-install] Installed $(Join-Path $InstallDir 'erallm.exe') ($Tag, $Target)"
+    Write-Host "[erallm-install] Installed $(Join-Path $AbsInstallDir 'erallm.exe') ($Tag, $Target)"
     if (-not $UseCuda) {
         Write-Host "[erallm-install] Note: '-nocuda' builds support 'erallm check' and '--backend mock' only (no GPU inference)."
     } else {
         Write-Host "[erallm-install] Companion CUDA 12 cuBLAS DLLs installed beside erallm.exe."
     }
 } finally {
+    if (-not $commitDone -and $swapped.Count -gt 0) {
+        for ($i = $swapped.Count - 1; $i -ge 0; $i--) {
+            $rec = $swapped[$i]
+            if ($rec.HadBak -and (Test-Path -LiteralPath $rec.Bak)) {
+                Move-Item -LiteralPath $rec.Bak -Destination $rec.Dest -Force -ErrorAction SilentlyContinue
+            } elseif (-not $rec.HadBak -and (Test-Path -LiteralPath $rec.Dest)) {
+                Remove-Item -LiteralPath $rec.Dest -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    foreach ($p in $stagedNew) {
+        if (Test-Path -LiteralPath $p) {
+            Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($rec in $swapped) {
+        if (Test-Path -LiteralPath $rec.Bak) {
+            Remove-Item -LiteralPath $rec.Bak -Force -ErrorAction SilentlyContinue
+        }
+    }
     if (Test-Path -LiteralPath $StageDir) {
         Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction SilentlyContinue
     }

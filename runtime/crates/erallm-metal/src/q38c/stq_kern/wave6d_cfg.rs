@@ -101,7 +101,7 @@ pub fn batch_flag(w6: &Wave6aCfg) -> &'static str {
     }
 }
 
-/// Pre-lock Wave 6D open check, run before `METAL_OPEN_LOCK` and `reap_quarantined_devices()`. Astra R1 M4: this is
+/// Pre-lock Wave 6D open check, run before `METAL_OPEN_LOCK` and `reap_quarantined_devices()`. This is
 /// the ONLY read of `ERALLM_METAL_WAVE6_{K6,MOE}_SMAT` in one open; the returned value is passed to the STQ metadata
 /// check and the locked `open_cfg_w6_model` through [`pin_w6d`], so an env change after this point cannot bypass any
 /// check. With a toggle set the full `wave2::open_cfg_w6` (exclusion, dependency, `Q38_PREFILL_PF` incl. `latched`,
@@ -158,7 +158,7 @@ pub fn w6d_max_chunk_rows(chunk_m: usize, tail_merge_max: usize, cap: usize) -> 
     chunk_m.saturating_add(max_tail).min(cap).max(chunk_m)
 }
 
-/// Astra R1 M3 / R2 M3: with a Wave 6D toggle set, the widest chunk `plan_chunks_tail` can actually emit must reach
+/// With a Wave 6D toggle set, the widest chunk `plan_chunks_tail` can actually emit must reach
 /// the M2 `*_pf` dispatch (`M >= 7`); otherwise every prompt would silently run the replaced kernels. Short tails and
 /// decode / spec steps (`M <= 6`) inside a valid session keep their small-M routes.
 pub fn w6d_require_rows(
@@ -183,7 +183,7 @@ pub fn w6d_require_rows(
 }
 
 /// One STQ dense K6 projection `(name, K, N, x_stride, y_stride, y_col_off)` computed in checked `u128` from raw
-/// `ModelCfg` fields (zero `usize` products that could panic in debug or wrap in release; Astra R2 M1).
+/// `ModelCfg` fields (zero `usize` products that could panic in debug or wrap in release).
 pub type DenseProj128 = (&'static str, u128, u128, u128, u128, u128);
 
 /// Every STQ dense projection shape of `cfg` plus `max dense K`, all computed strictly in checked `u128`.
@@ -243,7 +243,7 @@ pub fn w6d_dense_projs_u128(cfg: &ModelCfg) -> Result<(Vec<DenseProj128>, u128),
     ))
 }
 
-/// Astra R1 M1/M2 + R2 M1: every 32-bit index of `k_stq_h128_pre_pf` (`t * K`, `t * x_stride`, K-sliced
+/// Every 32-bit index of `k_stq_h128_pre_pf` (`t * K`, `t * x_stride`, K-sliced
 /// `(sl * M + t) * 1024 + off < M * K`) and `k_stq_k6_smat_w6d` (`OT * 48` row stride, ABI scalars, `y_col_off + N`) at
 /// `m_cap` rows (the `stq_xp` / scratch rows incl. `Q38_BMAX`), checked strictly in `u128` for every STQ dense proj.
 pub fn w6d_k6_bounds(cfg: &ModelCfg, m_cap: usize) -> Result<(), String> {
@@ -336,7 +336,7 @@ pub struct W6dK6Abi {
     pub opts: [u32; 4],
 }
 
-/// Astra R1 B1/M1: `Err` when `stq_xp` (`xp_len` B) cannot hold `mt x k` FP16, a 32-bit kernel index would wrap, or any
+/// Returns `Err` when `stq_xp` (`xp_len` B) cannot hold `mt x k` FP16, a 32-bit kernel index would wrap, or any
 /// ABI scalar would be truncated by `u32` (never a silent `as u32`).
 pub fn w6d_k6_abi(
     (k, n, mt): (usize, usize, usize),

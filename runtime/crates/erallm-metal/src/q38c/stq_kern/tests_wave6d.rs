@@ -475,7 +475,7 @@ fn wave6d_library_compiles_offline_with_zero_warnings() {
     }
 }
 
-// ---- Astra R1 fixes (B1, M1-M4) ----
+// ---- Wave 6D open/dispatch boundary guards ----
 
 fn lk(kv: &[(&str, &str)]) -> impl Fn(&str) -> Result<String, std::env::VarError> {
     let m = env(kv);

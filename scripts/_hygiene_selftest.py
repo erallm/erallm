@@ -242,7 +242,12 @@ def run_hygiene_self_test(root: Path) -> int:
     if not check_privacy_and_policy(web_src_ws).errors:
         failures.append("website_src_bad: expected violation inside website/src")
 
-    total = 24 + len(line_cases) + len(fs_cases)
+    rev_tag_ws = pad_py(base / "rev_tag_bad")
+    w(rev_tag_ws / "runtime/crates/erallm/src/x.rs", "// " + "As" + "tra R2 fix\n")
+    if not check_privacy_and_policy(rev_tag_ws).errors:
+        failures.append("rev_tag_bad: expected historical review tag violation in source")
+
+    total = 25 + len(line_cases) + len(fs_cases)
     shutil.rmtree(base)
     for f in failures:
         print(f"  FAIL: {f}")

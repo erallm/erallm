@@ -47,6 +47,8 @@ jobs:
               - 'deny.toml'
               - 'format/**'
               - 'runtime/**'
+              - 'scripts/install.ps1'
+              - 'scripts/tests/test_install_ps1.ps1'
               - 'docs/contract/**'
               - '.github/workflows/ci.yml'
             python:
@@ -92,6 +94,8 @@ jobs:
           python3 scripts/release.py check "$PWD"
           python3 scripts/commit_check.py --self-test
           python3 scripts/release.py self-test
+          python3 scripts/reconcile_release_assets.py --self-test
+          python3 scripts/audit_python_deps.py --self-test
           python3 scripts/surface_checks.py commands --check "$PWD"
           python3 scripts/surface_checks.py terms "$PWD"
           python3 scripts/surface_checks.py self-test
@@ -434,6 +438,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $deps -notmatch "(?i)kernel32\.dll") { throw "dumpbin /dependents failed" }
           Write-Host $deps
           if ($deps -match "(?i)vcruntime140|msvcp140") { throw "unexpected VC++ Redistributable dependency (expected static CRT)" }
+      - name: Verify install.ps1 offline Windows installer and atomic rollback
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/tests/test_install_ps1.ps1
 
   rust-windows-cuda:
     name: rust-windows-cuda (windows-2022, CUDA 12.8.1 + MSVC build, C++ tests & DLL-free smoke, 0-GPU)

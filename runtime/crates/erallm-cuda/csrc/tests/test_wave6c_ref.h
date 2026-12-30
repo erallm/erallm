@@ -14,7 +14,7 @@
 //     and the caller's row stride; `qsa_v2_select_pools_args_ok` rejects null buffers / pos0 + T > INT32_MAX even
 //     when every row is dense or no pool exists;
 // (4b) R2 byte extents: `qsa_checked_mul_sz` / `qsa_extent_ok` at the SIZE_MAX and PTRDIFF_MAX boundaries, and both
-//     validators reject Q / K / sel_pools / scores extents past PTRDIFF_MAX bytes (Astra R2 repro: T = 2^26 + 1,
+//     validators reject Q / K / sel_pools / scores extents past PTRDIFF_MAX bytes (repro: T = 2^26 + 1,
 //     idx_nh = 2^31, idx_hd = 128 wrapped the row-t0 Q offset modulo 2^64), also before the no-pool exit;
 // (5) linked: `launch_qsa_prefill_score_pool_par` and `launch_qsa_prefill_select_pools_v2` reject all of the above
 //     before any CUDA call.
@@ -371,8 +371,7 @@ inline bool test_qsa_extents() {
                      uint32_t budget) {
     return q4qsa2::qsa_v2_select_pools_args_ok(buf, buf, sel, buf, T, pos0, nh, hd, kpool, budget);
   };
-  V2_CHECK(
-      !ok((1u << 26u) + 1u, 0u, 1u << 31u, 128u, 1u << 26u, 1u << 26u));  // exact Astra R2 repro
+  V2_CHECK(!ok((1u << 26u) + 1u, 0u, 1u << 31u, 128u, 1u << 26u, 1u << 26u));  // overflow repro
   // Q: T * idx_nh * idx_hd * 4 = 2^26 * nh * 2^9 bytes; nh = 2^28 is 2^63 (rejected), 2^28 - 1 fits.
   V2_CHECK(!ok(1u << 26u, 0u, 1u << 28u, 128u, 1u << 26u, 1u << 26u));
   V2_CHECK(ok(1u << 26u, 0u, (1u << 28u) - 1u, 128u, 1u << 26u, 1u << 26u));
@@ -551,7 +550,7 @@ inline bool test_select_pools_v2_rejects() {
   V2_CHECK(sel_v2(buf, buf, sel, buf, 8u, 0u, 4u, 0xFFFFFFFFu) ==
            cudaSuccess);                                                // all dense: no launch
   V2_CHECK(sel_v2(buf, buf, sel, buf, 3u, 0u, 4u, 0u) == cudaSuccess);  // no pool: no launch
-  // Exact Astra R2 repro: the row-t0 Q offset t0 * idx_nh * idx_hd wrapped modulo 2^64 and launched.
+  // Overflow repro: the row-t0 Q offset t0 * idx_nh * idx_hd wrapped modulo 2^64 and launched.
   V2_CHECK(q4qsa2::launch_qsa_prefill_select_pools_v2(buf, buf, sel, buf, 1u, (1u << 26u) + 1u, 0u,
                                                       1u << 31u, 128u, 1u << 26u, 1u << 26u,
                                                       nullptr) == cudaErrorInvalidValue);

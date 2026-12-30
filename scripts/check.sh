@@ -52,6 +52,8 @@ done
 "$PY" scripts/metrics_checks.py self-test
 "$PY" scripts/gen_sbom.py --self-test --repo "$ROOT"
 "$PY" scripts/gen_manifests.py self-test "$ROOT"
+"$PY" scripts/reconcile_release_assets.py --self-test
+"$PY" scripts/audit_python_deps.py --self-test
 "$PY" scripts/check_links.py --self-test "$ROOT"
 "$PY" scripts/check_links.py "$ROOT"
 if [[ -d "$ROOT/website/dist/client" ]]; then

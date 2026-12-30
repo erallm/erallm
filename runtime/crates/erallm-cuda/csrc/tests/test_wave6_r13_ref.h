@@ -1,4 +1,4 @@
-// Wave 6 Astra R14 0-GPU checks (real `w6chk` / `w6frt1` / `w6entry` code, the r10 pending-slot fake, the r3
+// Wave 6 0-GPU checks (real `w6chk` / `w6frt1` / `w6entry` code, the r10 pending-slot fake, the r3
 // replacement `operator new`):
 // (1) the saturating thread-token allocator (`w6chk::next_thread_token`): from UINT64_MAX - 1 it issues UINT64_MAX - 1,
 // then UINT64_MAX, then saturates at 0 and runs the exhaustion handler on every later call (never issues 0, never

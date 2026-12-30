@@ -1,4 +1,4 @@
-// Wave 6 Astra R6 0-GPU checks: the host-only create preflight (`w6pre::BundlePreflight`, real code, fake index /
+// Wave 6 0-GPU checks: the host-only create preflight (`w6pre::BundlePreflight`, real code, fake index /
 // validators) finds every missing required tensor (each layer, trunk head, optional MTP head) and every option
 // conflict BEFORE the deferred drain and the first device selection (0 device calls, queue unchanged); explicit
 // `ERALLM_CUDA_GRAPH=1` + `ERALLM_CUDA_PROFILE=1` is rejected while unset GRAPH + PROFILE selects eager; a failed

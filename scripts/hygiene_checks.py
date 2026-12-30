@@ -654,6 +654,10 @@ def check_privacy_and_policy(root: Path) -> Report:
     gpu_ci_re = re.compile(
         r"--" + r"ignored|--include-" + r"ignored|self-" + r"hosted|nvidia-" + r"smi|--gp" + r"us\b"
     )
+    review_tag_re = re.compile(
+        r"\b(?:As" + r"tra\s+R\d+|Rou" + r"nd\s+\d+\s+\[P\d+)", re.IGNORECASE
+    )
+    source_exts = {".rs", ".py", ".h", ".c", ".cpp", ".cu", ".cuh"}
     pub_surface_files = {
         "README.md",
         "ROADMAP.md",
@@ -698,6 +702,12 @@ def check_privacy_and_policy(root: Path) -> Report:
                     m_tmp = tmp_re.search(txt)
                     if m_tmp:
                         rep.fail(f"{rel}: forbidden temp-dir usage `{m_tmp.group(0)}`")
+                if (
+                    p.suffix in source_exts
+                    and rel not in ("scripts/hygiene_checks.py", "scripts/_hygiene_selftest.py")
+                    and (m_rev := review_tag_re.search(txt))
+                ):
+                    rep.fail(f"{rel}: historical review tag `{m_rev.group(0)}` in source")
             if rel.startswith(".github/workflows/"):
                 m_gpu = gpu_ci_re.search(txt)
                 if m_gpu:

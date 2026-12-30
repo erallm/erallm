@@ -1,4 +1,4 @@
-// Wave 6 Astra R8 0-GPU checks (real `w6chk` / `w6frt1` code, a fake CUDA runtime `Api`, the r3 replacement
+// Wave 6 0-GPU checks (real `w6chk` / `w6frt1` code, a fake CUDA runtime `Api`, the r3 replacement
 // `operator new` holding host allocation failure active): (1) the `DeviceBuf` alloc / upload / alloc_zero checker
 // (`w6chk::device_alloc` / `device_upload` / `device_zero`, the exact code `DeviceBuf` runs with `erallm::CudaRtApi`)
 // makes 0 `clear_last_error()` calls under `ErrPolicy::Preserve` and exactly 1 under the default `Clear`, and raises

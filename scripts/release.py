@@ -35,8 +35,8 @@ from _release_selftest import run_self_test
 from _release_surfaces import (
     MANAGED_SURFACE_FILES,
     check_release_surfaces,
+    inspect_device_gate_receipts,
     plan_surface_edits,
-    verify_device_gate_receipts,
     verify_live_release,
 )
 from commit_check import ALLOWED_SCOPES, BOT_AUTHORS, scan_privacy
@@ -693,16 +693,16 @@ def cmd_check_gates(args: argparse.Namespace) -> int:
         ver_s = str(SemVer.parse(args.version))
     except ValueError as exc:
         return _err(f"ERROR: {exc}", 2)
-    ready, errs = verify_device_gate_receipts(root, ver_s, expected_sha=args.sha)
+    info = inspect_device_gate_receipts(root, ver_s, expected_sha=args.sha)
     if args.json:
-        print(json.dumps({"version": ver_s, "ready": ready, "errors": errs}, indent=2))
-    elif ready:
+        print(json.dumps(info, indent=2))
+    elif info["ready"]:
         print(f"[device-gates] ok: v{ver_s} CUDA + Metal receipts verified")
     else:
         return _fail_errors(
-            errs, f"[device-gates] pending: v{ver_s} lacks verified device receipts"
+            info["errors"], f"[device-gates] pending: v{ver_s} lacks verified device receipts"
         )
-    return 0 if ready else 1
+    return 0 if info["ready"] else 1
 
 
 def build_parser() -> argparse.ArgumentParser:

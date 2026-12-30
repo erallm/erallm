@@ -119,6 +119,9 @@ complete -o default -F _erallm_completions erallm
 const ZSH_COMPLETION: &str = r#"#compdef erallm
 
 _erallm() {
+  local curcontext="$curcontext" state line
+  typeset -A opt_args
+
   local -a commands
   commands=(
     'serve:Start the OpenAI-compatible HTTP/SSE server'
@@ -130,93 +133,104 @@ _erallm() {
     'help:Print help for a command'
   )
 
-  if (( CURRENT == 2 )); then
-    _describe -t commands 'erallm command' commands
-    return
-  fi
+  _arguments -C \
+    '(-h --help)'{-h,--help}'[Print help]' \
+    '(-V --version)'{-V,--version}'[Print version]' \
+    '1:command:->cmd' \
+    '*::arg:->args'
 
-  local -a load_opts
-  load_opts=(
-    '--offline[Use local Hugging Face cache only]'
-    '--backend[Select backend]:backend:(auto metal cuda mock)'
-    '*--backend-opt[Backend-specific KEY=VALUE option]:kv:'
-    '--speculative[Speculative decoding mode]:mode:(auto off mtp pld mtp+pld)'
-    '--no-speculative[Disable speculative decoding]'
-    '--num-speculative-tokens[Draft tokens per step]:count:(auto 1 2 3 4 5)'
-    '--prefill-m[Prefill chunk size]:n:'
-    '--max-model-len[Maximum context length]:n:'
-    '--device-id[Accelerator device ordinal]:id:'
-    '(-h --help)'{-h,--help}'[Print help]'
-  )
+  case "$state" in
+    cmd)
+      _describe -t commands 'erallm command' commands
+      ;;
+    args)
+      local -a load_opts
+      load_opts=(
+        '--offline[Use local Hugging Face cache only]'
+        '--backend[Select backend]:backend:(auto metal cuda mock)'
+        '*--backend-opt[Backend-specific KEY=VALUE option]:kv:'
+        '--speculative[Speculative decoding mode]:mode:(auto off mtp pld mtp+pld)'
+        '--no-speculative[Disable speculative decoding]'
+        '--num-speculative-tokens[Draft tokens per step]:count:(auto 1 2 3 4 5)'
+        '--prefill-m[Prefill chunk size]:n:'
+        '--max-model-len[Maximum context length]:n:'
+        '--device-id[Accelerator device ordinal]:id:'
+        '(-h --help)'{-h,--help}'[Print help]'
+      )
 
-  case "$words[2]" in
-    serve)
-      _arguments \
-        '--host[Bind address]:host:' \
-        '--port[Listen port]:port:' \
-        '--served-model-name[Name advertised on /v1/models]:name:' \
-        '*--api-key[API key for auth]:key:' \
-        '*--api-key-file[File of newline-separated API keys]:file:_files' \
-        '*--cors-origin[Allowed CORS Origin]:origin:' \
-        '*--allowed-host[Extra allowed Host header]:host:' \
-        '--max-body-bytes[Maximum HTTP request body size]:bytes:' \
-        $load_opts \
-        '*:model:_files -/'
-      ;;
-    run)
-      _arguments \
-        '(-p --prompt)'{-p,--prompt}'[User message]:prompt:' \
-        '--system[System prompt]:system:' \
-        '--max-tokens[Tokens to generate]:n:' \
-        '--temperature[Sampling temperature]:t:' \
-        '--top-p[Nucleus sampling p]:p:' \
-        '--top-k[Top-k filter]:k:' \
-        '--min-p[Min-p threshold]:p:' \
-        '--repetition-penalty[Repetition penalty]:r:' \
-        '--presence-penalty[Presence penalty]:p:' \
-        '--frequency-penalty[Frequency penalty]:f:' \
-        '--seed[Deterministic RNG seed]:seed:' \
-        '*--stop[Stop sequence]:stop:' \
-        '--ignore-eos[Keep generating past EOS]' \
-        '--raw[Feed prompt verbatim without chat template]' \
-        '--no-chat-template[Same as --raw]' \
-        '--no-think[Disable thinking]' \
-        '--reasoning-effort[Reasoning effort]:effort:(max xhigh high medium low minimal none off)' \
-        $load_opts \
-        '*:model:_files -/'
-      ;;
-    bench)
-      _arguments \
-        '--prompt-len[Prompt token count]:n:' \
-        '--prompt-file[Prompt text file]:file:_files' \
-        '--gen-len[Generated tokens per rep]:n:' \
-        '--reps[Repetitions]:n:' \
-        '--prefix-cache[Enable prompt prefix cache]' \
-        '--json[Emit NDJSON per repetition]' \
-        $load_opts \
-        '*:model:_files -/'
-      ;;
-    check)
-      _arguments \
-        '--checkpoint[Checkpoint directory]:dir:_files -/' \
-        '--offline[Use local Hugging Face cache only]' \
-        '--json[Emit machine-readable JSON]' \
-        '--dump-msl[Export Metal audit shaders]:dir:_files -/' \
-        '--dump-stq-msl[Export stq audit shader]:file:_files' \
-        '--arch[Architecture preset]:arch:(qwen4-35b)' \
-        '(-h --help)'{-h,--help}'[Print help]' \
-        '*:model:_files -/'
-      ;;
-    completions)
-      _arguments '1:shell:(bash zsh fish powershell)' '(-h --help)'{-h,--help}'[Print help]'
-      ;;
-    help)
-      _arguments '1:command:(serve run bench check completions)'
+      case "$line[1]" in
+        serve)
+          _arguments \
+            '--host[Bind address]:host:' \
+            '--port[Listen port]:port:' \
+            '--served-model-name[Name advertised on /v1/models]:name:' \
+            '*--api-key[API key for auth]:key:' \
+            '*--api-key-file[File of newline-separated API keys]:file:_files' \
+            '*--cors-origin[Allowed CORS Origin]:origin:' \
+            '*--allowed-host[Extra allowed Host header]:host:' \
+            '--max-body-bytes[Maximum HTTP request body size]:bytes:' \
+            $load_opts \
+            '*:model:_files -/'
+          ;;
+        run)
+          _arguments \
+            '(-p --prompt)'{-p,--prompt}'[User message]:prompt:' \
+            '--system[System prompt]:system:' \
+            '--max-tokens[Tokens to generate]:n:' \
+            '--temperature[Sampling temperature]:t:' \
+            '--top-p[Nucleus sampling p]:p:' \
+            '--top-k[Top-k filter]:k:' \
+            '--min-p[Min-p threshold]:p:' \
+            '--repetition-penalty[Repetition penalty]:r:' \
+            '--presence-penalty[Presence penalty]:p:' \
+            '--frequency-penalty[Frequency penalty]:f:' \
+            '--seed[Deterministic RNG seed]:seed:' \
+            '*--stop[Stop sequence]:stop:' \
+            '--ignore-eos[Keep generating past EOS]' \
+            '--raw[Feed prompt verbatim without chat template]' \
+            '--no-chat-template[Same as --raw]' \
+            '--no-think[Disable thinking]' \
+            '--reasoning-effort[Reasoning effort]:effort:(max xhigh high medium low minimal none off)' \
+            $load_opts \
+            '*:model:_files -/'
+          ;;
+        bench)
+          _arguments \
+            '--prompt-len[Prompt token count]:n:' \
+            '--prompt-file[Prompt text file]:file:_files' \
+            '--gen-len[Generated tokens per rep]:n:' \
+            '--reps[Repetitions]:n:' \
+            '--prefix-cache[Enable prompt prefix cache]' \
+            '--json[Emit NDJSON per repetition]' \
+            $load_opts \
+            '*:model:_files -/'
+          ;;
+        check)
+          _arguments \
+            '--checkpoint[Checkpoint directory]:dir:_files -/' \
+            '--offline[Use local Hugging Face cache only]' \
+            '--json[Emit machine-readable JSON]' \
+            '--dump-msl[Export Metal audit shaders]:dir:_files -/' \
+            '--dump-stq-msl[Export stq audit shader]:file:_files' \
+            '--arch[Architecture preset]:arch:(qwen4-35b)' \
+            '(-h --help)'{-h,--help}'[Print help]' \
+            '*:model:_files -/'
+          ;;
+        completions)
+          _arguments \
+            '1:shell:(bash zsh fish powershell)' \
+            '(-h --help)'{-h,--help}'[Print help]'
+          ;;
+        help)
+          _arguments \
+            '1:command:(serve run bench check completions)'
+          ;;
+      esac
       ;;
   esac
 }
 
-compdef _erallm erallm
+_erallm "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c erallm -f -n "__fish_use_subcommand" -a serve -d "Start the OpenAI-compatible HTTP/SSE server"

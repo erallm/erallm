@@ -1,4 +1,4 @@
-// Wave 6 Astra R9 0-GPU checks (real `w6frt1` / `mtpc` code, the r8 fake CUDA runtime, the r3 replacement
+// Wave 6 0-GPU checks (real `w6frt1` / `mtpc` code, the r8 fake CUDA runtime, the r3 replacement
 // `operator new` injecting host allocation failure): (1) `w6frt1::init_or_fallback` runs the tensor lookups
 // (`lookup_lm_head`, `std::string` keys) and `ineligible_reason` INSIDE the guard: a host OOM at the first lookup in
 // Auto releases, warns and returns false (0 escapes, 0 builds); ordinary Auto ineligibility is a quiet false (0

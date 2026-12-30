@@ -1,4 +1,4 @@
-// 0-GPU CPU tests for the CUDA Wave 3 Astra R2 fixes, included by `test_smallm_v2_mtp_ref.h` after its
+// 0-GPU CPU tests for CUDA Wave 3 exponent and scale regressions, included by `test_smallm_v2_mtp_ref.h` after its
 // emulation core and `test_smallm_v2_edge_ref.h`:
 //   1. R2-M1: mixed images (v1 image without sm80 MMA, v2 image with it) are rejected for every
 //      SMALLM_V2 value: the non-FRT1 MTP draft head always runs v1, so no trapping v1 MMA ever launches.
@@ -8,10 +8,10 @@
 //      past the 1e-34 floor); exponent-helper unit checks on both counterexamples and the sentinels.
 //   3. R2-M4: a graph-replay fault latches `engine_corrupted`, invalidates the graph and propagates
 //      through the commit-time MTP isolation; non-corrupting failures stay isolated (0 drafts).
-// Astra R3 (same file): R3-M1 zero-weight lane never sets the chunk scale; R3-M2 exponent gaps applied
+// Scale/exponent invariants (same file): zero-weight lane never sets the chunk scale; exponent gaps applied
 // to the value (gap 150 keeps 2^-140); R3-M3 replay faults at readback / completion sync latch
 // corruption; R3-m1 epilogue product exact in FP64 with one FP32 rounding.
-// Astra R4 (same file): R4-M1 a 2^32 block never erases a unit block in the same 512-col chunk (now
+// Dynamic-range invariant (same file): a 2^32 block never erases a unit block in the same 512-col chunk (now
 // per-K-tile exponents); R4-M2 normalized (v, e) accumulators: a zero or exactly canceled partial with a
 // huge nominal exponent never erases a live 2^-100 partial, in the tile fold or the split reduction.
 #pragma once
@@ -208,7 +208,7 @@ inline bool test_r2_replay_fault_propagation() {
   return true;
 }
 
-// ---- Astra R3 ----
+// ---- Zero-weight lane and exponent-gap checks ----
 
 // R3-M1: per-lane exponents from nonzero finite products only. Exact Astra chunk (2^127, suh 0) +
 // (2^-24, suh 1): the legacy e_x = 127 flushed ldexpf(2^-24, -127) to 0 before the suh multiply.
@@ -421,7 +421,7 @@ inline bool test_r3_epilogue_rounding() {
   return true;
 }
 
-// ---- Astra R4 ----
+// ---- Dynamic-range chunk preservation checks ----
 
 // Rate 42, seed 42, K = 2048, suh = svh = 1, every x = 0 and the decoded weights of K rows
 // [0, zero_rows) = 0 (the zero trellis words of the R4 counterexamples).
@@ -585,7 +585,7 @@ inline bool run_all_smallm_v2_r2_tests() {
       "sign-matched, "
       "rel_l2 mode1 %.2e mode2 %.2e\n",
       m3.normal_matched, m3.normal_ref, m3.e1, m3.e2);
-  SMV2_REQUIRE(m3.normal_ref >= 824u);  // Astra R2 fixture: 824+ normal FP32 oracle outputs
+  SMV2_REQUIRE(m3.normal_ref >= 824u);  // Fixture baseline: 824+ normal FP32 oracle outputs
   if (!test_r2_replay_fault_propagation()) return false;
   std::printf(
       "      R2-M4 graph replay fault: engine_corrupted latched, graph dropped, commit rethrows\n");

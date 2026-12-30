@@ -4,12 +4,12 @@
 #
 # Usage:
 #   curl -LsSf https://raw.githubusercontent.com/erallm/erallm/main/scripts/install.sh | bash
-#   curl -LsSf https://raw.githubusercontent.com/erallm/erallm/main/scripts/install.sh | bash -s -- --version v0.3.0 --cuda
+#   curl -LsSf https://raw.githubusercontent.com/erallm/erallm/main/scripts/install.sh | bash -s -- --version v0.4.0 --cuda
 #
 # Guarantees:
 # - Exact filename + SHA-256 verification against SHA256SUMS.txt before unpacking.
-# - Stages inside the destination directory (same filesystem) and swaps atomically so
-#   failed downloads, checksum mismatches, or corrupt archives preserve any existing install.
+# - Stages all replacement files before touching any live binary/library and rolls back on
+#   swap failure so interrupted upgrades never leave mixed binary/library versions.
 # - Explicit notice when installing a 0-GPU `-nocuda` build (check/mock only).
 set -euo pipefail
 
@@ -18,6 +18,8 @@ INSTALL_DIR="${ERALLM_INSTALL_DIR:-${HOME}/.local/bin}"
 BASE_URL=""
 LOCAL_DIR=""
 CUDA_MODE="auto"
+CUDA_FLAG=0
+NOCUDA_FLAG=0
 MODIFY_PATH=1
 OS_OVERRIDE=""
 ARCH_OVERRIDE=""
@@ -29,7 +31,7 @@ Usage: install.sh [OPTIONS]
 Options:
   --version <vX.Y.Z>      Install a specific release tag (default: latest GitHub Release)
   --install-dir <dir>     Target directory for `erallm` (default: ~/.local/bin)
-  --cuda                  Select Linux x86_64 CUDA 12 archive + companion cuBLAS runtime
+  --cuda                  Select Linux x86_64 CUDA 12 archive + companion cuBLAS runtime (> v0.3.0)
   --nocuda                Select 0-GPU `-nocuda` archive (check and mock backend only)
   --no-modify-path        Do not append PATH export to shell rc files
   --base-url <url>        Override release download base URL (http(s)://)
@@ -44,8 +46,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --version) VERSION="${2:?--version requires a value}"; shift 2 ;;
     --install-dir) INSTALL_DIR="${2:?--install-dir requires a value}"; shift 2 ;;
-    --cuda) CUDA_MODE="cuda"; shift ;;
-    --nocuda) CUDA_MODE="nocuda"; shift ;;
+    --cuda) CUDA_FLAG=1; CUDA_MODE="cuda"; shift ;;
+    --nocuda) NOCUDA_FLAG=1; CUDA_MODE="nocuda"; shift ;;
     --no-modify-path) MODIFY_PATH=0; shift ;;
     --base-url) BASE_URL="${2:?--base-url requires a value}"; shift 2 ;;
     --local-dir) LOCAL_DIR="${2:?--local-dir requires a value}"; shift 2 ;;
@@ -55,6 +57,11 @@ while [[ $# -gt 0 ]]; do
     *) echo "error: unknown option '$1'" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+if [[ "$CUDA_FLAG" -eq 1 && "$NOCUDA_FLAG" -eq 1 ]]; then
+  echo "error: --cuda and --nocuda are mutually exclusive" >&2
+  exit 2
+fi
 
 if [[ -n "$BASE_URL" && -n "$LOCAL_DIR" ]]; then
   echo "error: --base-url and --local-dir are mutually exclusive" >&2
@@ -69,6 +76,21 @@ if [[ -z "$LOCAL_DIR" ]]; then
   need_cmd curl
 fi
 need_cmd tar
+
+has_linux_cuda_prebuilt() {
+  local ver="$1" major minor patch
+  IFS='.' read -r major minor patch <<<"$ver"
+  if (( 10#$major > 0 )); then
+    return 0
+  fi
+  if (( 10#$minor > 3 )); then
+    return 0
+  fi
+  if (( 10#$minor == 3 && 10#$patch > 0 )); then
+    return 0
+  fi
+  return 1
+}
 
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -157,6 +179,23 @@ case "$arch" in
   *) echo "error: unsupported architecture '${arch}'" >&2; exit 1 ;;
 esac
 
+if [[ -z "$VERSION" ]]; then
+  if [[ -n "$BASE_URL" || -n "$LOCAL_DIR" ]]; then
+    echo "error: --version is required when --base-url or --local-dir is set" >&2
+    exit 1
+  fi
+  VERSION="$(resolve_latest_tag)"
+fi
+case "$VERSION" in
+  v*) TAG="$VERSION" ;;
+  *) TAG="v${VERSION}" ;;
+esac
+VER="${TAG#v}"
+if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "error: invalid version '${VERSION}' (expected vX.Y.Z)" >&2
+  exit 1
+fi
+
 target=""
 runtime_suffix=""
 is_nocuda=0
@@ -183,6 +222,14 @@ elif [[ "$os_norm" == "linux" ]]; then
         use_cuda=1
       fi
     fi
+    if [[ "$use_cuda" -eq 1 ]] && ! has_linux_cuda_prebuilt "$VER"; then
+      if [[ "$CUDA_MODE" == "cuda" ]]; then
+        echo "error: prebuilt Linux x86_64 CUDA 12 binaries are not available for ${TAG} (available for > v0.3.0); install a newer version or build from source with 'cargo install --locked erallm --features cuda'" >&2
+        exit 1
+      fi
+      echo "[erallm-install] Note: prebuilt Linux x86_64 CUDA 12 binaries are not available for ${TAG} (available after v0.3.0); selecting '-nocuda' (check/mock only). For GPU inference on ${TAG}, run 'cargo install --locked erallm --features cuda'." >&2
+      use_cuda=0
+    fi
     if [[ "$use_cuda" -eq 1 ]]; then
       target="x86_64-unknown-linux-gnu-cuda12"
       runtime_suffix="-runtime"
@@ -200,23 +247,6 @@ elif [[ "$os_norm" == "linux" ]]; then
   fi
 fi
 
-if [[ -z "$VERSION" ]]; then
-  if [[ -n "$BASE_URL" || -n "$LOCAL_DIR" ]]; then
-    echo "error: --version is required when --base-url or --local-dir is set" >&2
-    exit 1
-  fi
-  VERSION="$(resolve_latest_tag)"
-fi
-case "$VERSION" in
-  v*) TAG="$VERSION" ;;
-  *) TAG="v${VERSION}" ;;
-esac
-VER="${TAG#v}"
-if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "error: invalid version '${VERSION}' (expected vX.Y.Z)" >&2
-  exit 1
-fi
-
 if [[ -z "$BASE_URL" ]]; then
   BASE_URL="https://github.com/erallm/erallm/releases/download/${TAG}"
 fi
@@ -230,13 +260,47 @@ if [[ -n "$runtime_suffix" ]]; then
 fi
 
 mkdir -p "$INSTALL_DIR"
-stage_dir="${INSTALL_DIR}/.erallm-stage-$$"
+abs_install_dir="$(cd "$INSTALL_DIR" && pwd -P)"
+stage_dir="${abs_install_dir}/.erallm-stage-$$"
 rm -rf "$stage_dir"
 mkdir -p "$stage_dir"
-cleanup() { rm -rf "$stage_dir"; }
+
+staged_new=()
+swapped_dests=()
+swapped_had_bak=()
+commit_done=0
+
+cleanup() {
+  local rc=$?
+  if [[ "$commit_done" -eq 0 && "${#swapped_dests[@]}" -gt 0 ]]; then
+    local i dest had_bak
+    for (( i=${#swapped_dests[@]} - 1; i>=0; i-- )); do
+      dest="${swapped_dests[$i]}"
+      had_bak="${swapped_had_bak[$i]}"
+      if [[ "$had_bak" -eq 1 && -e "${dest}.bak.$$" ]]; then
+        mv -f "${dest}.bak.$$" "$dest" 2>/dev/null || true
+      elif [[ "$had_bak" -eq 0 ]]; then
+        rm -f "$dest" 2>/dev/null || true
+      fi
+    done
+  fi
+  local p
+  if [[ "${#staged_new[@]}" -gt 0 ]]; then
+    for p in "${staged_new[@]}"; do
+      rm -f "$p" 2>/dev/null || true
+    done
+  fi
+  if [[ "${#swapped_dests[@]}" -gt 0 ]]; then
+    for p in "${swapped_dests[@]}"; do
+      rm -f "${p}.bak.$$" 2>/dev/null || true
+    done
+  fi
+  rm -rf "$stage_dir" 2>/dev/null || true
+  exit "$rc"
+}
 trap cleanup EXIT
 
-echo "[erallm-install] version=${TAG} target=${target} dest=${INSTALL_DIR}"
+echo "[erallm-install] version=${TAG} target=${target} dest=${abs_install_dir}"
 fetch_asset "SHA256SUMS.txt" "${stage_dir}/SHA256SUMS.txt"
 fetch_asset "${archive_name}" "${stage_dir}/${archive_name}"
 verify_sha256 "${stage_dir}/SHA256SUMS.txt" "${stage_dir}/${archive_name}" "${archive_name}"
@@ -255,6 +319,10 @@ if [[ ! -f "$bin_src" ]]; then
 fi
 chmod 0755 "$bin_src"
 
+install_srcs=()
+install_dests=()
+install_modes=()
+
 if [[ -n "$runtime_archive" ]]; then
   mkdir -p "${stage_dir}/runtime"
   tar -xzf "${stage_dir}/${runtime_archive}" -C "${stage_dir}/runtime"
@@ -263,22 +331,47 @@ if [[ -n "$runtime_archive" ]]; then
       echo "error: expected '${req_lib}' missing inside ${runtime_archive}" >&2
       exit 1
     fi
+    install_srcs+=("${stage_dir}/runtime/${req_lib}")
+    install_dests+=("${abs_install_dir}/lib/${req_lib}")
+    install_modes+=("0644")
   done
-  mkdir -p "${INSTALL_DIR}/lib"
-  for rt_file in libcublas.so.12 libcublasLt.so.12 NVIDIA_CUDA_EULA.txt; do
-    cp -f "${stage_dir}/runtime/${rt_file}" "${INSTALL_DIR}/lib/.${rt_file}.new.$$"
-    mv -f "${INSTALL_DIR}/lib/.${rt_file}.new.$$" "${INSTALL_DIR}/lib/${rt_file}"
-  done
+  mkdir -p "${abs_install_dir}/lib"
 fi
 
-# Atomic same-filesystem replacement of `erallm` so prior binary survives any earlier error.
-cp -f "$bin_src" "${INSTALL_DIR}/.erallm.new.$$"
-chmod 0755 "${INSTALL_DIR}/.erallm.new.$$"
-mv -f "${INSTALL_DIR}/.erallm.new.$$" "${INSTALL_DIR}/erallm"
+install_srcs+=("$bin_src")
+install_dests+=("${abs_install_dir}/erallm")
+install_modes+=("0755")
+
+# Phase 1: stage ALL replacement files onto the destination filesystem before touching any live file.
+for i in "${!install_srcs[@]}"; do
+  dest="${install_dests[$i]}"
+  new_path="${dest}.new.$$"
+  staged_new+=("$new_path")
+  cp -f "${install_srcs[$i]}" "$new_path"
+  chmod "${install_modes[$i]}" "$new_path"
+done
+
+# Phase 2: transactional swap with automatic rollback in EXIT trap if any move fails.
+for i in "${!install_dests[@]}"; do
+  dest="${install_dests[$i]}"
+  new_path="${dest}.new.$$"
+  had_bak=0
+  if [[ -e "$dest" ]]; then
+    mv -f "$dest" "${dest}.bak.$$"
+    had_bak=1
+  fi
+  swapped_dests+=("$dest")
+  swapped_had_bak+=("$had_bak")
+  mv -f "$new_path" "$dest"
+done
+commit_done=1
+for dest in "${swapped_dests[@]}"; do
+  rm -f "${dest}.bak.$$"
+done
 
 if [[ "$MODIFY_PATH" -eq 1 ]]; then
   case ":${PATH}:" in
-    *":${INSTALL_DIR}:"*) ;;
+    *":${abs_install_dir}:"*) ;;
     *)
       shell_name="$(basename "${SHELL:-sh}")"
       rc_file=""
@@ -287,22 +380,23 @@ if [[ "$MODIFY_PATH" -eq 1 ]]; then
         bash) rc_file="${HOME}/.bashrc" ;;
         *) rc_file="${HOME}/.profile" ;;
       esac
-      path_line="export PATH=\"${INSTALL_DIR}:\$PATH\""
+      escaped_dir="$(printf '%s' "$abs_install_dir" | sed "s/'/'\\\\''/g")"
+      path_line="export PATH='${escaped_dir}':\"\$PATH\""
       if [[ -n "$rc_file" ]]; then
         touch "$rc_file"
         if ! grep -Fq "$path_line" "$rc_file"; then
           printf '\n# Added by EraLLM installer\n%s\n' "$path_line" >> "$rc_file"
-          echo "[erallm-install] Added ${INSTALL_DIR} to ${rc_file}"
+          echo "[erallm-install] Added ${abs_install_dir} to ${rc_file}"
         fi
       fi
       ;;
   esac
 fi
 
-echo "[erallm-install] Installed ${INSTALL_DIR}/erallm (${TAG}, ${target})"
+echo "[erallm-install] Installed ${abs_install_dir}/erallm (${TAG}, ${target})"
 if [[ "$is_nocuda" -eq 1 ]]; then
   echo "[erallm-install] Note: '-nocuda' builds support 'erallm check' and '--backend mock' only (no GPU inference)."
 fi
 if [[ -n "$runtime_archive" ]]; then
-  echo "[erallm-install] Companion CUDA 12 cuBLAS libraries installed in ${INSTALL_DIR}/lib (resolved via \$ORIGIN/lib)."
+  echo "[erallm-install] Companion CUDA 12 cuBLAS libraries installed in ${abs_install_dir}/lib (resolved via \$ORIGIN/lib)."
 fi

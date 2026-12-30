@@ -221,7 +221,7 @@ fn w6e3_every_row_pass_variant_compiles_offline() {
 #[test]
 fn w6e3_index_bounds_uses_actual_rows_and_guards_pre_clamp_tile_row() {
     use super::wave6_hc_cfg::{index_bounds, HcPfLayout};
-    // Astra R1 minor: MTILE=64 clamps tail loads to M_tot - 1, so rows=203360 (n_bytes = 4,294,963,200 <= u32::MAX)
+    // Tail clamp invariant: MTILE=64 clamps tail loads to M_tot - 1, so rows=203360 (n_bytes = 4,294,963,200 <= u32::MAX)
     // must remain accepted rather than rejected via 64-row padding (203392 -> 4,295,639,040).
     let l = HcPfLayout::try_new(2560, 320, 203_360).unwrap();
     assert_eq!(l.n_bytes, 4_294_963_200);

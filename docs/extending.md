@@ -9,7 +9,7 @@ Before editing, run `./scripts/check.sh fast` (or `just check`) so you have a cl
 ## Recipe 1: Add a new model architecture
 
 1. **Declare the architecture schema in `format/` (L0 leaf):**
-   - Update checkpoint manifest validation in `format/rust/src/manifest.rs` and `format/python/src/erallm_format/manifest.py` so both languages agree on required tensor names, norms (`norm_convention`), and hyperparameters.
+   - Update checkpoint manifest validation in `format/rust/src/validate.rs` (schema types in `format/rust/src/lib.rs`) and `format/python/src/erallm_format/manifest.py` so both languages agree on required tensor names, norms (`norm_convention`), and hyperparameters.
    - Add a tiny synthetic fixture directory under `format/vectors/` (keeping total weight bytes small enough for fast 0-GPU CI) and register it in `format/vectors/MANIFEST.json`.
 2. **Add quantizer adapter in `quant/`:**
    - Map Hugging Face module paths to canonical checkpoint tensor keys without importing `runtime/` or `eval/`.
@@ -58,6 +58,7 @@ Runtime backends plug in behind the coarse token-step boundary defined in [ADR-0
    - Depend only downward on `L0`/`L1` crates (`erallm-format`, `erallm-runtime`). Zero Python/PyTorch/Triton files or references may appear under `runtime/`.
 3. **Implement the coarse seam and wire the CLI (`L3`):**
    - Implement `StepDevice` and `BackendFactory` in `erallm-<backend>`.
+   - Register the backend factory in `default_catalog()` inside `runtime/crates/erallm/src/main.rs`.
    - Gate the dependency in `runtime/crates/erallm/Cargo.toml` behind an explicit Cargo feature so default 0-GPU builds stay portable across Linux, macOS, and Windows.
    - Add a 0-GPU compile and unit-test path in `.github/workflows/ci.yml` (hosted runners only per [ADR-0005](adr/0005-zero-gpu-ci-and-device-release-gates.md)).
 4. **Verify (0-GPU):**

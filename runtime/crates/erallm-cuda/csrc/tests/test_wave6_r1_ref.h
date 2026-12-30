@@ -1,4 +1,4 @@
-// Wave 6 Astra R1 0-GPU checks: verify MoE 16 routed + 1 shared = 17 slot contract, per-engine strict MTP env
+// Wave 6 0-GPU checks: verify MoE 16 routed + 1 shared = 17 slot contract, per-engine strict MTP env
 // (re-read at every init, never cached), explicit MTP_GRAPH=1 capture failure propagation, profiler trailing mark /
 // unwind cancel / thread-local binding (fake event backend), and the engine-state scope guards.
 #pragma once

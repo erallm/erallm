@@ -4,7 +4,7 @@
 #
 # Build from staged release archives in `dist/`:
 #   docker build -f packaging/docker/Dockerfile.cuda \
-#     --build-arg VERSION=0.3.0 \
+#     --build-arg VERSION=0.4.0 \
 #     -t ghcr.io/erallm/erallm:cuda12 .
 FROM ubuntu:24.04 AS stage
 

@@ -246,7 +246,7 @@ pub(super) fn run_qsa_edge_cases_gpu(dev: &Device, q: &CommandQueue) {
     }
 }
 
-/// Blocker 1 regression (Astra R1 exact cutoff tie): 513 pools, topk=512, all 4 query heads = 1.0,
+/// Exact cutoff-tie regression: 513 pools, topk=512, all 4 query heads = 1.0,
 /// pool 511 has k[0]=1 and k[8,16,...,120]=2^-27 (zeros elsewhere), pool 512 is pool 511 rotated left once,
 /// pools 0..510 score higher -> assert 0-ULP score parity, 0-bit qmask/skip diff, and pool 511 wins.
 pub(super) fn run_fused_ix_cutoff_tie_regression(dev: &Device, q: &CommandQueue) {

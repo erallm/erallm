@@ -38,11 +38,10 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
-      - name: Export locked non-editable Python dependencies and run pip-audit
+      - name: Audit all locked Python dependencies across packages, extras, and dev groups
         run: |
-          uv lock --check
-          uv export --frozen --no-hashes --no-emit-workspace --no-dev -o "${RUNNER_TEMP}/requirements.txt"
-          uvx --from pip-audit==2.10.1 pip-audit -r "${RUNNER_TEMP}/requirements.txt" --no-deps --disable-pip
+          uv run --no-sync python scripts/audit_python_deps.py --self-test
+          uv run --no-sync python scripts/audit_python_deps.py --repo .
 
   supply-chain-hygiene:
     name: SBOM, manifests, links, and workflow policy audit
@@ -61,5 +60,7 @@ jobs:
           python3 scripts/hygiene_checks.py privacy "$PWD"
           python3 scripts/gen_sbom.py --self-test --repo "$PWD"
           python3 scripts/gen_manifests.py self-test "$PWD"
+          python3 scripts/reconcile_release_assets.py --self-test
+          python3 scripts/audit_python_deps.py --self-test
           python3 scripts/check_links.py --self-test "$PWD"
           python3 scripts/check_links.py "$PWD"

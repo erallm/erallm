@@ -1,4 +1,4 @@
-// Wave 6 Astra R12 0-GPU checks (real `w6chk` / `w6frt1` / `w6entry` / `mtpc` / `vx` code, the r10 pending-slot fake):
+// Wave 6 0-GPU checks (real `w6chk` / `w6frt1` / `w6entry` / `mtpc` / `vx` code, the r10 pending-slot fake):
 // (1) an explicit ERALLM_CUDA_FRT1_DRAFT=1 readout failure (Preserve) records its pending error; a same-thread reset
 // (`w6chk::reset_consuming` inside `w6entry::run_reset`) consumes exactly that error before any reset CUDA call, so the
 // next healthy readout succeeds; a different pending error, a caller-consumed error and another thread are untouched

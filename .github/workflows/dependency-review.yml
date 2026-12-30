@@ -27,10 +27,9 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
-      - name: Python locked dependency advisory audit (pip-audit)
+      - name: Python locked dependency advisory audit (all packages, extras, and dev groups)
         run: |
-          uv lock --check
-          uv export --frozen --no-hashes --no-emit-workspace --no-dev -o "${RUNNER_TEMP}/requirements.txt"
-          uvx --from pip-audit==2.10.1 pip-audit -r "${RUNNER_TEMP}/requirements.txt" --no-deps --disable-pip
+          uv run --no-sync python scripts/audit_python_deps.py --self-test
+          uv run --no-sync python scripts/audit_python_deps.py --repo .
       - name: Verify SBOM inventory and pinned CUDA redist SHA-256 digests
         run: uv run --no-sync python scripts/gen_sbom.py --self-test --repo .

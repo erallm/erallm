@@ -1,4 +1,4 @@
-// 0-GPU CPU tests for the CUDA Wave 3 Astra R1 fixes, included by `test_smallm_v2_mtp_ref.h` after its
+// 0-GPU CPU tests for CUDA Wave 3 edge-case regressions, included by `test_smallm_v2_mtp_ref.h` after its
 // emulation core (Problem / compute_chunks / reduce_fixed_order / finish_output / oracle):
 //   1. Every M in 1..8 emulated separately (rows >= M = inactive warps: zero operands, EXP_ZERO), with
 //      K tails (K = 640 / 1664: last chunk holds 1 H128 block) and N tails (N = 384 / 640 cols = 3 / 5
@@ -10,7 +10,7 @@
 //      SMALLM_V2 value (fail fast, no v2 -> v1 or per-row downgrade); native sm80+ images resolve to the
 //      env mode; probe errors propagate without poisoning; lm_head mode 2 -> 1.
 //   5. R1-M4: graph-capture error policy (only stream-capture errors fall back; faults are fatal).
-// Astra R2 regressions live in `test_smallm_v2_r2_ref.h` (included next by `test_smallm_v2_mtp_ref.h`).
+// Further small-M v2 regressions live in `test_smallm_v2_r2_ref.h` (included next by `test_smallm_v2_mtp_ref.h`).
 #pragma once
 
 // clang-format off

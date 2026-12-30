@@ -141,7 +141,7 @@ pub(super) fn run_gpu_regressions(dev: &Device, q: &CommandQueue) {
         cw_id[4 * c + 3] = bf16(1.0);
     }
 
-    // 1. Blocker 2 (Astra R1 exact 2-token U / V_new FP16 overflow): mc=2, HV=32, S_init=0,
+    // 1. Exact 2-token U / V_new FP16 overflow guard: mc=2, HV=32, S_init=0,
     // opposite unit keys, both v=32768, gates rounding to 1 -> finite + accurate match vs baseline.
     {
         let mc = 2usize;
@@ -245,7 +245,7 @@ pub(super) fn run_gpu_regressions(dev: &Device, q: &CommandQueue) {
         assert!(my > 1e3 && ms > 1e3 && ry < 2e-3 && rs < 2e-3);
     }
 
-    // 2. Major 4 (Astra R1 exact decay): zero k & v, S_init=1, alog=0, a+dtb=40 -> exp(-40), NOT exp(-30).
+    // 2. Exact decay clamp: zero k & v, S_init=1, alog=0, a+dtb=40 -> exp(-40), NOT exp(-30).
     {
         let mut proj = vec![0.0f32; gproj];
         for h in 0..hv {
@@ -414,7 +414,7 @@ fn gpu_exp_probe(dev: &Device, q: &CommandQueue, xs: &[f32]) -> Vec<f32> {
     read_f32(&b_y, xs.len())
 }
 
-/// Astra R2 Blocker 1, Major 2, and Major 3 live Metal GPU regressions vs `k_gdn_prefill_pf_fp32_r4`.
+/// Live Metal GPU numerical edge regressions vs `k_gdn_prefill_pf_fp32_r4`.
 fn run_gpu_r2_regressions(dev: &Device, q: &CommandQueue) {
     let cfg = ModelCfg::qwen4_35b();
     let (hk, hv, dk, dv) = (cfg.gdn_kh, cfg.gdn_vh, cfg.gdn_kd, cfg.gdn_vd_head);

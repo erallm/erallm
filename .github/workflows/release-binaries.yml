@@ -35,6 +35,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -53,6 +59,7 @@ jobs:
           python3 scripts/metrics_checks.py check .
           python3 scripts/gen_sbom.py --self-test --repo .
           python3 scripts/gen_manifests.py self-test .
+          python3 scripts/reconcile_release_assets.py --self-test
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
 
   build:
@@ -73,6 +80,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -118,6 +131,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -187,6 +206,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.98.1"
@@ -242,6 +267,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -356,6 +387,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ matrix.target }}
@@ -414,6 +451,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-x86_64-pc-windows-msvc-*
@@ -445,14 +488,57 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "unpacked nocuda check failed" }
 
           $cuda = "erallm-v$($env:VERSION)-x86_64-pc-windows-msvc-cuda12"
+          $cudaDir = Join-Path $work $cuda
           Expand-Archive -LiteralPath "dist\$cuda.zip" -DestinationPath $work -Force
-          Expand-Archive -LiteralPath "dist\$cuda-runtime.zip" -DestinationPath (Join-Path $work $cuda) -Force
+          Expand-Archive -LiteralPath "dist\$cuda-runtime.zip" -DestinationPath $cudaDir -Force
           foreach ($req in @("erallm.exe", "cublas64_12.dll", "cublasLt64_12.dll", "NVIDIA_CUDA_EULA.txt", "LICENSE")) {
-            if (-not (Test-Path -LiteralPath (Join-Path $work "$cuda\$req"))) {
+            if (-not (Test-Path -LiteralPath (Join-Path $cudaDir $req))) {
               throw "missing required file '$req' after unpacking Windows CUDA release"
             }
           }
-          $cuExe = Join-Path $work "$cuda\erallm.exe"
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class EraDllVerify {
+              [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+              public static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
+              [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+              public static extern uint GetModuleFileNameW(IntPtr hModule, StringBuilder lpFilename, int nSize);
+              [DllImport("kernel32.dll", SetLastError = true)]
+              public static extern bool FreeLibrary(IntPtr hModule);
+          }
+          "@
+          $loadFlags = [uint32](0x00000100 -bor 0x00000800)
+          foreach ($dll in @("cublasLt64_12.dll", "cublas64_12.dll")) {
+            $expectedPath = [System.IO.Path]::GetFullPath((Join-Path $cudaDir $dll))
+            $hMod = [EraDllVerify]::LoadLibraryExW($expectedPath, [IntPtr]::Zero, $loadFlags)
+            if ($hMod -eq [IntPtr]::Zero) {
+              $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+              throw "LoadLibraryExW failed for $expectedPath (Win32 error=$err)"
+            }
+            try {
+              $sb = [System.Text.StringBuilder]::new(1024)
+              $len = [EraDllVerify]::GetModuleFileNameW($hMod, $sb, $sb.Capacity)
+              if ($len -eq 0) { throw "GetModuleFileNameW failed for $expectedPath" }
+              $loadedPath = [System.IO.Path]::GetFullPath($sb.ToString())
+              if (-not $loadedPath.Equals($expectedPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "DLL resolved from unexpected path: expected '$expectedPath', loaded '$loadedPath'"
+              }
+              Write-Host "[verify-dll] loaded $loadedPath"
+            } finally {
+              [void][EraDllVerify]::FreeLibrary($hMod)
+            }
+          }
+          $corruptDll = Join-Path $work "corrupt_cublas64_12.dll"
+          [System.IO.File]::WriteAllBytes($corruptDll, [byte[]](0x4D, 0x5A, 0x00, 0x01))
+          $badHandle = [EraDllVerify]::LoadLibraryExW($corruptDll, [IntPtr]::Zero, $loadFlags)
+          if ($badHandle -ne [IntPtr]::Zero) {
+            [void][EraDllVerify]::FreeLibrary($badHandle)
+            throw "LoadLibraryExW unexpectedly succeeded on corrupt DLL fixture"
+          }
+          Write-Host "[verify-dll] negative check ok: corrupt DLL rejected"
+          $cuExe = Join-Path $cudaDir "erallm.exe"
           & $cuExe --version
           if ($LASTEXITCODE -ne 0) { throw "unpacked cuda12 --version failed" }
           & $cuExe check format\vectors\minimal_checkpoint --json
@@ -485,6 +571,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -524,12 +616,38 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
-          prerelease_args=()
-          gate_status="VERIFIED: RTX 4090 (CUDA) and Apple Silicon (Metal, 0-ULP shader manifest) receipts matched \`eval/published/release_gates/v${VERSION}.json\`."
-          if ! python3 scripts/release.py check-gates --repo . --version "${VERSION}" --sha "${COMMIT_SHA}"; then
-            prerelease_args=(--prerelease)
-            gate_status="PENDING: Created as a GitHub pre-release because verified RTX 4090 (CUDA) and Apple Silicon (Metal) device gate receipts (\`eval/published/release_gates/v${VERSION}.json\`) are not yet present for \`${COMMIT_SHA}\` (ADR-0005 / ADR-0007)."
+          gate_ready="false"
+          if python3 scripts/release.py check-gates --repo .receipt-main --version "${VERSION}" --sha "${COMMIT_SHA}" --json > dist/device-gate.json; then
+            gate_ready="true"
           fi
+          prerelease_args=()
+          if [[ "$gate_ready" != "true" ]]; then
+            prerelease_args=(--prerelease)
+          fi
+          gate_status="$(python3 - dist/device-gate.json "${GITHUB_REPOSITORY}" "${COMMIT_SHA}" <<'PY'
+          import json, sys
+          doc = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          repo, sha = sys.argv[2], sys.argv[3]
+          if doc.get("ready"):
+              c = doc["gates"]["cuda"]
+              m = doc["gates"]["metal"]
+              c_url = f"https://github.com/{repo}/blob/main/{c['receipt_ref']}"
+              m_url = f"https://github.com/{repo}/blob/main/{m['receipt_ref']}"
+              print(
+                  f"VERIFIED for `{sha}` (manifest `{doc['receipt_manifest']}` on `main`): "
+                  f"CUDA ({c['device']}): [{c['receipt_ref']}]({c_url}); "
+                  f"Metal ({m['device']}, 0-ULP shader manifest `{m['shader_manifest_sha256'][:12]}`): "
+                  f"[{m['receipt_ref']}]({m_url})."
+              )
+          else:
+              reasons = "; ".join(doc.get("errors", [])[:3]) or "receipt manifest missing"
+              print(
+                  f"PENDING: Published as a GitHub pre-release because verified CUDA + Metal device gate "
+                  f"receipts (`eval/published/release_gates/v{doc['version']}.json` on `main`) are not yet "
+                  f"verified for `{sha}` ({reasons}; ADR-0005 / ADR-0007)."
+              )
+          PY
+          )"
 
           cat > dist/RELEASE_NOTES.md <<EOF
           ## Prebuilt binaries
@@ -573,28 +691,21 @@ jobs:
 
           assets=(dist/erallm-*.tar.gz dist/erallm-*.zip "dist/erallm-v${VERSION}-sbom.cdx.json" dist/SHA256SUMS.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # Refuse blind overwrite if an already-uploaded asset has a different SHA-256 digest.
-            existing_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
-            python3 - "$existing_json" "${assets[@]}" <<'PY'
-          import hashlib, json, pathlib, sys
-          rel = json.loads(sys.argv[1])
-          by_name = {a["name"]: a for a in rel.get("assets", []) if isinstance(a, dict) and a.get("name")}
-          for raw_path in sys.argv[2:]:
-              p = pathlib.Path(raw_path)
-              meta = by_name.get(p.name)
-              if not meta:
-                  continue
-              digest = meta.get("digest")
-              if isinstance(digest, str) and digest.startswith("sha256:"):
-                  local_sha = hashlib.sha256(p.read_bytes()).hexdigest()
-                  remote_sha = digest.removeprefix("sha256:").lower()
-                  if local_sha != remote_sha:
-                      raise SystemExit(
-                          f"ERROR: refusing to clobber existing asset {p.name} with mismatched SHA-256 "
-                          f"(remote={remote_sha}, local={local_sha})"
-                      )
-          PY
-            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > dist/existing-release.json
+            python3 scripts/reconcile_release_assets.py \
+              --release-json dist/existing-release.json \
+              --gate-ready "${gate_ready}" \
+              --assets "${assets[@]}" > dist/reconcile-plan.json
+            mapfile -t missing_assets < <(python3 -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["missing_assets"]))' dist/reconcile-plan.json)
+            if [[ "${#missing_assets[@]}" -gt 0 && -n "${missing_assets[0]}" ]]; then
+              gh release upload "$TAG" "${missing_assets[@]}"
+            else
+              echo "[publish] All ${#assets[@]} release assets already uploaded with matching SHA-256; skipping upload."
+            fi
+            should_promote="$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1]))["should_promote"] else "false")' dist/reconcile-plan.json)"
+            if [[ "$should_promote" == "true" ]]; then
+              gh release edit "$TAG" --prerelease=false --notes-file dist/RELEASE_NOTES.md
+            fi
           else
             gh release create "$TAG" "${assets[@]}" \
               --title "$TAG" \
