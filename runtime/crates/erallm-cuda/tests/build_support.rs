@@ -200,6 +200,33 @@ fn msvc_crt_and_windows_runtime_discovery() {
         None
     );
 
+    // Same-root mismatch regression: when both CUDA 12 and CUDA 13 DLLs sit in one root,
+    // the linked `cublas.lib` import library is authoritative (prevents LNK4199).
+    let mixed_same = erallm_runtime::fixtures::scratch_dir("cuda_build_support_mixed_same");
+    let mixed_lib = mixed_same.join("lib").join("x64");
+    let mixed_bin = mixed_same.join("bin");
+    std::fs::create_dir_all(&mixed_lib).unwrap();
+    std::fs::create_dir_all(&mixed_bin).unwrap();
+    std::fs::write(mixed_bin.join("cublas64_12.dll"), b"").unwrap();
+    std::fs::write(mixed_bin.join("cublas64_13.dll"), b"").unwrap();
+    std::fs::write(
+        mixed_lib.join("cublas.lib"),
+        b"!<arch>\n\0cublasCreate_v2\0cublas64_12.dll\0",
+    )
+    .unwrap();
+    assert_eq!(
+        build_support::find_cublas_dll(std::slice::from_ref(&mixed_same), "x86_64", true)
+            .as_deref(),
+        Some("cublas64_12.dll")
+    );
+    // Without a recognizable import in `cublas.lib`, ambiguous DLL majors in `bin/` fail closed.
+    std::fs::write(mixed_lib.join("cublas.lib"), b"").unwrap();
+    assert_eq!(
+        build_support::find_cublas_dll(std::slice::from_ref(&mixed_same), "x86_64", true),
+        None
+    );
+
+    erallm_runtime::fixtures::cleanup(&mixed_same);
     erallm_runtime::fixtures::cleanup(&lib_only);
     erallm_runtime::fixtures::cleanup(&root13);
     erallm_runtime::fixtures::cleanup(&root);

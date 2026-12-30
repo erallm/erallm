@@ -145,7 +145,7 @@ pub fn cudart_link_lib(
 }
 
 fn find_cublas_dll_in_root(root: &Path) -> Option<String> {
-    let mut matches = Vec::new();
+    let mut found: Option<(u32, String)> = None;
     for rel in ["bin", "bin/x64"] {
         let dir = root.join(rel);
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -158,19 +158,18 @@ fn find_cublas_dll_in_root(root: &Path) -> Option<String> {
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            let lower = name.to_ascii_lowercase();
-            if let Some(rest) = lower
-                .strip_prefix("cublas64_")
-                .and_then(|s| s.strip_suffix(".dll"))
-            {
-                if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
-                    matches.push(name);
-                }
+            let Some(major) = cublas_dll_major(&name) else {
+                continue;
+            };
+            let canonical = format!("cublas64_{major}.dll");
+            match &found {
+                Some((prev_major, _)) if *prev_major != major => return None,
+                Some(_) => {}
+                None => found = Some((major, canonical)),
             }
         }
     }
-    matches.sort();
-    matches.pop()
+    found.map(|(_, name)| name)
 }
 
 /// Extract the major version from a `cublas64_<major>.dll` filename.
@@ -185,9 +184,17 @@ pub fn cublas_dll_major(dll_name: &str) -> Option<u32> {
     digits.parse::<u32>().ok()
 }
 
+enum ImportLibProbe {
+    Found(String),
+    NotFound,
+    Ambiguous,
+}
+
 /// Extract a unique `cublas64_<major>.dll` import name from a COFF `cublas.lib` archive.
-fn cublas_dll_from_import_lib(lib_path: &Path) -> Option<String> {
-    let bytes = fs::read(lib_path).ok()?;
+fn cublas_dll_from_import_lib(lib_path: &Path) -> ImportLibProbe {
+    let Ok(bytes) = fs::read(lib_path) else {
+        return ImportLibProbe::NotFound;
+    };
     let mut found: Option<(u32, String)> = None;
     for chunk in bytes.split(|&b| b == 0) {
         if chunk.len() < "cublas64_0.dll".len() || chunk.len() > 32 {
@@ -201,20 +208,24 @@ fn cublas_dll_from_import_lib(lib_path: &Path) -> Option<String> {
         };
         let canonical = format!("cublas64_{major}.dll");
         match &found {
-            Some((prev_major, _)) if *prev_major != major => return None,
+            Some((prev_major, _)) if *prev_major != major => return ImportLibProbe::Ambiguous,
             Some(_) => {}
             None => found = Some((major, canonical)),
         }
     }
-    found.map(|(_, name)| name)
+    match found {
+        Some((_, name)) => ImportLibProbe::Found(name),
+        None => ImportLibProbe::NotFound,
+    }
 }
 
 /// Discover the runtime `cublas64_<major>.dll` matching the first Toolkit root that supplies
 /// `cublas.lib` in linker search order.
 ///
-/// On MSVC, once the linked `cublas.lib` is located, the DLL name comes from that root's `bin/`
-/// directories or from the import library itself; never fall back to a different Toolkit root
-/// whose DLL major version could disagree with the linked `cublas.lib`.
+/// On MSVC, the linked `cublas.lib` import library is authoritative so a stray DLL from another
+/// CUDA major version in the same root cannot produce a mismatched `/DELAYLOAD` (LNK4199). If
+/// `cublas.lib` contains no recognizable import entry, fall back to a unique `cublas64_<major>.dll`
+/// in that same root's `bin/` directories, and never fall back to a different Toolkit root.
 pub fn find_cublas_dll(roots: &[PathBuf], arch: &str, msvc: bool) -> Option<String> {
     if msvc {
         for root in roots {
@@ -223,8 +234,11 @@ pub fn find_cublas_dll(roots: &[PathBuf], arch: &str, msvc: bool) -> Option<Stri
                 .map(|dir| dir.join("cublas.lib"))
                 .find(|path| path.is_file())
             {
-                return find_cublas_dll_in_root(root)
-                    .or_else(|| cublas_dll_from_import_lib(&lib_path));
+                return match cublas_dll_from_import_lib(&lib_path) {
+                    ImportLibProbe::Found(dll) => Some(dll),
+                    ImportLibProbe::Ambiguous => None,
+                    ImportLibProbe::NotFound => find_cublas_dll_in_root(root),
+                };
             }
         }
     }
