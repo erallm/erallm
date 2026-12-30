@@ -42,7 +42,7 @@ jobs:
         run: |
           uv lock --check
           uv export --frozen --no-hashes --no-emit-workspace --no-dev -o "${RUNNER_TEMP}/requirements.txt"
-          uvx --from pip-audit pip-audit -r "${RUNNER_TEMP}/requirements.txt" --no-deps --disable-pip
+          uvx --from pip-audit==2.10.1 pip-audit -r "${RUNNER_TEMP}/requirements.txt" --no-deps --disable-pip
 
   supply-chain-hygiene:
     name: SBOM, manifests, links, and workflow policy audit

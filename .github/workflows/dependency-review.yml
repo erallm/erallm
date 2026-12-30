@@ -1,4 +1,5 @@
-# PR dependency review for Cargo, Python, and npm ecosystems (0-GPU, read-only).
+# PR dependency & supply-chain review across Cargo, Python (`uv.lock`), and SBOM/CUDA pins.
+# Fork-safe and zero-API-privilege (`contents: read` only; does not depend on GitHub GHAS/Dependency Graph).
 name: Dependency Review
 
 on:
@@ -8,19 +9,28 @@ permissions:
   contents: read
 
 concurrency:
-  group: dependency-review-${{ github.ref }}
+  group: dependency-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   dependency-review:
-    name: dependency review
+    name: dependency review (cargo-deny, pip-audit, SBOM)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+      - name: Rust dependency, advisory, ban, and license audit (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          fail-on-severity: moderate
-          deny-licenses: GPL-2.0, GPL-3.0, AGPL-3.0, LGPL-2.1, LGPL-3.0
+          python-version: "3.12"
+          enable-cache: true
+      - name: Python locked dependency advisory audit (pip-audit)
+        run: |
+          uv lock --check
+          uv export --frozen --no-hashes --no-emit-workspace --no-dev -o "${RUNNER_TEMP}/requirements.txt"
+          uvx --from pip-audit==2.10.1 pip-audit -r "${RUNNER_TEMP}/requirements.txt" --no-deps --disable-pip
+      - name: Verify SBOM inventory and pinned CUDA redist SHA-256 digests
+        run: uv run --no-sync python scripts/gen_sbom.py --self-test --repo .
