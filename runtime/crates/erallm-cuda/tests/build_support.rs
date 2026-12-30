@@ -169,6 +169,38 @@ fn msvc_crt_and_windows_runtime_discovery() {
     assert_eq!(build_support::cublas_dll_major("CUBLAS64_13.DLL"), Some(13));
     assert_eq!(build_support::cublas_dll_major("cublasLt64_12.dll"), None);
 
+    // Import-library fallback when `cublas.lib` is present without `bin/cublas64_*.dll`,
+    // and fail-closed behavior (no cross-root fallback) when the linked `cublas.lib` has no
+    // recognizable or unambiguous DLL name.
+    let lib_only = erallm_runtime::fixtures::scratch_dir("cuda_build_support_lib_only");
+    let lib_only_x64 = lib_only.join("lib").join("x64");
+    std::fs::create_dir_all(&lib_only_x64).unwrap();
+    std::fs::write(lib_only_x64.join("cublas.lib"), b"").unwrap();
+    assert_eq!(
+        build_support::find_cublas_dll(&[lib_only.clone(), root13.clone()], "x86_64", true),
+        None
+    );
+    std::fs::write(
+        lib_only_x64.join("cublas.lib"),
+        b"!<arch>\n\0cublasCreate_v2\0CUBLAS64_12.DLL\0",
+    )
+    .unwrap();
+    assert_eq!(
+        build_support::find_cublas_dll(&[lib_only.clone(), root13.clone()], "x86_64", true)
+            .as_deref(),
+        Some("cublas64_12.dll")
+    );
+    std::fs::write(
+        lib_only_x64.join("cublas.lib"),
+        b"!<arch>\n\0cublas64_12.dll\0cublas64_13.dll\0",
+    )
+    .unwrap();
+    assert_eq!(
+        build_support::find_cublas_dll(std::slice::from_ref(&lib_only), "x86_64", true),
+        None
+    );
+
+    erallm_runtime::fixtures::cleanup(&lib_only);
     erallm_runtime::fixtures::cleanup(&root13);
     erallm_runtime::fixtures::cleanup(&root);
 }

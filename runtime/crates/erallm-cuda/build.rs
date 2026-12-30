@@ -66,7 +66,13 @@ fn main() {
         .cloned()
         .collect();
     let cublas_dll = if msvc {
-        build_support::find_cublas_dll(&search_roots, &arch, true)
+        Some(
+            build_support::find_cublas_dll(&search_roots, &arch, true).expect(
+                "MSVC CUDA build requires cublas64_<major>.dll for /DELAYLOAD: neither \
+                 bin/cublas64_*.dll nor a recognizable cublas64_<major>.dll import inside \
+                 lib/x64/cublas.lib was found under CUDA_HOME/CUDA_PATH/NVCC roots",
+            ),
+        )
     } else {
         None
     };

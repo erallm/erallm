@@ -185,16 +185,47 @@ pub fn cublas_dll_major(dll_name: &str) -> Option<u32> {
     digits.parse::<u32>().ok()
 }
 
+/// Extract a unique `cublas64_<major>.dll` import name from a COFF `cublas.lib` archive.
+fn cublas_dll_from_import_lib(lib_path: &Path) -> Option<String> {
+    let bytes = fs::read(lib_path).ok()?;
+    let mut found: Option<(u32, String)> = None;
+    for chunk in bytes.split(|&b| b == 0) {
+        if chunk.len() < "cublas64_0.dll".len() || chunk.len() > 32 {
+            continue;
+        }
+        let Ok(token) = std::str::from_utf8(chunk) else {
+            continue;
+        };
+        let Some(major) = cublas_dll_major(token) else {
+            continue;
+        };
+        let canonical = format!("cublas64_{major}.dll");
+        match &found {
+            Some((prev_major, _)) if *prev_major != major => return None,
+            Some(_) => {}
+            None => found = Some((major, canonical)),
+        }
+    }
+    found.map(|(_, name)| name)
+}
+
 /// Discover the runtime `cublas64_<major>.dll` matching the first Toolkit root that supplies
-/// `cublas.lib` in linker search order (falls back to the first root containing `cublas64_*.dll`).
+/// `cublas.lib` in linker search order.
+///
+/// On MSVC, once the linked `cublas.lib` is located, the DLL name comes from that root's `bin/`
+/// directories or from the import library itself; never fall back to a different Toolkit root
+/// whose DLL major version could disagree with the linked `cublas.lib`.
 pub fn find_cublas_dll(roots: &[PathBuf], arch: &str, msvc: bool) -> Option<String> {
     if msvc {
-        if let Some(selected) = roots.iter().find(|root| {
-            lib_dirs(root, arch, true)
-                .iter()
-                .any(|dir| dir.join("cublas.lib").is_file())
-        }) {
-            return find_cublas_dll_in_root(selected);
+        for root in roots {
+            if let Some(lib_path) = lib_dirs(root, arch, true)
+                .into_iter()
+                .map(|dir| dir.join("cublas.lib"))
+                .find(|path| path.is_file())
+            {
+                return find_cublas_dll_in_root(root)
+                    .or_else(|| cublas_dll_from_import_lib(&lib_path));
+            }
         }
     }
     roots.iter().find_map(|root| find_cublas_dll_in_root(root))
