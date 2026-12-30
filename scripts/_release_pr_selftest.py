@@ -388,6 +388,9 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
                     {"name": f"erallm-{tag}-aarch64-apple-darwin.tar.gz"},
                     {"name": f"erallm-{tag}-x86_64-unknown-linux-gnu-nocuda.tar.gz"},
                     {"name": f"erallm-{tag}-aarch64-unknown-linux-gnu-nocuda.tar.gz"},
+                    {"name": f"erallm-{tag}-x86_64-pc-windows-msvc-nocuda.zip"},
+                    {"name": f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12.zip"},
+                    {"name": f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12-runtime.zip"},
                     {"name": "SHA256SUMS.txt"},
                 ]
                 return 200, json.dumps({"tag_name": tag, "assets": assets})
@@ -412,16 +415,37 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
 
         return _fetch
 
-    ok_f = _mock_ok("0.2.0")
-    ok_rec = verify_live_release("0.2.0", fetch_fn=ok_f)
+    ok_f = _mock_ok("0.3.0")
+    ok_rec = verify_live_release("0.3.0", fetch_fn=ok_f)
     assert (
         ok_rec["ok"] is True
         and len(ok_rec["checks"]) == 1 + len(LIVE_CRATES) + len(LIVE_PYPI_PACKAGES) + 4
     )
 
+    # Missing any Windows ZIP asset MUST fail github-release.
+    for omitted in (
+        "erallm-v0.3.0-x86_64-pc-windows-msvc-nocuda.zip",
+        "erallm-v0.3.0-x86_64-pc-windows-msvc-cuda12.zip",
+        "erallm-v0.3.0-x86_64-pc-windows-msvc-cuda12-runtime.zip",
+    ):
+
+        def _drop_win(url: str, timeout: float, drop: str = omitted) -> tuple[int, str]:
+            st, body = ok_f(url, timeout)
+            if "api.github.com" in url:
+                payload = json.loads(body)
+                payload["assets"] = [a for a in payload["assets"] if a["name"] != drop]
+                return st, json.dumps(payload)
+            return st, body
+
+        w_rec = verify_live_release("0.3.0", fetch_fn=_drop_win)
+        assert w_rec["ok"] is False and any(
+            c["surface"] == "github-release" and not c["ok"] and omitted in c["detail"]
+            for c in w_rec["checks"]
+        ), w_rec["checks"]
+
     # Stale llms.txt fails.
     bad_rec = verify_live_release(
-        "0.2.0",
+        "0.3.0",
         fetch_fn=lambda u, t: (200, "stale v0.1.4") if "llms.txt" in u else ok_f(u, t),
     )
     assert bad_rec["ok"] is False and any(
@@ -432,11 +456,11 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
     for yanked_body in (
         json.dumps(
             {
-                "info": {"version": "0.2.0", "yanked": True},
+                "info": {"version": "0.3.0", "yanked": True},
                 "urls": [
                     {
-                        "filename": "erallm-0.2.0.whl",
-                        "url": "https://files.pythonhosted.org/erallm-0.2.0.whl",
+                        "filename": "erallm-0.3.0.whl",
+                        "url": "https://files.pythonhosted.org/erallm-0.3.0.whl",
                         "yanked": False,
                     }
                 ],
@@ -444,11 +468,11 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
         ),
         json.dumps(
             {
-                "info": {"version": "0.2.0"},
+                "info": {"version": "0.3.0"},
                 "urls": [
                     {
-                        "filename": "erallm-0.2.0.whl",
-                        "url": "https://files.pythonhosted.org/erallm-0.2.0.whl",
+                        "filename": "erallm-0.3.0.whl",
+                        "url": "https://files.pythonhosted.org/erallm-0.3.0.whl",
                         "yanked": False,
                     }
                 ],
@@ -456,32 +480,32 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
         ),
         json.dumps(
             {
-                "info": {"version": "0.2.0", "yanked": False},
+                "info": {"version": "0.3.0", "yanked": False},
                 "urls": [
                     {
-                        "filename": "erallm-0.2.0.whl",
-                        "url": "https://files.pythonhosted.org/erallm-0.2.0.whl",
+                        "filename": "erallm-0.3.0.whl",
+                        "url": "https://files.pythonhosted.org/erallm-0.3.0.whl",
                         "yanked": True,
                     }
                 ],
             }
         ),
-        json.dumps({"info": {"version": "0.2.0", "yanked": False}, "urls": [{}]}),
+        json.dumps({"info": {"version": "0.3.0", "yanked": False}, "urls": [{}]}),
         json.dumps(
             {
-                "info": {"version": "0.2.0", "yanked": False},
+                "info": {"version": "0.3.0", "yanked": False},
                 "urls": [
                     {
-                        "filename": "erallm-0.2.0.whl",
-                        "url": "https://files.pythonhosted.org/erallm-0.2.0.whl",
+                        "filename": "erallm-0.3.0.whl",
+                        "url": "https://files.pythonhosted.org/erallm-0.3.0.whl",
                     }
                 ],
             }
         ),
-        json.dumps({"info": {"version": "0.2.0", "yanked": False}, "urls": []}),
+        json.dumps({"info": {"version": "0.3.0", "yanked": False}, "urls": []}),
     ):
         y_rec = verify_live_release(
-            "0.2.0",
+            "0.3.0",
             fetch_fn=lambda u, t, b=yanked_body: (
                 (200, b) if "pypi.org/pypi/erallm/" in u else ok_f(u, t)
             ),

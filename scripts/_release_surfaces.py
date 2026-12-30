@@ -363,6 +363,9 @@ def verify_live_release(
         f"erallm-{tag}-aarch64-apple-darwin.tar.gz",
         f"erallm-{tag}-x86_64-unknown-linux-gnu-nocuda.tar.gz",
         f"erallm-{tag}-aarch64-unknown-linux-gnu-nocuda.tar.gz",
+        f"erallm-{tag}-x86_64-pc-windows-msvc-nocuda.zip",
+        f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12.zip",
+        f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12-runtime.zip",
         "SHA256SUMS.txt",
     }
     if st != 200:
