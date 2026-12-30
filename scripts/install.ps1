@@ -182,10 +182,34 @@ try {
         Copy-Item -LiteralPath $item.Src -Destination (Join-Path $verifyDir (Split-Path -Leaf $item.Dest)) -Force
     }
     $verifyExe = Join-Path $verifyDir "erallm.exe"
-    $verifyOut = & $verifyExe --version 2>&1
-    if ($LASTEXITCODE -ne 0) {
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $verifyExe
+    $psi.Arguments = "--version"
+    $psi.WorkingDirectory = $verifyDir
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $verifyExit = -1
+    $verifyOut = ""
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        try {
+            $stderrTask = $proc.StandardError.ReadToEndAsync()
+            $stdoutText = $proc.StandardOutput.ReadToEnd()
+            $proc.WaitForExit()
+            $stderrText = $stderrTask.GetAwaiter().GetResult()
+            $verifyExit = $proc.ExitCode
+            $verifyOut = ($stdoutText + "`n" + $stderrText).Trim()
+        } finally {
+            $proc.Dispose()
+        }
+    } catch {
+        $verifyOut = $_.Exception.Message
+    }
+    if ($verifyExit -ne 0) {
         $buildCmd = if ($UseCuda) { "cargo install --locked erallm --features cuda" } else { "cargo install --locked erallm" }
-        throw "Staged binary failed startup verification ('erallm.exe --version', exit $LASTEXITCODE); prior installation (if any) was left untouched. Output: $($verifyOut -join ' '). Build from source instead: $buildCmd"
+        throw "Staged binary failed startup verification ('erallm.exe --version', exit $verifyExit); prior installation (if any) was left untouched. Output: $verifyOut. Build from source instead: $buildCmd"
     }
 
     # Phase 1: stage ALL replacement files before touching any live file.

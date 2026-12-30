@@ -48,6 +48,10 @@ public static class Program {
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $OutPath)) {
         throw "csc.exe failed to build $OutPath : $($out -join ' ')"
     }
+    $hdr = [System.IO.File]::ReadAllBytes($OutPath)
+    if ($hdr.Length -lt 2 -or $hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) {
+        throw "Stub '$OutPath' is not a valid PE executable"
+    }
 }
 
 function New-ZipFromMap {
@@ -62,8 +66,8 @@ function New-ZipFromMap {
                 New-Item -ItemType Directory -Force -Path $parent | Out-Null
             }
             $val = $Files[$rel]
-            if ($val -is [byte[]]) {
-                [System.IO.File]::WriteAllBytes($dst, $val)
+            if ($val -is [System.IO.FileInfo]) {
+                Copy-Item -LiteralPath $val.FullName -Destination $dst -Force
             } else {
                 [System.IO.File]::WriteAllText($dst, [string]$val, [System.Text.UTF8Encoding]::new($false))
             }
@@ -80,22 +84,22 @@ function New-ZipFromMap {
 }
 
 $StubDir = Join-Path $WorkBase "stubs"
-New-StubExe -OutPath (Join-Path $StubDir "prior.exe") -Message "erallm 0.3.0 (prior)" -ExitCode 0
-New-StubExe -OutPath (Join-Path $StubDir "nocuda.exe") -Message "erallm 0.4.0 (nocuda)" -ExitCode 0
-New-StubExe -OutPath (Join-Path $StubDir "cuda12.exe") -Message "erallm 0.4.0 (cuda12)" -ExitCode 0
-New-StubExe -OutPath (Join-Path $StubDir "bad_startup.exe") -Message "simulated loader failure" -ExitCode 1
-
-$PriorBytes = [System.IO.File]::ReadAllBytes((Join-Path $StubDir "prior.exe"))
-$NoCudaBytes = [System.IO.File]::ReadAllBytes((Join-Path $StubDir "nocuda.exe"))
-$CudaBytes = [System.IO.File]::ReadAllBytes((Join-Path $StubDir "cuda12.exe"))
-$BadStartupBytes = [System.IO.File]::ReadAllBytes((Join-Path $StubDir "bad_startup.exe"))
+$PriorExe = Join-Path $StubDir "prior.exe"
+$NoCudaExe = Join-Path $StubDir "nocuda.exe"
+$CudaExe = Join-Path $StubDir "cuda12.exe"
+$BadStartupExe = Join-Path $StubDir "bad_startup.exe"
+New-StubExe -OutPath $PriorExe -Message "erallm 0.3.0 (prior)" -ExitCode 0
+New-StubExe -OutPath $NoCudaExe -Message "erallm 0.4.0 (nocuda)" -ExitCode 0
+New-StubExe -OutPath $CudaExe -Message "erallm 0.4.0 (cuda12)" -ExitCode 0
+New-StubExe -OutPath $BadStartupExe -Message "simulated loader failure" -ExitCode 1
 
 function Seed-ReleaseDir {
     param(
         [string]$ReleaseDir,
         [string]$Version = "0.4.0",
         [switch]$DropCublasLt,
-        [switch]$FailingExe
+        [switch]$FailingExe,
+        [switch]$CorruptExe
     )
     New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
     $tag = "v$Version"
@@ -104,9 +108,17 @@ function Seed-ReleaseDir {
     foreach ($variant in @("nocuda", "cuda12")) {
         $pkg = "erallm-$tag-x86_64-pc-windows-msvc-$variant"
         $zipName = "$pkg.zip"
-        $exeBytes = if ($FailingExe) { $BadStartupBytes } elseif ($variant -eq "cuda12") { $CudaBytes } else { $NoCudaBytes }
+        $exePayload = if ($CorruptExe) {
+            "NOT_A_VALID_PE_BINARY"
+        } elseif ($FailingExe) {
+            [System.IO.FileInfo]::new($BadStartupExe)
+        } elseif ($variant -eq "cuda12") {
+            [System.IO.FileInfo]::new($CudaExe)
+        } else {
+            [System.IO.FileInfo]::new($NoCudaExe)
+        }
         $hash = New-ZipFromMap -ZipPath (Join-Path $ReleaseDir $zipName) -Files @{
-            "$pkg\erallm.exe"             = $exeBytes
+            "$pkg\erallm.exe"             = $exePayload
             "$pkg\LICENSE"                = "Apache-2.0"
             "$pkg\THIRD_PARTY_NOTICES.md" = "Notices"
         }
@@ -185,7 +197,7 @@ try {
     # Pre-seed prior install for negative preservation checks.
     $destPreserve = Join-Path $WorkBase "dest-preserve"
     New-Item -ItemType Directory -Force -Path $destPreserve | Out-Null
-    [System.IO.File]::WriteAllBytes((Join-Path $destPreserve "erallm.exe"), $PriorBytes)
+    Copy-Item -LiteralPath $PriorExe -Destination (Join-Path $destPreserve "erallm.exe") -Force
     foreach ($f in @("cublas64_12.dll", "cublasLt64_12.dll", "NVIDIA_CUDA_EULA.txt")) {
         [System.IO.File]::WriteAllText((Join-Path $destPreserve $f), "PRIOR_$f", [System.Text.UTF8Encoding]::new($false))
     }
@@ -226,7 +238,14 @@ try {
         & $Installer -Version "v0.4.0" -LocalDir $relBadStart -InstallDir $destPreserve -Cuda -NoModifyPath
     }
 
-    # 8. Read-locked erallm.exe during Phase 2b File.Replace rolls back ALREADY-SWAPPED DLLs cleanly.
+    # 8. Checksum-valid corrupt (non-PE) exe fails Phase 0 startup verification cleanly BEFORE mutating live files.
+    $relCorrupt = Join-Path $WorkBase "rel-corrupt-pe"
+    Seed-ReleaseDir -ReleaseDir $relCorrupt -Version "0.4.0" -CorruptExe
+    Assert-Fails -Label "corrupt-pe-startup-failure" -ExpectedPattern "failed startup verification" -Action {
+        & $Installer -Version "v0.4.0" -LocalDir $relCorrupt -InstallDir $destPreserve -Cuda -NoModifyPath
+    }
+
+    # 9. Read-locked erallm.exe during Phase 2b File.Replace rolls back ALREADY-SWAPPED DLLs cleanly.
     $lockStream = [System.IO.File]::Open((Join-Path $destPreserve "erallm.exe"), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
     try {
         Assert-Fails -Label "mid-swap-rollback" -ExpectedPattern "." -Action {
@@ -250,7 +269,7 @@ try {
         @(Get-ChildItem -LiteralPath $destPreserve -Force -Filter ".erallm-*").Count -ne 0) {
         throw "leftover staging files after rollback in $destPreserve"
     }
-    Write-Host "[test-install-ps1] PASS: all 8 Windows offline installer, startup verification & atomic rollback checks passed"
+    Write-Host "[test-install-ps1] PASS: all 9 Windows offline installer, startup verification & atomic rollback checks passed"
 } finally {
     if (Test-Path -LiteralPath $WorkBase) {
         Remove-Item -LiteralPath $WorkBase -Recurse -Force -ErrorAction SilentlyContinue
