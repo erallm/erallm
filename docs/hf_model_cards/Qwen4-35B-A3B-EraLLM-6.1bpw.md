@@ -19,27 +19,27 @@ tags:
 
 **[Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) in 40.33 GiB (`6.1430 bpw` measured): -5.4% Public 530k KL vs ExLlamaV3 6.08bpw while 5.72 GiB smaller, and -3.2% Public 530k KL vs GGUF Q8_0 while 15.54 GiB smaller, tying both on Chat macro within 95% CI. Designed for >=64 GB Apple Silicon (Metal) and >=32 GB / multi-GPU CUDA setups.**
 
-**Minimum runtime:** `erallm >= v0.1.5` is required for this v2 checkpoint (`architecture.topology.norm_convention = "zero_centred"` and 6-bit 8-shard `Q4PLES1` PLE support); current release `v0.2.0` is recommended. Earlier versions (`< v0.1.5`) cannot load this checkpoint.
+**Minimum runtime:** `erallm >= v0.1.5` is required for this v2 checkpoint (`architecture.topology.norm_convention = "zero_centred"` and 6-bit 8-shard `Q4PLES1` PLE support); `v0.3.0` is recommended (native Windows x64 CUDA + MoE slab coalescing). Earlier versions (`< v0.1.5`) cannot load this checkpoint.
 
-[erallm.dev](https://erallm.dev) · [GitHub](https://github.com/erallm/erallm) · [Releases (v0.2.0)](https://github.com/erallm/erallm/releases) · [Collection](https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589) · Siblings: [3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) · [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) · [5.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw) · Apache-2.0
+[erallm.dev](https://erallm.dev) · [GitHub](https://github.com/erallm/erallm) · [Releases](https://github.com/erallm/erallm/releases) · [Collection](https://huggingface.co/collections/erallm-dev/qwen4-35b-a3b-erallm-6b18bc2590b458908b93f589) · Siblings: [3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) · [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) · [5.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw) · Apache-2.0
 
 ## Pick a variant
 
 | Repository | Measured rate | Disk | Non-PLE shards + PLE | Public 530k KL | Chat 152i macro KL | RTX 4090 CUDA (Hard) | Manifest |
 |---|---:|---:|---|---:|---:|---|---|
-| [3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) | 3.3030 bpw | 21.70 GiB | 14.38 GiB + 7.30 GiB | 0.082364 | 0.069777 | 216.0 tok/s · 15.62 GiB VRAM | `efee59b2` |
-| [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) | 4.2401 bpw | 27.85 GiB | 18.14 GiB + 9.69 GiB | 0.047462 | 0.035512 | 213.7 tok/s · 19.11 GiB VRAM | `fc16d853` |
-| [5.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw) | 5.0988 bpw | 33.48 GiB | 21.39 GiB + 12.07 GiB | 0.033720 | 0.024894 | 146.0 tok/s · 22.61 GiB VRAM | `a7cb3b23` |
+| [3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) | 3.3030 bpw | 21.70 GiB | 14.38 GiB + 7.30 GiB | 0.082364 | 0.069777 | 215.6 tok/s · 14.51 GiB VRAM | `efee59b2` |
+| [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) | 4.2401 bpw | 27.85 GiB | 18.14 GiB + 9.69 GiB | 0.047462 | 0.035512 | 213.2 tok/s · 18.18 GiB VRAM | `fc16d853` |
+| [5.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw) | 5.0988 bpw | 33.48 GiB | 21.39 GiB + 12.07 GiB | 0.033720 | 0.024894 | 147.3 tok/s · 21.50 GiB VRAM | `a7cb3b23` |
 | **[6.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-6.1bpw) (this repo)** | **6.1430 bpw** | **40.33 GiB** | **25.86 GiB + 14.45 GiB** | **0.026333** | **0.017965** | **>24 GiB VRAM (32+ GB GPU / >=64 GB Mac)** | `78351087` |
 
 - **>=64 GB Apple Silicon:** choose this repo (`6.1bpw`) for the highest published fidelity. Metal reads the `14.45 GiB` 6-bit `Q4PLES1` PLE table via zero-copy mmap.
-- **CUDA:** passes `erallm check` on `v0.2.0`; the `25.86 GiB` non-PLE shards exceed a single 24 GiB GPU for full GPU offload. Use a >=32 GB GPU (host-PLE CUDA) or multi-GPU setup; for a single 24 GB GPU (such as RTX 4090), choose [5.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw), [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw), or [3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw).
+- **CUDA:** passes `erallm check` on `v0.3.0`; the `25.86 GiB` non-PLE shards exceed a single 24 GiB GPU for full GPU offload. Use a >=32 GB GPU (host-PLE CUDA) or multi-GPU setup; for a single 24 GB GPU (such as RTX 4090), choose [5.1bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw), [4.2bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw), or [3.3bpw](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw).
 
-<sub>KL measured against FP32-evaluated BF16 teacher (`base_fp32`, `TF32=off`), FP64 full-vocab reduction, Hard Top-8 routing. Sibling RTX 4090 CUDA numbers are `erallm v0.2.0` (`3bac096`) zero-offload 40-layer runs with `--speculative off` (`11.2k-12.6k tok/s` prefill, `4.5x` vs `v0.1.5` `2.5k-2.8k tok/s`).</sub>
+<sub>KL measured against FP32-evaluated BF16 teacher (`base_fp32`, `TF32=off`), FP64 full-vocab reduction, Hard Top-8 routing. Sibling RTX 4090 CUDA numbers are `erallm v0.3.0` (`93ac691`) zero-offload 40-layer runs with `--speculative off` (`11.0k-12.5k tok/s` prefill on 3.3/4.2bpw; MoE slab coalescing lowers peak VRAM by `0.93–1.11 GiB` vs `v0.2.0`).</sub>
 
-## Quickstart (`erallm >= v0.1.5`, latest `v0.2.0`)
+## Quickstart (`erallm >= v0.1.5`)
 
-Install `erallm` (requires `>= v0.1.5`; latest `v0.2.0`) from [crates.io](https://crates.io/crates/erallm), download prebuilt macOS Metal or Linux `-nocuda` binaries from [GitHub Releases](https://github.com/erallm/erallm/releases), or install Python format/quant/eval tools from [PyPI](https://pypi.org/project/erallm/):
+Install `erallm` (requires `>= v0.1.5`) from [crates.io](https://crates.io/crates/erallm), download prebuilt macOS Metal, Linux `-nocuda`, or Windows x64 CUDA/`-nocuda` archives from [GitHub Releases](https://github.com/erallm/erallm/releases), or install Python format/quant/eval tools from [PyPI](https://pypi.org/project/erallm/):
 
 ```bash
 cargo install --locked erallm                   # Apple Silicon Metal (on by default)
@@ -72,7 +72,7 @@ erallm serve Qwen4-35B-A3B-EraLLM-6.1bpw --backend cuda --port 8080
 
 - **Minimum version:** `erallm >= v0.1.5` is required because this checkpoint uses zero-centred RMSNorm weights (`norm_convention = "zero_centred"`), BF16 prefix dense projections, affine-8 `lm_head`, and a 6-bit `Q4PLES1` PLE container.
 - **Single 24 GiB GPU limit:** `25.86 GiB` of non-PLE shards exceeds a single 24 GiB GPU for full GPU offload. Use `>=64 GB` Apple Silicon or `>=32 GB` / multi-GPU CUDA with host-resident PLE.
-- **Timing and task-eval scope:** Apple Silicon Metal timing and peak RSS on the final v2 `6.1bpw` export have not yet been re-benchmarked. Full-suite task accuracy benchmarks (`EvalScope 1.15.1`) on `6.1bpw` v2 are pending.
+- **Timing and task-eval scope:** Apple Silicon Metal timing and peak RSS on the final v2 `6.1bpw` export have not yet been re-benchmarked. On the completed 5-benchmark paired `EvalScope 1.15.1` matrix (`n=4,958` common items across Global-MMLU-Lite, GSM8K, IFEval, MATH-500, GPQA Diamond), `6.1bpw` scores `84.69%` pooled / `83.80%` macro (statistically tied across all 8 evaluated checkpoints, McNemar `p >= 0.0829`); full 6-benchmark `16,551`-item EvalScope (`MMLU-Pro`, `LiveCodeBench v5`, paired BF16) remains pending.
 - **PLE architecture note:** non-PLE weights live in 8 Safetensors shards (`25.86 GiB`) while the per-layer embedding table (`14.45 GiB`) lives in `ple_table.bin` (`Q4PLES1`, host/mmap decoded).
 - **Inherited behavior:** quantization inherits the base model's capabilities, biases, and safety properties, and can alter outputs in ways KL divergence does not capture.
 

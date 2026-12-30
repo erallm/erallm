@@ -1,5 +1,5 @@
 // Single source of truth for every number on erallm.dev.
-// Values are copied from eval/published/metrics.json (schema v2, 2026-12-22). Keep README.md,
+// Values are copied from eval/published/metrics.json (schema v2, 2026-12-30). Keep README.md,
 // public/llms.txt and docs/hf_model_cards/ in sync when anything here changes, then run
 // `python3 scripts/metrics_checks.py check .`.
 
@@ -30,9 +30,9 @@ export interface Point {
 }
 
 /** Date of the published metrics (eval/published/metrics.json `metrics_date`). */
-export const METRICS_DATE = "2026-12-22";
+export const METRICS_DATE = "2026-12-30";
 /** Last content change of the page (JSON-LD dateModified, sitemap lastmod). */
-export const PAGE_DATE = "2026-12-22";
+export const PAGE_DATE = "2026-12-30";
 export const TOKENS = { total: "530k", sequences: 1038, length: 512 };
 /** Scoring protocol shared by every point: full-vocabulary FP64 KL against the FP32-evaluated BF16 teacher. */
 export const PROTOCOL = {
@@ -127,7 +127,7 @@ export interface Comparison extends Delta {
 export const comparisons: Record<string, Comparison> = {
   e33: { id: "e33", status: "Exported checkpoint · manifest efee59b2 · HuggingFace: erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw", versus: "q4km", klDeltaPct: -12.0, klCi95: [0.8649, 0.8971], chatDeltaPct: -18.7, chatCi95: [0.7633, 0.8712], diskSavedGib: 11.84, detail: "Measured rate 3.3030 bpw. 13.04 GiB smaller than Q4_K_M with its MTP head." },
   e42: { id: "e42", status: "Exported checkpoint · manifest fc16d853 · HuggingFace: erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw", versus: "udq4", klDeltaPct: -5.2, klCi95: [0.9374, 0.9586], chatDeltaPct: 6.5, chatCi95: [1.0233, 1.1116], diskSavedGib: 5.91, secondary: { versus: "x417", klDeltaPct: -16.0, chatDeltaPct: -7.6, diskSavedGib: 10.43 }, detail: "Measured rate 4.2401 bpw. Chat 152i macro KL is 6.5% higher than UD-Q4_K_XL (0.035512 vs 0.033355), outside the 95% CI." },
-  e51: { id: "e51", status: "Exported checkpoint · manifest a7cb3b23 · HuggingFace: erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw", versus: "udq4", klDeltaPct: -32.6, klCi95: [0.6652, 0.6815], chatDeltaPct: -25.4, chatCi95: [0.7101, 0.7813], diskSavedGib: 0.27, secondary: { versus: "x417", klDeltaPct: -40.3, chatDeltaPct: -35.3, diskSavedGib: 4.8 }, detail: "Measured rate 5.0988 bpw. Iso-disk with UD-Q4_K_XL. The highest-fidelity export that runs on one 24 GiB RTX 4090 (22.94 GiB peak VRAM with a 4K prompt)." },
+  e51: { id: "e51", status: "Exported checkpoint · manifest a7cb3b23 · HuggingFace: erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw", versus: "udq4", klDeltaPct: -32.6, klCi95: [0.6652, 0.6815], chatDeltaPct: -25.4, chatCi95: [0.7101, 0.7813], diskSavedGib: 0.27, secondary: { versus: "x417", klDeltaPct: -40.3, chatDeltaPct: -35.3, diskSavedGib: 4.8 }, detail: "Measured rate 5.0988 bpw. Iso-disk with UD-Q4_K_XL. The highest-fidelity export that runs on one 24 GiB RTX 4090 (21.83 GiB peak VRAM with a 4K prompt)." },
   e61: { id: "e61", status: "Exported checkpoint · manifest 78351087 · HuggingFace: erallm-dev/Qwen4-35B-A3B-EraLLM-6.1bpw", versus: "x608", klDeltaPct: -5.4, klCi95: [0.9358, 0.9568], chatDeltaPct: -4.1, chatCi95: [0.9112, 1.0055], chatTie: true, diskSavedGib: 5.72, secondary: { versus: "q8_0", klDeltaPct: -3.2, chatDeltaPct: 0.7, chatTie: true, diskSavedGib: 15.54 }, detail: "Measured rate 6.1430 bpw. Chat 152i ties ExLlamaV3 6.08bpw and Q8_0 within the 95% CI." },
 };
 
@@ -151,19 +151,19 @@ export const fitGroups: { base: string; entries: FitEntry[] }[] = [
   {
     base: BASE,
     entries: [
-      { rate: "3.3bpw", kl: 0.082364, gpuPeak4k: 15.94, macRss: 23.1, role: "smallest footprint" },
-      { rate: "4.2bpw", kl: 0.047462, gpuPeak4k: 19.43, macRss: 29.0, role: "speed sweet spot" },
-      { rate: "5.1bpw", kl: 0.03372, gpuPeak4k: 22.94, macRss: null, macFloor: 48, role: "max fidelity on 24 GB" },
+      { rate: "3.3bpw", kl: 0.082364, gpuPeak4k: 14.83, macRss: 23.1, role: "smallest footprint" },
+      { rate: "4.2bpw", kl: 0.047462, gpuPeak4k: 18.51, macRss: 29.0, role: "speed sweet spot" },
+      { rate: "5.1bpw", kl: 0.03372, gpuPeak4k: 21.83, macRss: null, macFloor: 48, role: "max fidelity on 24 GB" },
       { rate: "6.1bpw", kl: 0.026333, gpuPeak4k: null, macRss: null, gpuFloor: 25.86, macFloor: 64, role: "highest fidelity, 32 GB+" },
     ],
   },
 ];
 
-/** RTX 4090, erallm v0.2.0 (3bac096), 40 layers on GPU, --speculative off, mean of 2 warm reps, 128 generated tokens. */
+/** RTX 4090, erallm v0.3.0 (93ac691), 40 layers on GPU, --speculative off, mean of 2 warm reps, 128 generated tokens. */
 export const rtx4090Rows = [
-  { name: "EraLLM 3.3bpw", family: "era" as Family, prefill512: 11471.7, prefill4k: 12567.1, text512: 216.0, code512: 215.5, text4k: 206.7, vram: 15.62, vram4k: 15.94 },
-  { name: "EraLLM 4.2bpw", family: "era" as Family, prefill512: 11159.8, prefill4k: 12533.2, text512: 213.7, code512: 213.1, text4k: 203.7, vram: 19.11, vram4k: 19.43 },
-  { name: "EraLLM 5.1bpw", family: "era" as Family, prefill512: 8284.5, prefill4k: 9984.0, text512: 146.0, code512: 146.7, text4k: 142.5, vram: 22.61, vram4k: 22.94 },
+  { name: "EraLLM 3.3bpw", family: "era" as Family, prefill512: 11503.0, prefill4k: 12509.5, text512: 215.6, code512: 214.8, text4k: 206.0, vram: 14.51, vram4k: 14.83 },
+  { name: "EraLLM 4.2bpw", family: "era" as Family, prefill512: 11023.9, prefill4k: 12535.1, text512: 213.2, code512: 213.7, text4k: 204.4, vram: 18.18, vram4k: 18.51 },
+  { name: "EraLLM 5.1bpw", family: "era" as Family, prefill512: 8525.6, prefill4k: 9958.9, text512: 147.3, code512: 147.1, text4k: 142.9, vram: 21.5, vram4k: 21.83 },
 ];
 /** Exported checkpoints with no RTX 4090 measurement, and why. Capacity only: no throughput or VRAM claim. */
 export const rtx4090Unsupported = [

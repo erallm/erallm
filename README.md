@@ -2,7 +2,7 @@
 <a href="https://erallm.dev">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-banner-dark.svg">
-    <img alt="EraLLM: low-bit quantization, one checkpoint, native Rust runtime. Qwen4-35B-A3B 4.2bpw (v2): 27.85 GiB, -5.2% Public 530k KL vs Unsloth UD-Q4_K_XL, 213.7 tok/s on RTX 4090." src="docs/assets/readme/hero-banner-light.svg" width="100%">
+    <img alt="EraLLM: low-bit quantization, one checkpoint, native Rust runtime. Qwen4-35B-A3B 4.2bpw (v2): 27.85 GiB, -5.2% Public 530k KL vs Unsloth UD-Q4_K_XL, 213.2 tok/s on RTX 4090." src="docs/assets/readme/hero-banner-light.svg" width="100%">
   </picture>
 </a>
 </p>
@@ -18,7 +18,7 @@
   <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/pill-license-dark.svg"><img alt="License: Apache-2.0" src="docs/assets/readme/pill-license-light.svg" height="36"></picture></a>
 </p>
 
-<p align="center"><sub>v0.2.0 · <a href="https://crates.io/crates/erallm">crates.io</a> · <a href="https://pypi.org/project/erallm/">PyPI</a> · <a href="https://github.com/erallm/erallm/releases/tag/v0.2.0">prebuilt binaries</a> · task accuracy (EvalScope 1.15.1) pending · <a href="https://github.com/erallm/erallm/actions/workflows/ci.yml">CI</a></sub></p>
+<p align="center"><sub>v0.2.0 · <a href="https://crates.io/crates/erallm">crates.io</a> · <a href="https://pypi.org/project/erallm/">PyPI</a> · <a href="https://github.com/erallm/erallm/releases/tag/v0.2.0">prebuilt binaries</a> · EvalScope 1.15.1 5-bench paired published (full suite pending) · <a href="https://github.com/erallm/erallm/actions/workflows/ci.yml">CI</a></sub></p>
 
 <table>
   <tr>
@@ -35,15 +35,15 @@
 
 | Your hardware | Checkpoint | Measured |
 |---|---|---|
-| RTX 4090 (24 GB), highest single-GPU fidelity | [**5.1bpw**](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw) · 33.48 GiB | 146.0 tok/s · 22.61 GiB peak VRAM |
-| RTX 4090 (24 GB), speed-fidelity balance | [**4.2bpw**](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) · 27.85 GiB | 213.7 tok/s · 19.11 GiB peak VRAM |
-| RTX 4090 (24 GB), more KV headroom | [**3.3bpw**](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) · 21.70 GiB | 216.0 tok/s · 15.62 GiB peak VRAM |
+| RTX 4090 (24 GB), highest single-GPU fidelity | [**5.1bpw**](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw) · 33.48 GiB | 147.3 tok/s · 21.50 GiB peak VRAM |
+| RTX 4090 (24 GB), speed-fidelity balance | [**4.2bpw**](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) · 27.85 GiB | 213.2 tok/s · 18.18 GiB peak VRAM |
+| RTX 4090 (24 GB), more KV headroom | [**3.3bpw**](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) · 21.70 GiB | 215.6 tok/s · 14.51 GiB peak VRAM |
 | >=32 GB GPU or >=64 GB Mac, highest fidelity | [**6.1bpw**](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-6.1bpw) · 40.33 GiB | >24 GiB VRAM (single 24 GB GPU unsupported; v2 Metal pending) |
 | Mac, >=48 GB unified memory | [**5.1bpw**](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-5.1bpw) | Metal benchmark pending |
 | Mac, >32 GB unified memory | [**4.2bpw**](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-4.2bpw) | 29.0 GiB peak RSS ‡ |
 | Mac, 32 GB unified memory | [**3.3bpw**](https://huggingface.co/erallm-dev/Qwen4-35B-A3B-EraLLM-3.3bpw) | 23.1 GiB peak RSS ‡ |
 
-<sub>All four published v2 checkpoints use <code>norm_convention = "zero_centred"</code> and require <code>erallm &gt;= v0.1.5</code>. RTX 4090: <code>erallm v0.2.0</code> (<code>3bac096</code>), 40L zero-offload, Hard Top-8, <code>--speculative off</code>, mean of 2 warm reps, 128 generated tokens, <code>nvidia-smi</code> total GPU peak VRAM (<code>3.3bpw</code> / <code>4.2bpw</code> prefill 11.2k-12.6k tok/s; <code>5.1bpw</code> prefill 8.3k-10.0k tok/s). <code>6.1bpw</code> passes <code>erallm check</code> on v0.2.0, while its <code>25.86 GiB</code> non-PLE shards exceed a single 24 GiB GPU. ‡ Apple M4 Max: prior v1 same-size-class Metal RSS; v2 Metal re-benchmark pending. 24 GB Macs are too tight for any variant.</sub>
+<sub>All four published v2 checkpoints use <code>norm_convention = "zero_centred"</code> and require <code>erallm &gt;= v0.1.5</code>. RTX 4090: <code>erallm v0.3.0</code> (<code>93ac691</code>), 40L zero-offload, Hard Top-8, <code>--speculative off</code>, mean of 2 warm reps, 128 generated tokens, <code>nvidia-smi</code> total GPU peak VRAM (<code>3.3bpw</code> / <code>4.2bpw</code> prefill 11.0k-12.5k tok/s; <code>5.1bpw</code> prefill 8.5k-10.0k tok/s; MoE slab coalescing lowers peak VRAM by 0.93-1.11 GiB vs v0.2.0 with 9/9 bitwise hash parity). <code>6.1bpw</code> passes <code>erallm check</code>, while its <code>25.86 GiB</code> non-PLE shards exceed a single 24 GiB GPU. ‡ Apple M4 Max: prior v1 same-size-class Metal RSS; v2 Metal re-benchmark pending. 24 GB Macs are too tight for any variant.</sub>
 
 ## How it fits together
 
@@ -64,7 +64,7 @@ erallm run Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --prompt "Hello"
 erallm serve Qwen4-35B-A3B-EraLLM-4.2bpw --backend metal --port 8080
 ```
 
-Use `--backend cuda` on Linux (prebuilt `v0.2.0` tarballs on [Releases](https://github.com/erallm/erallm/releases/tag/v0.2.0) ship macOS Metal and 0-GPU Linux `-nocuda` binaries). `serve` exposes `/v1/chat/completions`, `/v1/completions`, and `/v1/models` (SDK and editor setup: [docs/clients.md](docs/clients.md)). Requires Rust `1.98.1` to build from source; no GPU is needed to verify the conformance vector: [docs/quickstart.md](docs/quickstart.md).
+Use `--backend cuda` on Linux or Windows x64 (prebuilt `v0.2.0` tarballs on [Releases](https://github.com/erallm/erallm/releases/tag/v0.2.0) ship macOS Metal, Linux `-nocuda`, and Windows x64 CUDA/`-nocuda` archives; see [docs/windows-cuda.md](docs/windows-cuda.md)). `serve` exposes `/v1/chat/completions`, `/v1/completions`, and `/v1/models` (SDK and editor setup: [docs/clients.md](docs/clients.md)). Requires Rust `1.98.1` to build from source; no GPU is needed to verify the conformance vector: [docs/quickstart.md](docs/quickstart.md).
 
 **Context length, benchmarking, and opt-in probit routing:** when `--max-model-len` is omitted, CUDA defaults to `8192` tokens (preserving 24 GB VRAM headroom) and Metal defaults to `32768` tokens. Pass `--max-model-len <N>` explicitly on `run`, `serve`, or `bench` to override the context window on either backend. `erallm bench` disables prompt prefix caching by default so repeated iterations measure uncached prefill (pass `--prefix-cache` to opt in and `--json` for NDJSON output). `erallm` also resolves `<org>/<repo>[:rev]` references from the local Hugging Face Hub cache or via `hf` on `PATH` (pass `--offline` for cache-only). On both Metal and CUDA, calibrated probit soft-boundary MoE routing is off by default (preserving bit-exact legacy Metal shaders and identical CUDA hard-router kernels); opt in per invocation on `run`, `serve`, or `bench` with `--backend-opt probit_sigma=<f>` (linear depth ramp) or `--backend-opt probit_sigmas=<csv>` (per-layer values), plus optional `--backend-opt probit_tau=<f>` (default `1.5`), `--backend-opt probit_mode=<ref|cheap|k10>` (default `ref`; `cheap` splits only slot `K - 1` weight between slots `K - 1` and `K`; `k10` enables multi-boundary Top-`K + 2` 32-point QMC), and `--backend-opt probit_taper_lo=<f>` (optional C1 smooth cutoff taper start in `[0, probit_tau)`). Environment variable fallbacks (`ERALLM_PROBIT_SIGMA`, `ERALLM_PROBIT_SIGMAS`, `ERALLM_PROBIT_TAU`, `ERALLM_PROBIT_MODE`, `ERALLM_PROBIT_TAPER_LO`, and `ERALLM_PROBIT_STATS`) are consulted only when no `probit_*` `--backend-opt` is passed and emit an `unstable dev knob` warning on stderr.
 
@@ -121,14 +121,27 @@ Base model `Qwen/Qwen4-35B-A3B`, 56,376,690,595 parameters. Every row below uses
 
 | Checkpoint | RTX 4090 prefill (512) | RTX 4090 prefill (4k) | RTX 4090 decode (512) | 512 code | 4k text | Peak VRAM (512) | Apple M4 Max peak RSS ‡ |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **EraLLM 3.3bpw** | 11471.7 tok/s | 12567.1 tok/s | 216.0 tok/s | 215.5 | 206.7 | 15.62 GiB | 23.1 GiB |
-| **EraLLM 4.2bpw** | 11159.8 tok/s | 12533.2 tok/s | 213.7 tok/s | 213.1 | 203.7 | 19.11 GiB | 29.0 GiB |
-| **EraLLM 5.1bpw** | 8284.5 tok/s | 9984.0 tok/s | 146.0 tok/s | 146.7 | 142.5 | 22.61 GiB | pending (>=48 GB Mac) |
+| **EraLLM 3.3bpw** | 11503.0 tok/s | 12509.5 tok/s | 215.6 tok/s | 214.8 | 206.0 | 14.51 GiB | 23.1 GiB |
+| **EraLLM 4.2bpw** | 11023.9 tok/s | 12535.1 tok/s | 213.2 tok/s | 213.7 | 204.4 | 18.18 GiB | 29.0 GiB |
+| **EraLLM 5.1bpw** | 8525.6 tok/s | 9958.9 tok/s | 147.3 tok/s | 147.1 | 142.9 | 21.50 GiB | pending (>=48 GB Mac) |
 | **EraLLM 6.1bpw** | n/a | n/a | n/a | n/a | n/a | >24 GiB VRAM (unsupported) | pending (>=64 GB Mac) |
 
-RTX 4090: `erallm v0.2.0` (`3bac096`, driver 610.57.04), 40-layer zero-offload native CUDA runs, Hard Top-8, `--speculative off`, mean of 2 warm reps after 1 cold rep, 128 generated tokens, deterministic output hashes across reps, `nvidia-smi` total GPU peak VRAM (`4k` peak VRAM: `15.94 GiB` / `16,326 MiB` for `3.3bpw`, `19.43 GiB` / `19,898 MiB` for `4.2bpw`, `22.94 GiB` / `23,488 MiB` for `5.1bpw`). `EraLLM 6.1bpw` passes `erallm check` on `v0.2.0` and is capacity-only on 24 GiB GPUs (`25.86 GiB` non-PLE shards exceed single 24 GiB GPU VRAM; requires `>=32 GB` GPU or `>=64 GB` Apple Silicon).
+RTX 4090: `erallm v0.3.0` (`93ac691`, driver 610.57.04, 9 MiB idle GPU), 40-layer zero-offload native CUDA runs, Hard Top-8, `--speculative off`, mean of 2 warm reps after 1 cold rep, 128 generated tokens, deterministic output hashes matching `v0.2.0` (`3bac096`) on 9/9 workloads, `nvidia-smi` total GPU peak VRAM (`4k` peak VRAM: `14.83 GiB` / `15,190 MiB` for `3.3bpw`, `18.51 GiB` / `18,950 MiB` for `4.2bpw`, `21.83 GiB` / `22,354 MiB` for `5.1bpw`, leaving `2.16 GiB` headroom on the 24 GiB card). `EraLLM 6.1bpw` passes `erallm check` and is capacity-only on 24 GiB GPUs (`25.86 GiB` non-PLE shards exceed single 24 GiB GPU VRAM; requires `>=32 GB` GPU or `>=64 GB` Apple Silicon).
 
 ‡ Apple M4 Max figures come from prior v1 checkpoints of the same size class (interleaved 12-arm ABBA runs): decode 1.82x llama.cpp and 1.68x mlx with MTP on, 1.19x llama.cpp with MTP off; 4K end-to-end 1.27x llama.cpp and 1.08x mlx; mlx leads pure prefill by 16-25%; needle retrieval at 128K 12/12. Re-benchmark on v2 exports is pending.
+
+**Task accuracy (`EvalScope 1.15.1`, 5-benchmark paired matrix, `n=4,958` common items):** `seed=20261207`, `temperature=0`, non-thinking on Global-MMLU-Lite (`2,400`, `max_tokens=64`), GSM8K (`1,319`, `1024`), and IFEval (`541`, `1024`, prompt-level strict, item #7 uniformly rescored with `nltk 3.10.4`); thinking on MATH-500 (`500`, `8192`) and GPQA Diamond (`198`, `8192`). Across all 28 model pairs, exact two-sided McNemar tests show no statistically significant difference (`min p = 0.0829`; pairwise item agreement `93.1%–94.5%`). Full 6-benchmark `16,551`-item EvalScope (`MMLU-Pro` 12,032, `LiveCodeBench v5` 880, and paired BF16) remains pending.
+
+| Model | Disk GiB | Global-MMLU-Lite (2,400) | GSM8K (1,319) | IFEval (541) | MATH-500 (500) | GPQA Diamond (198) | 5-task Macro | Pooled (4,958) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **EraLLM 3.3bpw** | **21.70** | 80.17% | 94.84% | 77.63% | 97.20% | 73.23% | 84.62% | **85.24%** (4,226) |
+| **EraLLM 4.2bpw** | **27.85** | 79.92% | 93.71% | 77.26% | 96.80% | 73.23% | 84.18% | 84.73% (4,201) |
+| **EraLLM 5.1bpw** | **33.48** | 79.25% | 93.78% | 78.93% | 96.80% | 72.73% | 84.30% | 84.59% (4,194) |
+| **EraLLM 6.1bpw** | **40.33** | 79.67% | 94.69% | 76.52% | 96.40% | 71.72% | 83.80% | 84.69% (4,199) |
+| Unsloth UD-Q4_K_XL | 33.75 | 79.96% | 93.63% | 77.45% | 96.80% | 73.74% | 84.32% | 84.77% (4,203) |
+| ExLlamaV3 4.17bpw | 38.28 | 79.71% | 94.77% | 77.63% | 97.20% | 74.75% | 84.81% | 85.05% (4,217) |
+| Unsloth UD-Q5_K_XL | 40.23 | 80.00% | 94.31% | 77.08% | 97.40% | 75.76% | 84.91% | 85.07% (4,218) |
+| Unsloth UD-Q6_K_XL | 48.63 | 79.54% | 94.69% | 78.19% | 96.00% | 72.73% | 84.23% | 84.81% (4,205) |
 
 </details>
 
@@ -138,15 +151,15 @@ RTX 4090: `erallm v0.2.0` (`3bac096`, driver 610.57.04), 40-layer zero-offload n
 - **Fidelity:** full-vocabulary FP64 KL divergence against the FP32-evaluated BF16 teacher (`base_fp32`, `TF32=off`) under Hard Top-8 routing on Public 530k (`1,038` blocks / `530,418` tokens, `ci95_c92`) and Chat 152i macro (`330,812` response tokens across four task strata: `think_long`, `think_short`, `cot_nothink`, `ifeval`). Historical v1 top-256 measurements (`ce52126f`, `6931dcaa`) are archived separately in [eval/published/legacy_v1_metrics.json](eval/published/legacy_v1_metrics.json) and never mixed with v2 full-vocab numbers.
 - **Rate and disk:** `<X.Y>bpw` = `8 * (shard bytes + PLE bytes) / 56,376,690,595`. Disk GiB counts the full directory including manifest and tokenizer assets. Non-PLE GiB excludes the PLE table.
 - **Published v2 checkpoints:** `3.3bpw` (`efee59b2`), `4.2bpw` (`fc16d853`), `5.1bpw` (`a7cb3b23`), and `6.1bpw` (`78351087`) are locked with verified Hugging Face revisions and full 64-hex manifest SHA-256s in [eval/published/checkpoints.json](eval/published/checkpoints.json). All four use `norm_convention = "zero_centred"` and require `erallm >= v0.1.5`.
-- **Not measured yet:** full-suite task accuracy (`EvalScope 1.15.1`), Apple Silicon Metal timing and RSS on v2 exports, and any GPU other than RTX 4090 and M4 Max.
-- **Reproducing:** `eval/` ships the pinned protocol and adoption evaluation harness (`verify-pack`, `run`, `score`, `compare`, `bootstrap`). Published task-accuracy numbers are pending; treat existing KL and speed numbers as maintainer-reported until independent reruns land.
+- **Not measured yet:** full 6-benchmark `16,551`-item `EvalScope 1.15.1` (`MMLU-Pro`, `LiveCodeBench v5`, and paired BF16 remain pending; the 5-benchmark `n=4,958` paired matrix is published above), Apple Silicon Metal timing and RSS on v2 exports, and any GPU other than RTX 4090 and M4 Max.
+- **Reproducing:** `eval/` ships the pinned protocol and adoption evaluation harness (`verify-pack`, `run`, `score`, `compare`, `bootstrap`). Treat existing KL, 5-benchmark task-accuracy, and speed numbers as maintainer-reported until independent reruns land.
 
 </details>
 
 <details>
 <summary><b>When to use something else</b></summary>
 
-- **llama.cpp / Ollama / MLX:** broader architecture coverage, Windows, or CPU-only inference. EraLLM ships `Qwen/Qwen4-35B-A3B` on Linux CUDA and macOS Metal only.
+- **llama.cpp / Ollama / MLX:** broader architecture coverage or CPU-only inference. EraLLM currently ships `Qwen/Qwen4-35B-A3B` on Linux CUDA, Windows x64 CUDA, and macOS Apple Silicon Metal.
 - **vLLM / SGLang:** multi-GPU tensor parallelism or high-concurrency continuous batching ([ROADMAP.md](ROADMAP.md)).
 - **MLX:** pure prefill speed on Apple Silicon (mlx leads M4 Max pure prefill by 16-25% in prior-checkpoint measurements).
 
@@ -177,7 +190,8 @@ Supported environment variables: `ERALLM_API_KEY` (runtime auth), `ERALLM_CUDA_L
 | Runtime cutover: `run`, `serve`, `bench`, `check` on CUDA and Metal | Done |
 | Public launch v0.1.0: GitHub, erallm.dev, Hugging Face checkpoints | Done |
 | `crates.io` / `PyPI` packages & `v0.2.0` prebuilt binaries | Done |
-| Task accuracy (EvalScope 1.15.1), v0.2.0 CUDA refresh, Apple M4 Max v2 re-benchmark | Pending |
+| Native Windows x64 CUDA runtime, MoE slab coalescing, 5-benchmark paired EvalScope (`n=4,958`) | Done |
+| Full 16,551-item EvalScope (`MMLU-Pro`, `LiveCodeBench v5`, paired BF16), Apple M4 Max v2 re-benchmark | Pending |
 
 More in [ROADMAP.md](ROADMAP.md).
 
