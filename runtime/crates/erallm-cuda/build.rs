@@ -65,12 +65,19 @@ fn main() {
         .chain(default_roots(msvc).iter())
         .cloned()
         .collect();
+    let prebuilt_dir = setting("ERALLM_CUDA_LIB_DIR").map(PathBuf::from);
     let cublas_dll = if msvc {
         Some(
-            build_support::find_cublas_dll(&search_roots, &arch, true).expect(
+            build_support::find_cublas_dll_with_prebuilt(
+                prebuilt_dir.as_deref(),
+                &search_roots,
+                &arch,
+                true,
+            )
+            .expect(
                 "MSVC CUDA build requires cublas64_<major>.dll for /DELAYLOAD: neither \
                  bin/cublas64_*.dll nor a recognizable cublas64_<major>.dll import inside \
-                 lib/x64/cublas.lib was found under CUDA_HOME/CUDA_PATH/NVCC roots",
+                 cublas.lib was found under ERALLM_CUDA_LIB_DIR or CUDA_HOME/CUDA_PATH/NVCC roots",
             ),
         )
     } else {
@@ -79,8 +86,8 @@ fn main() {
     let cublas_major = cublas_dll
         .as_deref()
         .and_then(build_support::cublas_dll_major);
-    let dir = if let Some(prebuilt) = setting("ERALLM_CUDA_LIB_DIR") {
-        PathBuf::from(prebuilt)
+    let dir = if let Some(prebuilt) = prebuilt_dir {
+        prebuilt
     } else {
         let nvcc = nvcc_opt.expect("nvcc not found, set CUDA_HOME, CUDA_PATH or NVCC");
         let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("erallm_cuda_build");
@@ -88,7 +95,7 @@ fn main() {
         dir
     };
     println!("cargo:rustc-link-search=native={}", dir.display());
-    let mut existing_lib_dirs = Vec::new();
+    let mut existing_lib_dirs = vec![dir];
     for root in &search_roots {
         for lib in build_support::lib_dirs(root, &arch, msvc) {
             if lib.is_dir() {

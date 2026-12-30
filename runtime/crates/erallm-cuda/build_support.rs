@@ -144,11 +144,10 @@ pub fn cudart_link_lib(
     }
 }
 
-fn find_cublas_dll_in_root(root: &Path) -> Option<String> {
+fn find_cublas_dll_in_dirs<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> Option<String> {
     let mut found: Option<(u32, String)> = None;
-    for rel in ["bin", "bin/x64"] {
-        let dir = root.join(rel);
-        let Ok(entries) = fs::read_dir(&dir) else {
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -170,6 +169,12 @@ fn find_cublas_dll_in_root(root: &Path) -> Option<String> {
         }
     }
     found.map(|(_, name)| name)
+}
+
+fn find_cublas_dll_in_root(root: &Path) -> Option<String> {
+    let bin = root.join("bin");
+    let bin_x64 = root.join("bin/x64");
+    find_cublas_dll_in_dirs([bin.as_path(), bin_x64.as_path()])
 }
 
 /// Extract the major version from a `cublas64_<major>.dll` filename.
@@ -219,15 +224,34 @@ fn cublas_dll_from_import_lib(lib_path: &Path) -> ImportLibProbe {
     }
 }
 
-/// Discover the runtime `cublas64_<major>.dll` matching the first Toolkit root that supplies
-/// `cublas.lib` in linker search order.
+/// Discover the runtime `cublas64_<major>.dll` matching the first directory in linker search order
+/// that supplies `cublas.lib` (`prebuilt_lib_dir`, then each Toolkit root's `lib_dirs`).
 ///
 /// On MSVC, the linked `cublas.lib` import library is authoritative so a stray DLL from another
 /// CUDA major version in the same root cannot produce a mismatched `/DELAYLOAD` (LNK4199). If
 /// `cublas.lib` contains no recognizable import entry, fall back to a unique `cublas64_<major>.dll`
-/// in that same root's `bin/` directories, and never fall back to a different Toolkit root.
-pub fn find_cublas_dll(roots: &[PathBuf], arch: &str, msvc: bool) -> Option<String> {
+/// beside that directory/root, and never fall back to a later Toolkit root.
+pub fn find_cublas_dll_with_prebuilt(
+    prebuilt_lib_dir: Option<&Path>,
+    roots: &[PathBuf],
+    arch: &str,
+    msvc: bool,
+) -> Option<String> {
     if msvc {
+        if let Some(dir) = prebuilt_lib_dir {
+            let lib_path = dir.join("cublas.lib");
+            if lib_path.is_file() {
+                let bin = dir.join("bin");
+                let bin_x64 = dir.join("bin/x64");
+                return match cublas_dll_from_import_lib(&lib_path) {
+                    ImportLibProbe::Found(dll) => Some(dll),
+                    ImportLibProbe::Ambiguous => None,
+                    ImportLibProbe::NotFound => {
+                        find_cublas_dll_in_dirs([dir, bin.as_path(), bin_x64.as_path()])
+                    }
+                };
+            }
+        }
         for root in roots {
             if let Some(lib_path) = lib_dirs(root, arch, true)
                 .into_iter()
@@ -243,4 +267,10 @@ pub fn find_cublas_dll(roots: &[PathBuf], arch: &str, msvc: bool) -> Option<Stri
         }
     }
     roots.iter().find_map(|root| find_cublas_dll_in_root(root))
+}
+
+/// Discover the runtime `cublas64_<major>.dll` across Toolkit roots without a prebuilt lib dir.
+#[allow(dead_code)]
+pub fn find_cublas_dll(roots: &[PathBuf], arch: &str, msvc: bool) -> Option<String> {
+    find_cublas_dll_with_prebuilt(None, roots, arch, msvc)
 }
