@@ -18,9 +18,10 @@ fn help(args: &[&str]) -> String {
 }
 
 fn assert_snapshot(args: &[&str], golden: &str) {
-    let actual = help(args);
+    let actual = help(args).replace("\r\n", "\n");
+    let expected = golden.replace("\r\n", "\n");
     assert!(
-        actual == golden,
+        actual == expected,
         "`erallm {}` drifted from its golden snapshot.\n--- actual ---\n{actual}",
         args.join(" ")
     );

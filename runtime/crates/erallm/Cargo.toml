@@ -32,6 +32,9 @@ serde_json = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 signal-hook = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+ctrlc = { workspace = true }
+
 [dev-dependencies]
 erallm-runtime = { workspace = true, features = ["test-support"] }
 

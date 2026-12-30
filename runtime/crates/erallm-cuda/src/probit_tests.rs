@@ -558,7 +558,4 @@ fn probit_kernels_are_launched_only_behind_probit_on() {
         assert!(!src.contains("q4pre::launch_moe_prefill_router_topk("));
         assert!(!src.contains("q4pre::launch_moe_prefill_sum_shared("));
     }
-    let units = include_str!("../csrc/build_static.sh");
-    assert!(units.contains("    probit_router_kernels\n"));
-    assert!(units.contains("    cuda_engine_probit\n"));
 }

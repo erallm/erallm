@@ -342,7 +342,7 @@ inline void r3_step(R3Eng& e, bool replay, const int (&errs)[4], int cleanup) {
 
 inline bool test_r3_replay_lifecycle() {
   namespace mc = erallm::mtpc;
-  const int ILL = mc::CUDA_ERR_ILLEGAL_ADDRESS;
+  static constexpr int ILL = mc::CUDA_ERR_ILLEGAL_ADDRESS;
   const int cases[3][4] = {
       {0, ILL, 0, 0}, {0, 0, ILL, 0}, {0, 0, 0, ILL}};  // tok D2H, prob D2H, sync
   for (const auto& errs : cases) {

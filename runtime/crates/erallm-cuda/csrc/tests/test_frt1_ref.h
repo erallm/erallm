@@ -210,6 +210,7 @@ inline bool test_m3_m4_m1_metal_f2h_stale_r1_symlink_fifo_and_mkdir(ExclusiveAud
   }
 
   // M2 + m1: Byte-level S1v2 cache test in a missing nested parent dir (`nested/sub/subnormal_s1v2.bin`).
+#if !defined(_WIN32)
   constexpr uint32_t D = 128u, V = 128u;
   Rng64 srng(0x4D3456789ABCDEF0ULL);
   std::vector<uint32_t> tr((D >> 4u) * (V >> 4u) * 48u);
@@ -316,7 +317,6 @@ inline bool test_m3_m4_m1_metal_f2h_stale_r1_symlink_fifo_and_mkdir(ExclusiveAud
   }
 
   // M1 + m1: Non-dangling leaf symlink, FIFO, symlinked intermediate dir (read & write), and ".." rejection.
-#if !defined(_WIN32)
   {
     auto verify_plain_s1v2_open = [](const std::string& target) -> bool {
       const int fd = ::open(target.c_str(), O_RDONLY);
@@ -398,6 +398,8 @@ inline bool test_m3_m4_m1_metal_f2h_stale_r1_symlink_fifo_and_mkdir(ExclusiveAud
       return false;
     }
   }
+#else
+  (void)audit;
 #endif
   return true;
 }
@@ -409,10 +411,12 @@ inline bool run_all_frt1_tests() {
   }
 
   ExclusiveAuditDir audit;
+#if !defined(_WIN32)
   if (!audit.create("frt1_cpu_test")) {
     std::fprintf(stderr, "m6 failed to create exclusive audit dir under target/ref_audit\n");
     return false;
   }
+#endif
   if (!test_m3_m4_m1_metal_f2h_stale_r1_symlink_fifo_and_mkdir(audit)) {
     std::fprintf(stderr, "M1/M3/M4/m1/m3 FRT1 cache & metal_f2h tests failed\n");
     return false;
@@ -494,10 +498,13 @@ inline bool run_all_frt1_tests() {
     if (std::fabs(dot - static_cast<double>(y_k6[r])) > 5e-3) return false;
   }
 
-  // 4. Parallel builder + B1 atomic S1v2 cache publish (zero leftover .tmp files)
+  // 4. Parallel builder + B1 atomic S1v2 cache publish (zero leftover .tmp files on POSIX)
+  std::vector<uint32_t> p4_a;
+  std::vector<uint16_t> sc_a;
+#if !defined(_WIN32)
   const std::string cache_path = audit.track_file("stq_lmh_frt1_v2.bin");
-  std::vector<uint32_t> p4_a, p4_b, p4_c;
-  std::vector<uint16_t> sc_a, sc_b, sc_c;
+  std::vector<uint32_t> p4_b, p4_c;
+  std::vector<uint16_t> sc_b, sc_c;
   bool hit_a = true, hit_b = false, hit_c = true;
   frt1::load_or_build_stq_frt1(cache_path, reinterpret_cast<const uint8_t*>(tr_u32.data()),
                                TR_U16_LEN, suh.data(), svh.data(), D, V, p4_a, sc_a, hit_a);
@@ -510,6 +517,12 @@ inline bool run_all_frt1_tests() {
   // Top-level entries: nested/, legacy_s1v1.bin, s1v2_overflow_rt.bin, sym_cache.bin,
   // fifo_cache.bin, real_dir/, sym_dir, stq_lmh_frt1_v2.bin (0 .tmp, 0 dotdot_blocked.bin!)
   if (hit_c || audit.count_entries() != 8u) return false;
+#else
+  bool hit_a = true;
+  frt1::load_or_build_stq_frt1("", reinterpret_cast<const uint8_t*>(tr_u32.data()), TR_U16_LEN,
+                               suh.data(), svh.data(), D, V, p4_a, sc_a, hit_a);
+  if (hit_a) return false;
+#endif
 
   // 5. M6 non-vacuous >128-block parity + m4 full 132-block bitmap coverage + M5 canonical blocks + neg control
   constexpr uint32_t N_QUERIES = 200u;

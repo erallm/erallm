@@ -57,6 +57,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 // clang-format on
 
 namespace trellis {
@@ -174,7 +175,7 @@ TRELLIS_HD constexpr uint32_t clamp_split_k_to_scratch(uint32_t K, uint32_t spli
 
 // Exponent-domain helpers. An exponent e is an exact integer stored in FP32; -inf marks a zero value /
 // all-zero tile / inactive row (scale 0) and NaN a non-finite value (non-finite x or suh, inf * 0).
-constexpr float EXP_ZERO = -INFINITY;
+constexpr float EXP_ZERO = -std::numeric_limits<float>::infinity();
 // Shift floor for `scale_to`: any finite FP32 value times 2^-400 is 0, and int math never overflows.
 constexpr int SHIFT_FLOOR = -400;
 // `xf_fold` drops an addend 2^-31 or more below the other (|v| in [1, 2)): it cannot change the FP32 sum.

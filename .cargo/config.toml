@@ -1,0 +1,5 @@
+# One C runtime per Windows image. NVIDIA's `cudart_static.lib` pulls the static CRT (`LIBCMT`), so
+# a default `/MD` link mixes two CRTs (LNK4098). Static CRT also drops the VC++ Redistributable
+# requirement for released `erallm.exe` binaries.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -59,6 +59,10 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   dev_scope.enter(device_id,
                   "cudaSetDevice(engine_create)");  // caller's device restored by the create entry
   cuda_initialized = true;
+  // Every engine initializes the verifier. Check its device image before uploading weights.
+  int verify_path = trellis::smv2::MODE_OFF;
+  chk_cuda(trellis::trellis_smallm_path(kernel_env.smallm_v2, &verify_path),
+           "CUDA verification requires an SM80+ device and SM80+ kernel image");
   if (profile_on) {
     profiler = std::make_unique<w6prof::Profiler>();  // bound per invocation (`w6prof::EngineStep`)
   }
@@ -121,6 +125,81 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
     chk_cuda(w5::require_hc_splitk("engine init"), "ERALLM_CUDA_WAVE5_HC_SPLITK=1 (SM80+)");
   chk_cuda(cudaStreamCreate(&compute_stream), "cudaStreamCreate");
   chk_cuda(side.init(), "w6c::SideStream::init");
+#if defined(_WIN32) && (defined(ERALLM_CUBLAS_LINK_MAJOR) || defined(CUBLAS_VER_MAJOR))
+#if defined(ERALLM_CUBLAS_LINK_MAJOR) && defined(CUBLAS_VER_MAJOR)
+  static_assert(ERALLM_CUBLAS_LINK_MAJOR == CUBLAS_VER_MAJOR,
+                "CUDA header CUBLAS_VER_MAJOR disagrees with linked cublas64_<major>.dll; align "
+                "CUDA_HOME/CUDA_PATH with NVCC");
+#endif
+#if defined(ERALLM_CUBLAS_LINK_MAJOR)
+  constexpr int kCublasDllMajor = ERALLM_CUBLAS_LINK_MAJOR;
+#else
+  constexpr int kCublasDllMajor = CUBLAS_VER_MAJOR;
+#endif
+  // Probe before the first delay-loaded cuBLAS call: a failed delay load raises an SEH exception.
+  // Restrict search paths via LoadLibraryExW so CWD and arbitrary PATH entries are never searched.
+  const std::string major = std::to_string(kCublasDllMajor);
+  const std::string cublas_dll = "cublas64_" + major + ".dll";
+  const std::wstring cublas_dll_w(cublas_dll.begin(), cublas_dll.end());
+  HMODULE cublas_mod = ::GetModuleHandleW(cublas_dll_w.c_str());
+  unsigned long win32_err = 0u;
+  if (cublas_mod == nullptr) {
+    cublas_mod = ::LoadLibraryExW(cublas_dll_w.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (cublas_mod == nullptr) win32_err = ::GetLastError();
+  }
+  if (cublas_mod == nullptr) {
+    const wchar_t* kEnvVars[] = {L"CUDA_PATH", L"CUDA_HOME"};
+    const wchar_t* kSubDirs[] = {L"\\bin\\", L"\\bin\\x64\\"};
+    for (const wchar_t* var : kEnvVars) {
+      if (cublas_mod != nullptr) break;
+      const DWORD needed = ::GetEnvironmentVariableW(var, nullptr, 0u);
+      if (needed == 0u) continue;
+      std::wstring root(static_cast<size_t>(needed), L'\0');
+      const DWORD got = ::GetEnvironmentVariableW(var, &root[0], needed);
+      if (got == 0u || got >= needed) continue;
+      root.resize(static_cast<size_t>(got));
+      for (wchar_t& ch : root) {
+        if (ch == L'/') ch = L'\\';
+      }
+      while (!root.empty() && root.back() == L'\\') root.pop_back();
+      const bool is_drive_abs =
+          root.size() >= 2u &&
+          ((root[0] >= L'A' && root[0] <= L'Z') || (root[0] >= L'a' && root[0] <= L'z')) &&
+          root[1] == L':' && (root.size() == 2u || root[2] == L'\\');
+      bool has_dotdot = false;
+      for (size_t pos = 0u; pos < root.size();) {
+        const size_t sep = root.find(L'\\', pos);
+        const size_t len = (sep == std::wstring::npos) ? (root.size() - pos) : (sep - pos);
+        if (len == 2u && root[pos] == L'.' && root[pos + 1u] == L'.') {
+          has_dotdot = true;
+          break;
+        }
+        if (sep == std::wstring::npos) break;
+        pos = sep + 1u;
+      }
+      if (!is_drive_abs || has_dotdot) continue;
+      for (const wchar_t* sub : kSubDirs) {
+        const std::wstring candidate = root + sub + cublas_dll_w;
+        const DWORD attrs = ::GetFileAttributesW(candidate.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+          continue;
+        }
+        cublas_mod =
+            ::LoadLibraryExW(candidate.c_str(), nullptr,
+                             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if (cublas_mod != nullptr) break;
+        win32_err = ::GetLastError();
+      }
+    }
+  }
+  if (cublas_mod == nullptr) {
+    throw std::runtime_error("failed to load " + cublas_dll + " (Win32 error " +
+                             std::to_string(win32_err) + "); it also needs cublasLt64_" + major +
+                             ".dll. Install the CUDA " + major +
+                             " Toolkit (with CUDA_PATH set), or extract the erallm cuda" + major +
+                             "-runtime zip into the directory that holds erallm.exe");
+  }
+#endif
   chk_cublas(cublasCreate(&cublas), "cublasCreate");
   chk_cublas(cublasSetMathMode(cublas, CUBLAS_PEDANTIC_MATH), "cublasSetMathMode(PEDANTIC)");
   chk_cublas(cublasSetStream(cublas, compute_stream), "cublasSetStream");
@@ -483,7 +562,7 @@ void ErallmCudaEngine::init_from_bundle(const ErallmCudaBundleView* view,
   if (has_ple_l1) {
     ple_streamer.init(&vram, host_ctx, ple_step_batch_bf16, ple_dim);
   }
-  init_spec_verify_state(idx);
+  init_spec_verify_state(idx, verify_path);
   init_dense_scratch();  // after the MTP head: it scans trunk, head and MTP dense linears
   pos = 0;
 }

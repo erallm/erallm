@@ -16,6 +16,10 @@ This repository includes third-party codebooks, format conventions, and runtime 
 
 EraLLM has zero PyCUDA dependencies anywhere in the repository. Optional GPU quantization dependencies `torch` (`torch.utils.cpp_extension`, BSD-3-Clause) and `triton` (MIT) are lazy-imported exclusively in `quant/src/erallm_quant/_deps.py` and `quant/src/erallm_quant/kernels/{loader.py,triton_ops.py}` so 0-GPU base environments and local `check.sh full` never require them (CI runs a separate `python-torch` job using the CPU-only `torch` wheel).
 
+### Optional Windows CUDA Runtime Redistributables
+
+Prebuilt Windows CUDA release workflows (`.github/workflows/release-binaries.yml`) package unmodified NVIDIA CUDA 12.8 runtime libraries (`cublas64_12.dll`, `cublasLt64_12.dll`) in a companion `-cuda12-runtime.zip` archive alongside NVIDIA's `NVIDIA_CUDA_EULA.txt` from the official NVIDIA CUDA Toolkit redistributable archive, in accordance with Attachment A (Redistributable Files) of the NVIDIA CUDA Toolkit End-User License Agreement. Target machines still require an NVIDIA Display Driver (`nvcuda.dll`).
+
 ### Phase 1 Runtime Attributions (`runtime/`)
 
 The Phase 1 runtime cutover includes the following MIT-licensed derivations. Each upstream notice is reproduced under the same MIT terms as the table above.

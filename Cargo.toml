@@ -26,6 +26,7 @@ erallm-server = { version = "0.2.0", path = "runtime/crates/erallm-server" }
 
 # Third-party crates (single source of version truth)
 anyhow = "1"
+ctrlc = { version = "3.5", features = ["termination"] }
 libc = "0.2"
 memmap2 = "0.9"
 metal = "0.33"

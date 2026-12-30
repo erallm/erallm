@@ -24,5 +24,15 @@ fn main() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        if let Ok(dll) = std::env::var("DEP_ERALLM_CUDA_CUBLAS_DLL") {
+            let dll = dll.trim();
+            if !dll.is_empty() {
+                println!("cargo:rustc-link-lib=dylib=delayimp");
+                println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
+                println!("cargo:rustc-link-arg-tests=/DELAYLOAD:{dll}");
+            }
+        }
+    }
     println!("cargo:rerun-if-changed=build.rs");
 }

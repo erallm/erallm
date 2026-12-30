@@ -211,11 +211,16 @@ inline bool test_cross_token_invariance(R6Report& rep) {
     }
   }
   // R6-m2: sc stride 9 -> the inactive-warp column store (8 lanes) and active stores hit distinct banks.
+  auto popcnt = [](uint32_t x) noexcept -> uint32_t {
+    x -= (x >> 1u) & 0x55555555u;
+    x = (x & 0x33333333u) + ((x >> 2u) & 0x33333333u);
+    return (((x + (x >> 4u)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24u;
+  };
   for (uint32_t w = 0u; w < MT; ++w) {
     uint32_t banks = 0u;
     for (uint32_t lane = 0u; lane < smv2::HBLK_TILES; ++lane)
       banks |= 1u << ((lane * smv2::SC_STRIDE + w) % 32u);
-    SMV2_REQUIRE(__builtin_popcount(banks) == static_cast<int>(smv2::HBLK_TILES));
+    SMV2_REQUIRE(popcnt(banks) == smv2::HBLK_TILES);
   }
   return true;
 }

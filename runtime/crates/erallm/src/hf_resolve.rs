@@ -385,10 +385,10 @@ pub fn find_hf_cli(env_var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> 
     let names = [
         "hf.exe",
         "hf.cmd",
-        "hf",
+        "hf.bat",
         "huggingface-cli.exe",
         "huggingface-cli.cmd",
-        "huggingface-cli",
+        "huggingface-cli.bat",
     ];
     #[cfg(not(windows))]
     let names = ["hf", "huggingface-cli"];
