@@ -52,7 +52,7 @@
       "seed": 20261207,
       "temperature": 0.0,
       "all_28_pairs_mcnemar_min_p": 0.08294,
-      "pairwise_agreement_range": [0.9312, 0.9453],
+      "pairwise_agreement_range": [0.9312, 0.9445],
       "pending_full_suite": ["mmlu_pro (12,032)", "livecodebench_v5 (880)", "paired BF16"],
       "models": {
         "e33": { "disk_gib": 21.7, "global_mmlu_lite": 0.801667, "ifeval": 0.77634, "gsm8k": 0.948446, "gpqa_diamond": 0.732323, "math_500": 0.972, "macro": 0.846155, "pooled": 0.85236, "correct": 4226 },
@@ -102,9 +102,10 @@
       },
       "rtx4090": {
         "status": "measured",
-        "runtime_version": "0.3.0",
+        "runtime_version": "0.3.0-rc",
+        "measured_binary_version": "0.2.0",
         "runtime_git": "93ac691baa84",
-        "scope": "erallm v0.3.0 (93ac691) on RTX 4090 (9 MiB idle), 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens, 9/9 bitwise hash match vs v0.2.0 (nvidia-smi total GPU peak VRAM)",
+        "scope": "erallm v0.3.0 candidate build (commit 93ac691; binary version 0.2.0 prior to release bump) on RTX 4090 (9 MiB idle), 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens, 9/9 bitwise hash match vs v0.2.0 (nvidia-smi total GPU peak VRAM)",
         "prefill_tps": 11503.0,
         "prefill_4k_tps": 12509.5,
         "text512_tps": 215.6,
@@ -154,9 +155,10 @@
       },
       "rtx4090": {
         "status": "measured",
-        "runtime_version": "0.3.0",
+        "runtime_version": "0.3.0-rc",
+        "measured_binary_version": "0.2.0",
         "runtime_git": "93ac691baa84",
-        "scope": "erallm v0.3.0 (93ac691) on RTX 4090 (9 MiB idle), 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens, 9/9 bitwise hash match vs v0.2.0 (nvidia-smi total GPU peak VRAM)",
+        "scope": "erallm v0.3.0 candidate build (commit 93ac691; binary version 0.2.0 prior to release bump) on RTX 4090 (9 MiB idle), 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens, 9/9 bitwise hash match vs v0.2.0 (nvidia-smi total GPU peak VRAM)",
         "prefill_tps": 11023.9,
         "prefill_4k_tps": 12535.1,
         "text512_tps": 213.2,
@@ -206,9 +208,10 @@
       },
       "rtx4090": {
         "status": "measured",
-        "runtime_version": "0.3.0",
+        "runtime_version": "0.3.0-rc",
+        "measured_binary_version": "0.2.0",
         "runtime_git": "93ac691baa84",
-        "scope": "erallm v0.3.0 (93ac691) on RTX 4090 (9 MiB idle), 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens, 9/9 bitwise hash match vs v0.2.0 (nvidia-smi total GPU peak VRAM)",
+        "scope": "erallm v0.3.0 candidate build (commit 93ac691; binary version 0.2.0 prior to release bump) on RTX 4090 (9 MiB idle), 40L zero-offload, --speculative off, mean of 2 warm reps, 128 generated tokens, 9/9 bitwise hash match vs v0.2.0 (nvidia-smi total GPU peak VRAM)",
         "prefill_tps": 8525.6,
         "prefill_4k_tps": 9958.9,
         "text512_tps": 147.3,
@@ -259,7 +262,7 @@
       },
       "rtx4090": {
         "status": "unsupported",
-        "scope": "erallm v0.3.0 (93ac691) check ok; 25.86 GiB non-PLE shards exceed single 24 GiB RTX 4090 VRAM (requires >=32 GB GPU or >=64 GB Mac)"
+        "scope": "erallm v0.3.0 candidate build (commit 93ac691; binary version 0.2.0 prior to release bump) check ok; 25.86 GiB non-PLE shards exceed single 24 GiB RTX 4090 VRAM (requires >=32 GB GPU or >=64 GB Mac)"
       },
       "mac_m4_max": {
         "status": "pending",
