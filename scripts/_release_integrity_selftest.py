@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -314,6 +315,85 @@ def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_
         _write_text(receipt_file, json.dumps(dup_ref_doc))
         g_dup = inspect_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
         assert g_dup["ready"] is False and any("distinct" in e for e in g_dup["errors"]), g_dup
+
+        # Symlink to manifest, symlink to shared archive, hardlink to shared archive, and space in path
+        # MUST all be rejected by the local promotion gate.
+        sym_manifest = groot / "eval/published/results/sym-manifest.json"
+        sym_manifest.symlink_to("../release_gates/v0.4.0.json")
+        _write_text(
+            receipt_file,
+            json.dumps(
+                {
+                    **self_ref_doc,
+                    "gates": {
+                        **valid_receipt["gates"],
+                        "cuda": {
+                            **valid_receipt["gates"]["cuda"],
+                            "receipt_ref": "eval/published/results/sym-manifest.json",
+                        },
+                    },
+                }
+            ),
+        )
+        g_sym_m = inspect_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
+        assert g_sym_m["ready"] is False and any("symlink" in e for e in g_sym_m["errors"]), g_sym_m
+
+        sym_comb = groot / "eval/published/results/sym-comb.json"
+        sym_comb.symlink_to("v0.4.0-combined.json")
+        _write_text(
+            receipt_file,
+            json.dumps(
+                {
+                    **dup_ref_doc,
+                    "gates": {
+                        **dup_ref_doc["gates"],
+                        "cuda": {
+                            **dup_ref_doc["gates"]["cuda"],
+                            "receipt_ref": "eval/published/results/sym-comb.json",
+                        },
+                    },
+                }
+            ),
+        )
+        g_sym_c = inspect_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
+        assert g_sym_c["ready"] is False and any("symlink" in e for e in g_sym_c["errors"]), g_sym_c
+
+        hl_comb = groot / "eval/published/results/hl-comb.json"
+        os.link(groot / comb_ref, hl_comb)
+        _write_text(
+            receipt_file,
+            json.dumps(
+                {
+                    **dup_ref_doc,
+                    "gates": {
+                        **dup_ref_doc["gates"],
+                        "cuda": {
+                            **dup_ref_doc["gates"]["cuda"],
+                            "receipt_ref": "eval/published/results/hl-comb.json",
+                        },
+                    },
+                }
+            ),
+        )
+        g_hl = inspect_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
+        assert g_hl["ready"] is False and any("distinct" in e for e in g_hl["errors"]), g_hl
+
+        sp_ref = "eval/published/results/cuda 4090.json"
+        _write_text(groot / sp_ref, json.dumps(cuda_arch))
+        _write_text(
+            receipt_file,
+            json.dumps(
+                {
+                    **valid_receipt,
+                    "gates": {
+                        **valid_receipt["gates"],
+                        "cuda": {**valid_receipt["gates"]["cuda"], "receipt_ref": sp_ref},
+                    },
+                }
+            ),
+        )
+        g_sp = inspect_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
+        assert g_sp["ready"] is False and any("must match" in e for e in g_sp["errors"]), g_sp
         _write_text(receipt_file, json.dumps(valid_receipt))
 
         # Surface rules derive Linux CUDA platform claims across README, llms.txt, AND metrics.ts.

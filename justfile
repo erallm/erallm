@@ -15,7 +15,7 @@ check:
 check-full:
     ./scripts/check.sh full
 
-# Format Rust, Python, and check C++/CUDA formatting
+# Format Rust and Python (use `just check` to verify C++/CUDA clang-format)
 fmt:
     cargo fmt --all
     uv run ruff format

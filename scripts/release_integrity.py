@@ -312,6 +312,15 @@ def _git_head_sha(repo_root: Path) -> str:
     return sha if proc.returncode == 0 and _SHA40_RE.fullmatch(sha) else ""
 
 
+_RECEIPT_REL_PATTERN = r"eval/published/[A-Za-z0-9._/-]+\.json"
+_RECEIPT_REL_RE = re.compile(rf"^{_RECEIPT_REL_PATTERN}$")
+
+
+def _has_symlink_component(root: Path, rel: str) -> bool:
+    cur = root
+    return any((cur := cur / part).is_symlink() for part in Path(rel).parts)
+
+
 def _validate_receipt_rel_path(ref: Any, label: str) -> tuple[str, str | None]:
     if not isinstance(ref, str) or not ref.strip():
         return "", f"receipt missing `{label}.receipt_ref`"
@@ -320,11 +329,12 @@ def _validate_receipt_rel_path(ref: Any, label: str) -> tuple[str, str | None]:
     if p.is_absolute() or "\\" in clean or ".." in p.parts:
         return (
             "",
-            f"receipt `{label}.receipt_ref` must be a relative path under eval/published/: `{clean}`",
+            f"receipt `{label}.receipt_ref` must be relative under eval/published/: `{clean}`",
         )
-    if not p.parts or p.parts[:2] != ("eval", "published"):
-        return "", f"receipt `{label}.receipt_ref` must live under `eval/published/`: `{clean}`"
-    return p.as_posix(), None
+    canon = p.as_posix()
+    if p.parts[:2] != ("eval", "published") or not _RECEIPT_REL_RE.fullmatch(canon):
+        return "", f"receipt `{label}.receipt_ref` must match `{_RECEIPT_REL_PATTERN}`: `{clean}`"
+    return canon, None
 
 
 def _load_archived_receipt(
@@ -333,6 +343,12 @@ def _load_archived_receipt(
     clean, err = _validate_receipt_rel_path(ref, label)
     if err:
         return "", None, err
+    if _has_symlink_component(root, clean):
+        return (
+            "",
+            None,
+            f"receipt `{label}.receipt_ref` must not traverse or be a symlink: `{clean}`",
+        )
     resolved_root = root.resolve()
     target = (resolved_root / clean).resolve()
     try:
@@ -498,16 +514,9 @@ def inspect_device_gate_receipts(
         "errors": [],
         "gates": {},
     }
-    if not receipt_path.is_file():
-        result["errors"].append(f"missing device gate receipt `{receipt_rel}`")
-        return result
-    try:
-        doc = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        result["errors"].append(f"invalid device gate receipt JSON: {exc}")
-        return result
-    if not isinstance(doc, dict):
-        result["errors"].append("device gate receipt must be a JSON object")
+    _, doc, load_err = _load_archived_receipt(root, receipt_rel, "manifest")
+    if load_err or doc is None:
+        result["errors"].append(load_err or f"missing device gate receipt `{receipt_rel}`")
         return result
 
     shader_base = (tag_root if tag_root is not None else root).resolve()
@@ -530,6 +539,12 @@ def inspect_device_gate_receipts(
         load_archived=lambda ref, lbl: _load_archived_receipt(root, ref, lbl),
     )
     errs = pre_errs + val_errs
+    c_rel = gates_out.get("cuda", {}).get("receipt_ref", "")
+    m_rel = gates_out.get("metal", {}).get("receipt_ref", "")
+    if not errs and c_rel and m_rel:
+        c_p, m_p = root / c_rel, root / m_rel
+        if c_p.samefile(m_p) or c_p.samefile(receipt_path) or m_p.samefile(receipt_path):
+            errs.append("manifest, CUDA archive, and Metal archive must be distinct physical files")
     result["errors"] = errs
     result["ready"] = len(errs) == 0
     if result["ready"]:
@@ -576,7 +591,7 @@ def verify_live_release_device_receipts(
 
     manifest_rel = f"eval/published/release_gates/{tag}.json"
     link_re = re.compile(
-        rf"https://github\.com/{re.escape(repo)}/blob/([0-9a-f]{{40}})/(eval/published/[A-Za-z0-9._/-]+\.json)"
+        rf"https://github\.com/{re.escape(repo)}/blob/([0-9a-f]{{40}})/({_RECEIPT_REL_PATTERN})"
     )
     linked: dict[str, set[str]] = {}
     for m in link_re.finditer(body):
