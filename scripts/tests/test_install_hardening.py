@@ -101,8 +101,8 @@ exec "{real_mv}" "$@"
     retry_cmd = (
         f'set -- --os Linux --arch x86_64 --version 0.4.0 --cuda --local-dir "{rel}" '
         f'--install-dir "{dest_fail}" --no-modify-path; '
-        f'rc1=0; (source "{REPO_ROOT / "scripts/install.sh"}") || rc1=$?; '
-        f'rc2=0; (source "{REPO_ROOT / "scripts/install.sh"}") || rc2=$?; '
+        f'(source "{REPO_ROOT / "scripts/install.sh"}"); rc1=$?; '
+        f'(source "{REPO_ROOT / "scripts/install.sh"}"); rc2=$?; '
         f'printf "rc1=%s rc2=%s\\n" "$rc1" "$rc2"'
     )
     r_fail = subprocess.run(
