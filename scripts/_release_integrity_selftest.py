@@ -98,23 +98,66 @@ def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_
         c["surface"] == "github-release-receipts" and not c["ok"] for c in fail_arch_rec["checks"]
     ), fail_arch_rec["checks"]
 
-    # Unrelated historical eval/published/metrics.json link at another SHA MUST NOT break valid receipts,
-    # whereas pinning one of the declared CUDA/Metal receipts to a different SHA MUST fail.
-    def _with_historical_metrics(url: str, timeout: float) -> tuple[int, str]:
+    # Unrelated historical metrics link, compressed archive link, and changelog text mentioning PENDING
+    # outside the managed gate section MUST NOT break valid receipts; broken .json.gz / .jsonl /
+    # .json%20copy receipt links, in-gate PENDING, and conflicting pins MUST fail.
+    def _with_historical_notes(url: str, timeout: float) -> tuple[int, str]:
         st, body = ok_040(url, timeout)
         if "/releases/tags/" in url:
             payload = json.loads(body)
             payload["body"] = (
-                "[Measured baseline](https://github.com/erallm/erallm/blob/"
-                + "1" * 40
-                + "/eval/published/metrics.json)\n\n"
+                "<!-- erallm-device-gates:start -->\n"
                 + payload["body"]
+                + "\n<!-- erallm-device-gates:end -->\n\n"
+                "## Changes\n"
+                "* docs: explain PENDING job status\n"
+                "* [Measured baseline](https://github.com/erallm/erallm/blob/"
+                + "1"
+                * 40
+                + "/eval/published/metrics.json)\n"
+                "* [Old archive](https://github.com/erallm/erallm/blob/"
+                + "1" * 40
+                + "/eval/published/results/v0.4.0-cuda.json.gz)\n"
             )
             return st, json.dumps(payload)
         return st, body
 
-    hist_ok = verify_live_release("0.4.0", fetch_fn=_with_historical_metrics)
+    hist_ok = verify_live_release("0.4.0", fetch_fn=_with_historical_notes)
     assert hist_ok["ok"] is True, hist_ok["checks"]
+
+    for suffix in (".gz", "l", ".bak", "%20copy"):
+
+        def _broken_suffix_receipt(url: str, timeout: float, suf: str = suffix) -> tuple[int, str]:
+            st, body = ok_040(url, timeout)
+            if "/releases/tags/" in url:
+                payload = json.loads(body)
+                payload["body"] = payload["body"].replace(
+                    "v0.4.0-cuda.json", f"v0.4.0-cuda.json{suf}"
+                )
+                return st, json.dumps(payload)
+            return st, body
+
+        suf_fail = verify_live_release("0.4.0", fetch_fn=_broken_suffix_receipt)
+        assert suf_fail["ok"] is False and any(
+            c["surface"] == "github-release-receipts" and not c["ok"] for c in suf_fail["checks"]
+        ), (suffix, suf_fail["checks"])
+
+    def _in_gate_pending(url: str, timeout: float) -> tuple[int, str]:
+        st, body = ok_040(url, timeout)
+        if "/releases/tags/" in url:
+            payload = json.loads(body)
+            payload["body"] = (
+                "<!-- erallm-device-gates:start -->\n"
+                + payload["body"].replace("VERIFIED", "PENDING")
+                + "\n<!-- erallm-device-gates:end -->\n"
+            )
+            return st, json.dumps(payload)
+        return st, body
+
+    pend_fail = verify_live_release("0.4.0", fetch_fn=_in_gate_pending)
+    assert pend_fail["ok"] is False and any(
+        c["surface"] == "github-release-receipts" and not c["ok"] for c in pend_fail["checks"]
+    ), pend_fail["checks"]
 
     def _mixed_cuda_pin(url: str, timeout: float) -> tuple[int, str]:
         st, body = ok_040(url, timeout)
@@ -394,6 +437,27 @@ def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_
         )
         g_sp = inspect_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
         assert g_sp["ready"] is False and any("must match" in e for e in g_sp["errors"]), g_sp
+
+        # Exact-case path component spelling MUST be enforced even on case-insensitive filesystems.
+        _write_text(
+            receipt_file,
+            json.dumps(
+                {
+                    **valid_receipt,
+                    "gates": {
+                        **valid_receipt["gates"],
+                        "cuda": {
+                            **valid_receipt["gates"]["cuda"],
+                            "receipt_ref": "eval/published/results/V0.4.0-CUDA.json",
+                        },
+                    },
+                }
+            ),
+        )
+        g_case = inspect_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
+        assert g_case["ready"] is False and any("case-mismatched" in e for e in g_case["errors"]), (
+            g_case
+        )
         _write_text(receipt_file, json.dumps(valid_receipt))
 
         # Surface rules derive Linux CUDA platform claims across README, llms.txt, AND metrics.ts.

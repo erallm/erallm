@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import urllib.error
@@ -185,22 +186,22 @@ def verify_release_sums_and_assets(
     fetch_bytes: FetchBytesFn | None = None,
 ) -> tuple[bool, str, dict[str, str]]:
     """Verify GitHub Release state, uploaded assets, authenticated SHA256SUMS.txt, and asset SHAs."""
-    tag = f"v{ver}"
-    expected_assets = release_asset_names(ver)
-    got_tag = release_payload.get("tag_name")
-    is_draft = release_payload.get("draft")
-    is_pre = release_payload.get("prerelease")
-    raw_assets = release_payload.get("assets", [])
+    tag, expected_assets = f"v{ver}", release_asset_names(ver)
     assets_by_name = {
-        a["name"]: a for a in raw_assets if isinstance(a, dict) and isinstance(a.get("name"), str)
+        a["name"]: a
+        for a in release_payload.get("assets", [])
+        if isinstance(a, dict) and isinstance(a.get("name"), str)
     }
-
-    if got_tag != tag:
-        return False, f"tag_name `{got_tag}` != `{tag}`", {}
-    if is_draft is not False:
-        return False, f"release draft={is_draft!r} (must be False)", {}
-    if not allow_prerelease and is_pre is not False:
-        return False, f"release prerelease={is_pre!r} (must be False for promoted release)", {}
+    if release_payload.get("tag_name") != tag:
+        return False, f"tag_name `{release_payload.get('tag_name')}` != `{tag}`", {}
+    if release_payload.get("draft") is not False:
+        return False, f"release draft={release_payload.get('draft')!r} (must be False)", {}
+    if not allow_prerelease and release_payload.get("prerelease") is not False:
+        return (
+            False,
+            f"release prerelease={release_payload.get('prerelease')!r} (must be False for promoted release)",
+            {},
+        )
 
     missing = sorted(expected_assets - set(assets_by_name))
     if missing:
@@ -286,7 +287,6 @@ def verify_release_sums_and_assets(
 
     if digest_errors:
         return False, "; ".join(digest_errors[:3]), {}
-
     return (
         True,
         f"{tag} published with {len(expected_assets)} verified uploaded assets",
@@ -316,9 +316,15 @@ _RECEIPT_REL_PATTERN = r"eval/published/[A-Za-z0-9._/-]+\.json"
 _RECEIPT_REL_RE = re.compile(rf"^{_RECEIPT_REL_PATTERN}$")
 
 
-def _has_symlink_component(root: Path, rel: str) -> bool:
+def _check_local_path_exact(root: Path, rel: str) -> str | None:
     cur = root
-    return any((cur := cur / part).is_symlink() for part in Path(rel).parts)
+    for part in Path(rel).parts:
+        if not cur.is_dir() or part not in os.listdir(cur):
+            return f"missing or case-mismatched path component `{part}` in `{rel}`"
+        cur = cur / part
+        if cur.is_symlink():
+            return f"must not traverse or be a symlink: `{rel}`"
+    return None
 
 
 def _validate_receipt_rel_path(ref: Any, label: str) -> tuple[str, str | None]:
@@ -343,12 +349,9 @@ def _load_archived_receipt(
     clean, err = _validate_receipt_rel_path(ref, label)
     if err:
         return "", None, err
-    if _has_symlink_component(root, clean):
-        return (
-            "",
-            None,
-            f"receipt `{label}.receipt_ref` must not traverse or be a symlink: `{clean}`",
-        )
+    path_issue = _check_local_path_exact(root, clean)
+    if path_issue:
+        return "", None, f"receipt `{label}.receipt_ref` {path_issue}"
     resolved_root = root.resolve()
     target = (resolved_root / clean).resolve()
     try:
@@ -416,6 +419,12 @@ def _validate_device_gate_doc(
         elif sum_dev and _norm_ws(adev) != _norm_ws(sum_dev):
             errs.append(f"archived {kind} receipt `{ref}` device `{adev}` != summary `{sum_dev}`")
 
+    def _check_summary_dev(val: Any, pat: re.Pattern[str], field: str, desc: str) -> str:
+        if not isinstance(val, str) or not pat.search(val) or _FAKE_DEVICE_RE.search(val):
+            errs.append(f"receipt `{field}` must identify {desc} (ADR-0005), got `{val!r}`")
+            return ""
+        return val.strip()
+
     cuda = gates.get("cuda")
     cuda_info: dict[str, str] = {}
     if not isinstance(cuda, dict):
@@ -423,17 +432,10 @@ def _validate_device_gate_doc(
     else:
         if cuda.get("status") != "pass":
             errs.append("receipt `gates.cuda.status` must be `pass`")
-        c_dev = cuda.get("device")
-        if (
-            not isinstance(c_dev, str)
-            or not _RTX4090_DEVICE_RE.search(c_dev)
-            or _FAKE_DEVICE_RE.search(c_dev)
+        if c_dev := _check_summary_dev(
+            cuda.get("device"), _RTX4090_DEVICE_RE, "gates.cuda.device", "an NVIDIA RTX 4090"
         ):
-            errs.append(
-                f"receipt `gates.cuda.device` must identify an NVIDIA RTX 4090 (ADR-0005), got `{c_dev!r}`"
-            )
-        else:
-            cuda_info["device"] = c_dev.strip()
+            cuda_info["device"] = c_dev
         c_ref, c_arch, c_ref_err = _load_gate_archive(cuda.get("receipt_ref"), "gates.cuda")
         if c_ref_err:
             errs.append(c_ref_err)
@@ -448,17 +450,10 @@ def _validate_device_gate_doc(
     else:
         if metal.get("status") != "pass":
             errs.append("receipt `gates.metal.status` must be `pass`")
-        m_dev = metal.get("device")
-        if (
-            not isinstance(m_dev, str)
-            or not _APPLE_SILICON_RE.search(m_dev)
-            or _FAKE_DEVICE_RE.search(m_dev)
+        if m_dev := _check_summary_dev(
+            metal.get("device"), _APPLE_SILICON_RE, "gates.metal.device", "Apple Silicon"
         ):
-            errs.append(
-                f"receipt `gates.metal.device` must identify Apple Silicon (ADR-0005), got `{m_dev!r}`"
-            )
-        else:
-            metal_info["device"] = m_dev.strip()
+            metal_info["device"] = m_dev
         if metal.get("shader_manifest_zero_ulp") is not True:
             errs.append("receipt `gates.metal.shader_manifest_zero_ulp` must be true")
         m_sha = metal.get("shader_manifest_sha256")
@@ -584,18 +579,21 @@ def verify_live_release_device_receipts(
         return False, f"{tag} prerelease=True (not promoted)"
 
     body = str(release_payload.get("body") or "")
-    if re.search(r"\bPENDING\b", body):
+    span = _find_gate_section_span(body)
+    gate_text = body[span[0] : span[1]] if span is not None else body
+    if re.search(r"\bPENDING\b", gate_text):
         return False, f"{tag} stable release notes still mark device gates PENDING"
     if parse_ver_tuple(ver) <= (0, 3, 0):
         return True, f"{tag} pre-v0.4.0 release notes verified (no PENDING marker)"
 
     manifest_rel = f"eval/published/release_gates/{tag}.json"
     link_re = re.compile(
-        rf"https://github\.com/{re.escape(repo)}/blob/([0-9a-f]{{40}})/({_RECEIPT_REL_PATTERN})"
+        rf"https://github\.com/{re.escape(repo)}/blob/([0-9a-f]{{40}})/([^\s)\]>\"'`]+)"
     )
     linked: dict[str, set[str]] = {}
     for m in link_re.finditer(body):
-        linked.setdefault(m.group(2), set()).add(m.group(1))
+        if _RECEIPT_REL_RE.fullmatch(m.group(2)):
+            linked.setdefault(m.group(2), set()).add(m.group(1))
     if manifest_rel not in linked:
         return False, f"{tag} stable release notes missing pinned link to `{manifest_rel}`"
     if len(linked[manifest_rel]) != 1:
@@ -605,45 +603,37 @@ def verify_live_release_device_receipts(
 
     fetcher = fetch_bytes or _default_fetch_bytes
     _get = lambda url, accept: fetcher(url, _gh_headers(url, accept, token), timeout)  # noqa: E731
-
-    ref_doc, err = _fetch_json_obj(
-        _get,
-        f"https://api.github.com/repos/{repo}/git/ref/tags/{tag}",
-        "application/vnd.github+json",
-        f"tag ref {tag}",
+    api_base, raw_base = (
+        f"https://api.github.com/repos/{repo}",
+        f"https://raw.githubusercontent.com/{repo}",
     )
+    gh_acc, raw_acc = "application/vnd.github+json", "application/json, text/plain, */*"
+
+    ref_doc, err = _fetch_json_obj(_get, f"{api_base}/git/ref/tags/{tag}", gh_acc, f"tag ref {tag}")
     if err or ref_doc is None:
         return False, err or f"missing tag ref `{tag}`"
-    raw_ref_obj = ref_doc.get("object")
-    ref_obj: dict[str, Any] = raw_ref_obj if isinstance(raw_ref_obj, dict) else {}
+    ref_obj: dict[str, Any] = r if isinstance(r := ref_doc.get("object"), dict) else {}
     tag_sha = str(ref_obj.get("sha") or "")
     if ref_obj.get("type") == "tag" and _SHA40_RE.fullmatch(tag_sha):
         tag_doc, err_t = _fetch_json_obj(
-            _get,
-            f"https://api.github.com/repos/{repo}/git/tags/{tag_sha}",
-            "application/vnd.github+json",
-            f"annotated tag {tag}",
+            _get, f"{api_base}/git/tags/{tag_sha}", gh_acc, f"annotated tag {tag}"
         )
         if err_t or tag_doc is None:
             return False, err_t or f"missing annotated tag `{tag}`"
-        raw_inner = tag_doc.get("object")
-        inner: dict[str, Any] = raw_inner if isinstance(raw_inner, dict) else {}
+        inner: dict[str, Any] = r if isinstance(r := tag_doc.get("object"), dict) else {}
         tag_sha = str(inner.get("sha") or "")
     if not _SHA40_RE.fullmatch(tag_sha):
         return False, f"tag `{tag}` did not resolve to a 40-char commit SHA (`{tag_sha!r}`)"
 
-    st_m, raw_msl = _get(
-        f"https://raw.githubusercontent.com/{repo}/{tag_sha}/{MSL_MANIFEST_REL}",
-        "text/plain, */*",
-    )
+    st_m, raw_msl = _get(f"{raw_base}/{tag_sha}/{MSL_MANIFEST_REL}", "text/plain, */*")
     if st_m != 200 or not raw_msl:
         return False, f"failed to fetch `{MSL_MANIFEST_REL}` at `{tag_sha[:12]}` (HTTP {st_m})"
     expected_msl_sha = hashlib.sha256(raw_msl).hexdigest()
 
     manifest_doc, err_m = _fetch_json_obj(
         _get,
-        f"https://raw.githubusercontent.com/{repo}/{receipt_sha}/{manifest_rel}",
-        "application/json, text/plain, */*",
+        f"{raw_base}/{receipt_sha}/{manifest_rel}",
+        raw_acc,
         f"{manifest_rel}@{receipt_sha[:12]}",
     )
     if err_m or manifest_doc is None:
@@ -663,10 +653,7 @@ def verify_live_release_device_receipts(
         if pins != {receipt_sha}:
             return "", None, f"release receipt `{clean}` must pin only `{receipt_sha[:12]}`"
         payload, fetch_err = _fetch_json_obj(
-            _get,
-            f"https://raw.githubusercontent.com/{repo}/{receipt_sha}/{clean}",
-            "application/json, text/plain, */*",
-            f"{clean}@{receipt_sha[:12]}",
+            _get, f"{raw_base}/{receipt_sha}/{clean}", raw_acc, f"{clean}@{receipt_sha[:12]}"
         )
         return (clean, payload, None) if not fetch_err else ("", None, fetch_err)
 
@@ -715,6 +702,19 @@ def render_device_gate_block(
     return f"{GATE_NOTES_START}\n{GATE_HEADING}\n\n{body}\n{GATE_NOTES_END}"
 
 
+def _find_gate_section_span(body: str) -> tuple[int, int] | None:
+    s_idx = body.find(GATE_NOTES_START)
+    if s_idx != -1:
+        e_idx = body.find(GATE_NOTES_END, s_idx)
+        if e_idx != -1:
+            return s_idx, e_idx + len(GATE_NOTES_END)
+    m = re.search(rf"^{re.escape(GATE_HEADING)}\s*$", body, flags=re.MULTILINE)
+    if m is not None:
+        nxt = re.search(r"^#{2,3}\s+", body[m.end() :], flags=re.MULTILINE)
+        return m.start(), (m.end() + nxt.start() if nxt else len(body))
+    return None
+
+
 def reconcile_release_notes(
     existing_body: str,
     gate_doc: dict[str, Any],
@@ -728,15 +728,10 @@ def reconcile_release_notes(
         gate_doc, repo=repo, commit_sha=commit_sha, receipt_sha=receipt_sha
     )
     body = existing_body or ""
-    if GATE_NOTES_START in body and GATE_NOTES_END in body:
-        s_idx = body.index(GATE_NOTES_START)
-        e_idx = body.index(GATE_NOTES_END, s_idx) + len(GATE_NOTES_END)
-        updated = body[:s_idx] + managed + body[e_idx:]
-    elif (m := re.search(rf"^{re.escape(GATE_HEADING)}\s*$", body, flags=re.MULTILINE)) is not None:
-        nxt = re.search(r"^#{2,3}\s+", body[m.end() :], flags=re.MULTILINE)
-        end_idx = m.end() + nxt.start() if nxt else len(body)
-        prefix = body[: m.start()].rstrip("\n")
-        suffix = body[end_idx:].lstrip("\n")
+    span = _find_gate_section_span(body)
+    if span is not None:
+        prefix = body[: span[0]].rstrip("\n")
+        suffix = body[span[1] :].lstrip("\n")
         parts = [p for p in (prefix, managed, suffix) if p]
         updated = "\n\n".join(parts) + "\n"
     elif body.strip() in ("", "PENDING"):
