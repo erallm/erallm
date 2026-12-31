@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod completions;
 mod env_knobs;
 mod help;
 mod hf_resolve;
@@ -36,7 +37,10 @@ use cli::{
 fn main() -> Result<()> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let cmd = parse_args_os(&args)?;
-    if !matches!(cmd, Command::Help(_) | Command::Version) {
+    if !matches!(
+        cmd,
+        Command::Help(_) | Command::Version | Command::Completions(_)
+    ) {
         env_knobs::warn_unstable_env();
         for warning in cmd.deprecation_warnings() {
             eprintln!("{warning}");
@@ -49,6 +53,10 @@ fn main() -> Result<()> {
         }
         Command::Version => {
             print!("{}", version_text()?);
+            Ok(())
+        }
+        Command::Completions(shell) => {
+            print!("{}", shell.render());
             Ok(())
         }
         Command::Check(cmd) => run_check(&cmd),

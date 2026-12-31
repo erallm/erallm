@@ -1,4 +1,4 @@
-"""Targeted Round 2 review regression tests for Planner v3 (tiny-scale certification & embed group_size)."""
+"""Targeted regression tests for Planner v3 (tiny-scale certification, exact rational arithmetic, & embed group_size)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from erallm_quant.planner import BudgetSpec, CurveBank, Site, SiteOption, plan
 
 
 def _tiny_scale_counterexample_bank(shift: float = 0.0) -> CurveBank:
-    """Astra R2/R3 counterexample: deltas (2, 2, 3), downgrade costs (2, 2, 3.5)*1e-12 + shift."""
+    """Tight-gap tiny-scale fixture: deltas (2, 2, 3), downgrade costs (2, 2, 3.5)*1e-12 + shift."""
     sites = (
         Site(
             "trunk_L00",
@@ -53,7 +53,7 @@ def _tiny_scale_counterexample_bank(shift: float = 0.0) -> CurveBank:
 
 
 def test_r2_p1_tiny_scale_optimality_certification_soundness() -> None:
-    """Round 2 [P1]: 1e-12-scale objectives must never falsely certify suboptimal 4e-12 over 3.5e-12."""
+    """1e-12-scale objectives must never falsely certify suboptimal 4e-12 over 3.5e-12."""
     bank = _tiny_scale_counterexample_bank()
     kappa = {"ple": 0.0, "lm_head": 0.0, "dense": 1.0, "experts": 0.0}
 
@@ -86,7 +86,7 @@ def test_r2_p1_tiny_scale_optimality_certification_soundness() -> None:
 
 
 def test_r3_p1_translation_invariance_with_constant_shift() -> None:
-    """Round 3 [P1]: adding constant +1.0 to every option distortion preserves exact optimum and LB soundness."""
+    """Adding constant +1.0 to every option distortion preserves exact optimum and LB soundness."""
     kappa = {"ple": 0.0, "lm_head": 0.0, "dense": 1.0, "experts": 0.0}
     expected_sel = {"trunk_L00": "hi", "trunk_L01": "hi", "trunk_L02": "lo"}
     for shift in (0.0, 1.0, 10.0):
@@ -110,11 +110,11 @@ def test_r3_p1_translation_invariance_with_constant_shift() -> None:
 
 
 def test_r4_p1_infeasible_min_option_and_exact_certification_soundness() -> None:
-    """Round 4 [P1]: infeasible min-distortion option and tight-gap non-zero optimum never falsely certify."""
+    """Infeasible min-distortion option and tight-gap non-zero optimum never falsely certify."""
     kappa = {"ple": 0.0, "lm_head": 0.0, "dense": 1.0, "experts": 0.0}
     base_sites = _tiny_scale_counterexample_bank(shift=0.0).sites
 
-    # 4a. Astra's exact R4 counterexample: 4th site has (0, 5.0) and infeasible (5, 0.0) under disk budget 4.
+    # 4a. Infeasible option edge case: 4th site has (0, 5.0) and infeasible (5, 0.0) under disk budget 4.
     site4_infeas = Site(
         "trunk_L03",
         "trunk_l",
@@ -201,9 +201,9 @@ def test_r4_p1_infeasible_min_option_and_exact_certification_soundness() -> None
 
 
 def test_r5_p1_float64_absorption_exact_dp_and_extreme_dynamic_range() -> None:
-    """Round 5 [P1]: DP never loses sub-ULP increments (5.0 + 4e-16) or falsely certifies rounded sums."""
+    """DP never loses sub-ULP increments (5.0 + 4e-16) or falsely certifies rounded sums."""
     kappa = {"ple": 0.0, "lm_head": 0.0, "dense": 1.0, "experts": 0.0}
-    # 5a. Astra's exact R5 counterexample: [(128, 5.0), (128, 10.0)] + [(1, 4e-16)]*128, budget 192, cell 1.
+    # 5a. Sub-ULP accumulation edge case: [(128, 5.0), (128, 10.0)] + [(1, 4e-16)]*128, budget 192, cell 1.
     pairs = [(128, 5.0), (128, 10.0)] + [(1, 4e-16)] * 128
     sites = tuple(
         Site(
@@ -304,9 +304,9 @@ def test_r5_p1_float64_absorption_exact_dp_and_extreme_dynamic_range() -> None:
 
 
 def test_r6_p1_exact_weighted_products_and_float64_overflow_safety() -> None:
-    """Round 6 [P1/P2]: exact rational weighted products and zero crash on 1e308 float64 overflow."""
+    """Exact rational weighted products and zero crash on 1e308 float64 overflow."""
     kappa_01 = {"ple": 0.0, "lm_head": 0.0, "dense": 0.1, "experts": 0.0}
-    # 6a. [P1] Weighted product rounding: 0.1 * 1.5 vs 0.1 * 1.5000000000000002 collapse in float64.
+    # 6a. Weighted product rounding: 0.1 * 1.5 vs 0.1 * 1.5000000000000002 collapse in float64.
     wp_sites = (
         Site(
             "trunk_L00",
@@ -336,7 +336,7 @@ def test_r6_p1_exact_weighted_products_and_float64_overflow_safety() -> None:
     assert res_wp.provenance["optimality_certified"] is True
     assert res_wp.provenance["dual_lower_bound"] <= res_wp.objective
 
-    # 6b. [P1] Bisection overflow: [(0,0,6e307),(1,2,0)] x 2, caps (2,3), cell 1 -> exact opt 6e307.
+    # 6b. Bisection overflow: [(0,0,6e307),(1,2,0)] x 2, caps (2,3), cell 1 -> exact opt 6e307.
     kappa_1 = {"ple": 0.0, "lm_head": 0.0, "dense": 1.0, "experts": 0.0}
     ov_bisect_sites = tuple(
         Site(
@@ -358,7 +358,7 @@ def test_r6_p1_exact_weighted_products_and_float64_overflow_safety() -> None:
     assert res_b.objective == pytest.approx(6e307, rel=1e-12)
     assert res_b.provenance["dual_lower_bound"] <= 6e307
 
-    # 6c. [P1] Tier-2 overflow: 17 sites [1e308]*2 + [1.0]*15, caps (2500,34), cell 1 -> opt 0.0.
+    # 6c. Tier-2 overflow: 17 sites [1e308]*2 + [1.0]*15, caps (2500,34), cell 1 -> opt 0.0.
     t2_costs = [1e308, 1e308] + [1.0] * 15
     t2_sites = tuple(
         Site(
@@ -384,7 +384,7 @@ def test_r6_p1_exact_weighted_products_and_float64_overflow_safety() -> None:
     assert res_t2.provenance["optimality_certified"] is True
     assert res_t2.provenance["dual_lower_bound"] == 0.0
 
-    # 6d. [P2] Tier-1 overflow: 2 sites of 1e308, caps (20000,4), cell 1 -> opt 0.0.
+    # 6d. Tier-1 overflow: 2 sites of 1e308, caps (20000,4), cell 1 -> opt 0.0.
     t1_sites = tuple(
         Site(
             f"trunk_L{i:02d}",
@@ -424,9 +424,9 @@ def test_r6_p1_exact_weighted_products_and_float64_overflow_safety() -> None:
 
 
 def test_r7_p1_fisher_exponentiation_underflow_and_overflow() -> None:
-    """Round 7 [P1]: Fisher w_i^rho normalization is exact/scale-invariant with zero under/overflow."""
+    """Fisher w_i^rho normalization is exact/scale-invariant with zero under/overflow."""
     kappa_1 = {"ple": 0.0, "lm_head": 0.0, "dense": 1.0, "experts": 0.0}
-    # 7a. Astra's R7 underflow reproducer: Fisher (1e-200, 1.0), distortions (1e308, 1e-100), rho=2, caps 2.
+    # 7a. Underflow guard case: Fisher (1e-200, 1.0), distortions (1e308, 1e-100), rho=2, caps 2.
     # Exact weights: w0 ~ 2e-400, w1 ~ 2.0 => weighted costs: site0 ~ 2e-92 >> site1 ~ 2e-100.
     # Upgrading site 0 leaves cost ~2e-100 (true opt) vs upgrading site 1 leaving ~2e-92.
     uf_sites = (
@@ -530,7 +530,7 @@ def test_r7_p1_fisher_exponentiation_underflow_and_overflow() -> None:
     assert res_ni.provenance["optimality_certified"] is False
     assert res_ni.provenance["dual_lower_bound"] <= res_ni.objective
 
-    # 7d. Round 8 [P1]: subnormal float64 power (2e-216)^1.5 routes through Decimal instead of subnormal FP64.
+    # 7d. Subnormal float64 power (2e-216)^1.5 routes through Decimal instead of subnormal FP64.
     sub_sites = (
         Site(
             "trunk_L00",
@@ -563,7 +563,7 @@ def test_r7_p1_fisher_exponentiation_underflow_and_overflow() -> None:
     assert res_sub.provenance["optimality_certified"] is False
     assert res_sub.provenance["dual_lower_bound"] <= res_sub.objective
 
-    # 7e. Round 8 [P1]: extreme exponent rho=3e6 fails closed instead of erasing positive Fisher weights to 0.
+    # 7e. Extreme exponent rho=3e6 fails closed instead of erasing positive Fisher weights to 0.
     ext_rho_sites = tuple(
         Site(
             f"trunk_L{i:02d}",
@@ -582,7 +582,7 @@ def test_r7_p1_fisher_exponentiation_underflow_and_overflow() -> None:
     with pytest.raises(ValueError, match="underflows supported dynamic range"):
         plan(bank_ext_rho, BudgetSpec(disk_budget_bytes=2), kappa=kappa_1, rho=3e6, cell_bytes=1)
 
-    # 7f. Round 9 [P1]: large rho=1e16 amplifying near-1.0 float64 ratio rounding uses 160-digit Decimal.
+    # 7f. Large rho=1e16 amplifying near-1.0 float64 ratio rounding uses 160-digit Decimal.
     import math
     from decimal import Decimal, localcontext
     from fractions import Fraction
@@ -621,7 +621,7 @@ def test_r7_p1_fisher_exponentiation_underflow_and_overflow() -> None:
     assert res_r9.provenance["optimality_certified"] is False
     assert res_r9.provenance["dual_lower_bound"] <= res_r9.objective
 
-    # 7g. Round 9 [P1]: rho=7e18 with near-1.0 ratio has measured rel error << claimed max_rel_err (1e-100).
+    # 7g. rho=7e18 with near-1.0 ratio has measured rel error << claimed max_rel_err (1e-100).
     w_est, _, _, claimed_err = compute_site_weights_exact(r9_sites, 7e18)
     assert claimed_err == Fraction(1, 10**100)
     with localcontext() as ctx:
@@ -638,7 +638,7 @@ def test_r7_p1_fisher_exponentiation_underflow_and_overflow() -> None:
 
 
 def test_r2_p1_embed_group_size_propagated_and_fail_closed(tmp_path: Path) -> None:
-    """Round 2 [P1]: affine embed group_size=128 propagates into plan/policy and fails closed at export."""
+    """Affine embed group_size=128 propagates into plan/policy and fails closed at export."""
     emb_site = Site(
         "embed",
         "embed",

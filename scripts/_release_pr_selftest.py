@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -11,8 +12,14 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from _release_integrity_selftest import test_integrity_and_device_gates
 from _release_pr_prep import LOCK_UV_PACKAGES, _check_lockfile_versions
-from _release_surfaces import LIVE_CRATES, LIVE_PYPI_PACKAGES, verify_live_release
+from _release_surfaces import (
+    LIVE_CRATES,
+    LIVE_PYPI_PACKAGES,
+    release_asset_names,
+    verify_live_release,
+)
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -73,7 +80,7 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
         surface_muts = (
             ("README.md", "<sub>v0.1.0", "<sub>v0.0.9"),
             ("website/src/data/metrics.ts", 'VERSION = "v0.1.0"', 'VERSION = "v0.0.9"'),
-            ("website/public/llms.txt", "## What's new in v0.1.0", "## What's new in v0.0.9"),
+            ("website/public/llms.txt", "Install v0.1.0", "Install v0.0.9"),
             ("docs/quickstart.md", "erallm 0.1.0", "erallm 0.0.9"),
             ("RELEASES.md", "### Active `0.1.x` Deprecations", "### Planned `v0.1.0` Deprecations"),
             ("CONTRIBUTING.md", "/releases)", "/releases/tag/v0.1.0)"),
@@ -378,22 +385,98 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
         _git(repo, "commit", "-m", "chore(release): crlf line endings")
         assert _run_check_pr() == 1
 
-    # 5. Mocked verify_live_release: green receipt, stale surface, yanked PyPI, boundary check.
+    # 5. Mocked verify_live_release: green receipt, stale surface, yanked PyPI, boundary check,
+    #    draft/prerelease, 0-byte starter assets, SHA256SUMS integrity, and 0.4.0 Linux CUDA assets.
     def _mock_ok(ver: str) -> Any:
         tag = f"v{ver}"
+        expected = sorted(release_asset_names(ver))
+        digests = {
+            name: f"{i:064x}" for i, name in enumerate(expected, 1) if name != "SHA256SUMS.txt"
+        }
+        sums_body = "\n".join(f"{digests[n]}  {n}" for n in sorted(digests)) + "\n"
+        sums_sha = hashlib.sha256(sums_body.encode("utf-8")).hexdigest()
+        sums_url = f"https://github.com/erallm/erallm/releases/download/{tag}/SHA256SUMS.txt"
+        tag_sha = "a" * 40
+        receipt_sha = "b" * 40
+        msl_raw = "deadbeef  main.metal\n"
+        msl_sha = hashlib.sha256(msl_raw.encode("utf-8")).hexdigest()
+        man_rel = f"eval/published/release_gates/{tag}.json"
+        cuda_rel = f"eval/published/results/{tag}-cuda.json"
+        metal_rel = f"eval/published/results/{tag}-metal.json"
+        cuda_doc = {"status": "pass", "device": "NVIDIA GeForce RTX 4090", "commit_sha": tag_sha}
+        metal_doc = {
+            "status": "pass",
+            "device": "Apple M4 Max",
+            "commit_sha": tag_sha,
+            "shader_manifest_zero_ulp": True,
+            "shader_manifest_sha256": msl_sha,
+        }
+        man_doc = {
+            "version": ver,
+            "tag": tag,
+            "commit_sha": tag_sha,
+            "gates": {
+                "cuda": {
+                    "status": "pass",
+                    "device": "NVIDIA GeForce RTX 4090",
+                    "receipt_ref": cuda_rel,
+                },
+                "metal": {
+                    "status": "pass",
+                    "device": "Apple M4 Max",
+                    "shader_manifest_zero_ulp": True,
+                    "shader_manifest_sha256": msl_sha,
+                    "receipt_ref": metal_rel,
+                },
+            },
+        }
+        release_body = (
+            f"VERIFIED: https://github.com/erallm/erallm/blob/{receipt_sha}/{man_rel} "
+            f"https://github.com/erallm/erallm/blob/{receipt_sha}/{cuda_rel} "
+            f"https://github.com/erallm/erallm/blob/{receipt_sha}/{metal_rel}"
+        )
 
         def _fetch(url: str, _timeout: float) -> tuple[int, str]:
-            if "api.github.com" in url:
-                assets = [
-                    {"name": f"erallm-{tag}-aarch64-apple-darwin.tar.gz"},
-                    {"name": f"erallm-{tag}-x86_64-unknown-linux-gnu-nocuda.tar.gz"},
-                    {"name": f"erallm-{tag}-aarch64-unknown-linux-gnu-nocuda.tar.gz"},
-                    {"name": f"erallm-{tag}-x86_64-pc-windows-msvc-nocuda.zip"},
-                    {"name": f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12.zip"},
-                    {"name": f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12-runtime.zip"},
-                    {"name": "SHA256SUMS.txt"},
-                ]
-                return 200, json.dumps({"tag_name": tag, "assets": assets})
+            if url == sums_url:
+                return 200, sums_body
+            if url == f"https://api.github.com/repos/erallm/erallm/git/ref/tags/{tag}":
+                return 200, json.dumps({"object": {"type": "commit", "sha": tag_sha}})
+            if (
+                url
+                == f"https://raw.githubusercontent.com/erallm/erallm/{tag_sha}/runtime/crates/erallm-metal/shaders/MSL_MANIFEST.sha256"
+            ):
+                return 200, msl_raw
+            if url == f"https://raw.githubusercontent.com/erallm/erallm/{receipt_sha}/{man_rel}":
+                return 200, json.dumps(man_doc)
+            if url == f"https://raw.githubusercontent.com/erallm/erallm/{receipt_sha}/{cuda_rel}":
+                return 200, json.dumps(cuda_doc)
+            if url == f"https://raw.githubusercontent.com/erallm/erallm/{receipt_sha}/{metal_rel}":
+                return 200, json.dumps(metal_doc)
+            if f"/releases/tags/{tag}" in url:
+                assets = []
+                for name in expected:
+                    entry: dict[str, Any] = {
+                        "name": name,
+                        "state": "uploaded",
+                        "size": 1024,
+                        "browser_download_url": (
+                            f"https://github.com/erallm/erallm/releases/download/{tag}/{name}"
+                        ),
+                    }
+                    if name == "SHA256SUMS.txt":
+                        entry["digest"] = f"sha256:{sums_sha}"
+                    elif name in digests:
+                        entry["digest"] = f"sha256:{digests[name]}"
+                    assets.append(entry)
+                return 200, json.dumps(
+                    {
+                        "tag_name": tag,
+                        "draft": False,
+                        "prerelease": False,
+                        "body": release_body,
+                        "assets": assets,
+                    }
+                )
             if "crates.io" in url:
                 return 200, json.dumps({"version": {"num": ver, "yanked": False}})
             if "pypi.org" in url:
@@ -419,8 +502,86 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
     ok_rec = verify_live_release("0.3.0", fetch_fn=ok_f)
     assert (
         ok_rec["ok"] is True
-        and len(ok_rec["checks"]) == 1 + len(LIVE_CRATES) + len(LIVE_PYPI_PACKAGES) + 4
+        and len(ok_rec["checks"]) == 2 + len(LIVE_CRATES) + len(LIVE_PYPI_PACKAGES) + 4
     )
+
+    # Draft, prerelease, 0-byte starter asset, or corrupt SHA256SUMS.txt MUST fail github-release.
+    def _mutate_gh(fn: Any, base_fn: Any = ok_f) -> Any:
+        def _wrapped(url: str, timeout: float) -> tuple[int, str]:
+            st, body = base_fn(url, timeout)
+            if "/releases/tags/" in url:
+                payload = json.loads(body)
+                fn(payload)
+                return st, json.dumps(payload)
+            return st, body
+
+        return _wrapped
+
+    for label, mut in (
+        ("draft", lambda p: p.__setitem__("draft", True)),
+        ("prerelease", lambda p: p.__setitem__("prerelease", True)),
+        ("starter-0b", lambda p: p["assets"][0].update({"state": "starter", "size": 0})),
+        ("zero-size", lambda p: p["assets"][0].update({"size": 0})),
+        (
+            "digest-mismatch",
+            lambda p: next(a for a in p["assets"] if a["name"] != "SHA256SUMS.txt").update(
+                {"digest": "sha256:" + "f" * 64}
+            ),
+        ),
+        (
+            "sums-digest-mismatch",
+            lambda p: next(a for a in p["assets"] if a["name"] == "SHA256SUMS.txt").update(
+                {"digest": "sha256:" + "f" * 64}
+            ),
+        ),
+    ):
+        m_rec = verify_live_release("0.3.0", fetch_fn=_mutate_gh(mut))
+        assert m_rec["ok"] is False and any(
+            c["surface"] == "github-release" and not c["ok"] for c in m_rec["checks"]
+        ), f"expected github-release failure for {label}: {m_rec['checks']}"
+
+    # allow_prerelease=True permits prerelease=True when assets & SHA256SUMS are valid.
+    pre_ok = verify_live_release(
+        "0.3.0",
+        fetch_fn=_mutate_gh(lambda p: p.__setitem__("prerelease", True)),
+        allow_prerelease=True,
+    )
+    assert pre_ok["ok"] is True, pre_ok["checks"]
+
+    # Corrupt SHA256SUMS.txt MUST fail github-release.
+    bad_sums_rec = verify_live_release(
+        "0.3.0",
+        fetch_fn=lambda u, t: (
+            (200, "not-a-checksum\n") if u.endswith("SHA256SUMS.txt") else ok_f(u, t)
+        ),
+    )
+    assert bad_sums_rec["ok"] is False and any(
+        c["surface"] == "github-release" and not c["ok"] for c in bad_sums_rec["checks"]
+    )
+
+    # 0.4.0+ requires Linux CUDA 12 binary + companion runtime + CycloneDX SBOM assets.
+    ok_040 = _mock_ok("0.4.0")
+    assert verify_live_release("0.4.0", fetch_fn=ok_040)["ok"] is True
+    for req_040 in (
+        "erallm-v0.4.0-x86_64-unknown-linux-gnu-cuda12.tar.gz",
+        "erallm-v0.4.0-x86_64-unknown-linux-gnu-cuda12-runtime.tar.gz",
+        "erallm-v0.4.0-sbom.cdx.json",
+    ):
+        miss_040 = verify_live_release(
+            "0.4.0",
+            fetch_fn=_mutate_gh(
+                lambda p, drop=req_040: p.__setitem__(
+                    "assets", [a for a in p["assets"] if a["name"] != drop]
+                ),
+                base_fn=ok_040,
+            ),
+        )
+        assert miss_040["ok"] is False and any(
+            c["surface"] == "github-release" and req_040 in c["detail"] for c in miss_040["checks"]
+        )
+
+    # 6. Null-digest live verify, ADR-0005/0007 device gate receipts, and versioned platform surfaces.
+    test_integrity_and_device_gates(rel_mod, base_seed, ok_040)
 
     # Missing any Windows ZIP asset MUST fail github-release.
     for omitted in (

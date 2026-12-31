@@ -1,4 +1,4 @@
-"""0-GPU CPU regression tests covering all 9 Round 1 adversarial review findings (5 P1 + 4 P2)."""
+"""0-GPU CPU regression tests for planner calibration, budget feasibility, and export guardrails."""
 
 from __future__ import annotations
 

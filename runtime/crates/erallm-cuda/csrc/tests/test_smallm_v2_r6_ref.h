@@ -10,7 +10,7 @@
 //   3. Deep in-tile entry (former R6-M1, no scalar fallback by design): x = [1, 1, 2^-35, 0, ...], only
 //      W[1, 0] = 1; the lone 2^-35 entry sits 36 binades below its tile max, so only the absolute
 //      contract applies: |acc - FP64| <= 2^-28 of the tile max (and finite) for modes 1 / 2, sk 1 / 2 / 4.
-//   4. Strict cross-token bitwise invariance (Astra R7-M1): token 0 alone (M = 1) vs token 0 batched
+//   4. Strict cross-token bitwise invariance: token 0 alone (M = 1) vs token 0 batched
 //      with arbitrary finite tokens 1..M-1 (M = 2..8: [1, 1, 2^-35, 0, ...] high-spread rows, |x| = 1e37 /
 //      1e-30 rows, log-uniform rows, zeros) gives identical output bits, modes 1 / 2, sk 1 / 2 / 4.
 //      Evidence scope: the CPU model has no cross-token state, as the device K-loop after the sm.wide

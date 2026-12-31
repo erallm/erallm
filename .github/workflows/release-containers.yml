@@ -1,0 +1,192 @@
+# Build and publish EraLLM OCI container images (`ghcr.io/erallm/erallm`) on stable tags.
+# 100% 0-GPU GitHub-hosted runners (ADR-0005).
+# - `push` tag `vX.Y.Z`: builds & smoke-tests both the 0-GPU check image and the Linux x86_64
+#   CUDA 12.8 image, pushes both to GHCR, and attests provenance for both image digests.
+# - `workflow_dispatch`: builds and smoke-tests both images locally only (never pushes).
+name: Release Containers (GHCR)
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-containers-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  build-check-image:
+    name: build & smoke-test 0-GPU check image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - id: ver
+        name: Validate lockstep version
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/v* ]]; then
+            python3 scripts/release.py check . --expect-tag "${GITHUB_REF_NAME}"
+            ver="${GITHUB_REF_NAME#v}"
+          else
+            python3 scripts/release.py check .
+            ver="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          fi
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build local 0-GPU check OCI image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: packaging/docker/Dockerfile
+          load: true
+          push: false
+          tags: erallm-local:check
+      - name: Smoke-test 0-GPU container (--version and minimal checkpoint)
+        run: |
+          docker run --rm erallm-local:check --version
+          docker run --rm -v "${PWD}/format/vectors/minimal_checkpoint:/ckpt:ro" \
+            erallm-local:check check /ckpt --json
+
+  build-cuda-image:
+    name: build & smoke-test Linux x86_64 CUDA 12.8 image (0-GPU)
+    needs: [build-check-image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.98.1"
+      - name: Provision CUDA 12.8.1 Linux redist toolkit (fresh SHA-256 verified, no cache)
+        run: bash scripts/setup_linux_cuda.sh "${RUNNER_TEMP}/erallm-cuda-v12.8"
+      - name: Build multi-arch CUDA 12.8 binary and stage dist tarballs
+        env:
+          VERSION: ${{ needs.build-check-image.outputs.version }}
+          CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_100,sm_120,compute_120
+          NVCC_JOBS: "4"
+        run: |
+          cargo build --release --locked -p erallm --features cuda --bin erallm
+          pkg="erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12"
+          rt_pkg="${pkg}-runtime"
+          stage="target/release-pkg/${pkg}"
+          rt_stage="target/release-pkg/${rt_pkg}"
+          rm -rf "$stage" "$rt_stage" dist
+          mkdir -p "$stage" "$rt_stage" dist
+          cp target/release/erallm LICENSE THIRD_PARTY_NOTICES.md README.md "$stage/"
+          cp -L "${CUDA_HOME}/lib64/libcublas.so.12" "${CUDA_HOME}/lib64/libcublasLt.so.12" "$rt_stage/"
+          cp -f "${CUDA_HOME}/NVIDIA_CUDA_EULA.txt" "$rt_stage/NVIDIA_CUDA_EULA.txt"
+          tar -C target/release-pkg -czf "dist/${pkg}.tar.gz" "$pkg"
+          tar -C "$rt_stage" -czf "dist/${rt_pkg}.tar.gz" libcublas.so.12 libcublasLt.so.12 NVIDIA_CUDA_EULA.txt
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build local CUDA 12.8 OCI image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: packaging/docker/Dockerfile.cuda
+          build-args: VERSION=${{ needs.build-check-image.outputs.version }}
+          load: true
+          push: false
+          tags: erallm-local:cuda12
+      - name: Smoke-test CUDA 12.8 OCI image (0-GPU CLI, minimal checkpoint, ldd, EULA)
+        run: |
+          docker run --rm erallm-local:cuda12 --version
+          docker run --rm -v "${PWD}/format/vectors/minimal_checkpoint:/ckpt:ro" \
+            erallm-local:cuda12 check /ckpt --json
+          ldd_out="$(docker run --rm --entrypoint ldd erallm-local:cuda12 /opt/erallm/erallm)"
+          echo "$ldd_out"
+          if [[ "$ldd_out" == *"not found"* ]]; then
+            echo "ERROR: unresolved shared library inside CUDA OCI image" >&2
+            exit 1
+          fi
+          if [[ "$ldd_out" != *"/opt/erallm/lib/libcublas.so.12"* ]] || [[ "$ldd_out" != *"/opt/erallm/lib/libcublasLt.so.12"* ]]; then
+            echo "ERROR: expected /opt/erallm/lib cuBLAS libraries in CUDA OCI image" >&2
+            exit 1
+          fi
+          docker run --rm --entrypoint test erallm-local:cuda12 -f /usr/share/licenses/erallm/NVIDIA_CUDA_EULA.txt
+      - name: Upload verified CUDA dist tarballs for tag publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: container-cuda12-dist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: publish GHCR images (tag push only)
+    needs: [build-check-image, build-cuda-image]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment:
+      name: release
+      url: https://github.com/erallm/erallm/pkgs/container/erallm
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: container-cuda12-dist
+          path: dist
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: push-check
+        name: Push 0-GPU check image to GHCR
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: packaging/docker/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/erallm/erallm:${{ github.ref_name }}
+            ghcr.io/erallm/erallm:latest
+      - name: Attest build provenance for 0-GPU check GHCR image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/erallm/erallm
+          subject-digest: ${{ steps.push-check.outputs.digest }}
+          push-to-registry: true
+      - id: push-cuda
+        name: Push Linux x86_64 CUDA 12.8 image to GHCR
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: packaging/docker/Dockerfile.cuda
+          build-args: VERSION=${{ needs.build-check-image.outputs.version }}
+          push: true
+          tags: |
+            ghcr.io/erallm/erallm:${{ github.ref_name }}-cuda12
+            ghcr.io/erallm/erallm:latest-cuda12
+      - name: Attest build provenance for CUDA 12.8 GHCR image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/erallm/erallm
+          subject-digest: ${{ steps.push-cuda.outputs.digest }}
+          push-to-registry: true

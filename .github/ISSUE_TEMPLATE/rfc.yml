@@ -1,0 +1,50 @@
+name: RFC / Architecture Proposal
+description: Propose a cross-context design change, new codec/format revision, new backend, or breaking public-surface change.
+title: "rfc(<scope>): "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template for decisions that are hard to reverse, span bounded contexts (`format/`, `quant/`, `runtime/`, `eval/`), or modify a covered public surface in `RELEASES.md`.
+        Accepted RFCs are recorded as an ADR under `docs/adr/`.
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Primary bounded context
+      options:
+        - format
+        - quant
+        - runtime
+        - eval
+        - cross-context / release
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and motivation
+      description: What user or contributor problem does this solve? Include concrete evidence or measurements where applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design
+      description: Describe the exact API, file layout, invariants, and bounded-context boundaries.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered and trade-offs
+      description: Why are simpler or existing options insufficient? What are the sharpest failure modes or maintenance costs?
+    validations:
+      required: true
+  - type: textarea
+    id: compat
+    attributes:
+      label: Compatibility, migration, and 0-GPU verification plan
+      description: Impact on existing `erallm-checkpoint` v1 files, CLI/HTTP compatibility, and how 0-GPU CI will test it.
+    validations:
+      required: true

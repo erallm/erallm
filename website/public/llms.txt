@@ -15,7 +15,7 @@ Fidelity protocol (metrics 2026-12-30): full-vocabulary KL divergence reduced in
 - Bits per weight = 8 x (shard bytes + PLE bytes) / 56,376,690,595 parameters. Disk GiB counts the whole checkpoint directory.
 - Task accuracy (EvalScope 1.15.1): 5-benchmark paired matrix completed across 8 models (4 EraLLM v2 tiers + UD-Q4_K_XL, EXL3 4.17bpw, UD-Q5_K_XL, UD-Q6_K_XL; n=4,958 common items: Global-MMLU-Lite 2,400, GSM8K 1,319, IFEval 541, MATH-500 500, GPQA Diamond 198). Pooled accuracy spans 84.59% to 85.24% (macro 83.80% to 84.91%), pairwise agreement 93.12% to 94.45%, with all 28 pairs statistically tied on exact McNemar (min p = 0.0829). Full 6-benchmark 16,551-item EvalScope suite (MMLU-Pro 12,032, LiveCodeBench v5 880, and paired BF16) remains pending.
 
-## What's new in v0.3.0
+## v0.3.0 release highlights (measured baseline)
 
 - Native Windows x64 CUDA runtime (`x86_64-pc-windows-msvc`) with Cargo-driven nvcc multi-arch fatbin build, static CRT (no VC++ Redistributable), `PrefetchVirtualMemory` PLE warm-up, restricted cuBLAS DLL loading, and prebuilt Windows zip releases.
 - CUDA MoE slab coalescing eliminates per-group 2 MiB `cudaMalloc` fragmentation, reducing RTX 4090 peak VRAM by 0.93 to 1.11 GiB across all three 24 GiB tiers (5.1bpw 4K peak drops from 22.94 GiB to 21.83 GiB, leaving 2.16 GiB headroom) with 9/9 bitwise output parity, paired with host PLE decode overlapped with CUDA layer 0.

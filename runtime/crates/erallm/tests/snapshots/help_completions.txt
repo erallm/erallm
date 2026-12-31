@@ -1,0 +1,13 @@
+erallm completions - print shell completion script
+
+USAGE:
+  erallm completions <SHELL>
+
+ARGUMENTS:
+  <SHELL>                   Target shell: bash | zsh | fish | powershell
+
+OPTIONS:
+  -h, --help                Print help
+
+EXAMPLE:
+  erallm completions zsh > ~/.zfunc/_erallm

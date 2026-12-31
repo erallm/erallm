@@ -465,7 +465,7 @@ fn assert_width_parity(cap: usize, topk: usize, anchor: usize, inp: &StepIn, nam
 
 #[test]
 fn wave3_decode_split_is_bit_exact_across_verify_widths() {
-    // Astra R1-B1 counterexample: zero scores, zero gate, V[0] = 1, 2^-25, -1 at keys 0, 48, 256, pos 2047 (nk 2048).
+    // Numerical cancellation counterexample: zero scores, zero gate, V[0] = 1, 2^-25, -1 at keys 0, 48, 256, pos 2047 (nk 2048).
     let astra_kv = |u: usize| {
         let mut v = [0.0f32; HD];
         v[0] = match u {

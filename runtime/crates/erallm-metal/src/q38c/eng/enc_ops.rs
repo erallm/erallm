@@ -45,7 +45,7 @@ impl<'a> Enc<'a> {
             return;
         }
         let opts = [y_col_off as u32, 1u32, 0u32, 0u32];
-        // Astra R2 M3: the unpack-once gate runs before the `k_stq_k6_mma_pf` lookup, so `DENSE_SMEM=1` with
+        // Unpack-once gate runs before the `k_stq_k6_mma_pf` lookup, so `DENSE_SMEM=1` with
         // `M >= 256` always reaches `k6_dense_gate` (fail-fast) and never falls through to the legacy M32 path.
         if self.use_pf(mt) {
             let (xs, ys) = ((x_stride, x_ksliced), (y_stride, y_col_off));

@@ -1,4 +1,4 @@
-import { EVALSCOPE, REPO, SHOW_EVALSCOPE_PANEL, VERSION, evalscope, evalscopeSystems, fitGroups, m4MaxRatios, rtx4090Rows, rtx4090Unsupported } from "../data/metrics";
+import { EVALSCOPE, RELEASE_PLATFORMS, REPO, RTX4090_MEASURED, SHOW_EVALSCOPE_PANEL, VERSION, evalscope, evalscopeSystems, fitGroups, m4MaxRatios, rtx4090Rows, rtx4090Unsupported } from "../data/metrics";
 
 const thousands = (v: number) => `${(v / 1000).toFixed(1)}k`;
 const macRss = (rate: string) => fitGroups.flatMap((g) => g.entries).find((e) => e.rate === rate)?.macRss;
@@ -9,11 +9,11 @@ export function Rtx4090() {
     <div className="panel">
       <div className="hw__head">
         <h3>NVIDIA RTX 4090 · 24 GiB</h3>
-        <span className="kicker">erallm {VERSION} · exported checkpoints</span>
+        <span className="kicker">erallm {RTX4090_MEASURED.version} ({RTX4090_MEASURED.git}) · exported checkpoints</span>
       </div>
       <div className="scroll">
         <table className="tbl">
-          <caption className="sr-only">RTX 4090 prefill and decode throughput in tokens per second, and total peak VRAM, erallm {VERSION}</caption>
+          <caption className="sr-only">RTX 4090 prefill and decode throughput in tokens per second, and total peak VRAM, erallm {RTX4090_MEASURED.version}</caption>
           <thead>
             <tr>
               <th scope="col">tok/s</th><th scope="col">Prefill 512</th><th scope="col">Prefill 4K</th>
@@ -38,10 +38,10 @@ export function Rtx4090() {
         </table>
       </div>
       <p className="fine hw__note">
-        erallm {VERSION} (93ac691), all 40 layers on GPU, <code>--speculative off</code>, mean of 2 warm runs, 128 generated tokens.
+        erallm {RTX4090_MEASURED.version} ({RTX4090_MEASURED.git}), all 40 layers on GPU, <code>--speculative off</code>, mean of 2 warm runs, 128 generated tokens.
         Peak VRAM is the nvidia-smi total with a 512-token prompt; with a 4K prompt it is 14.83 GiB (3.3bpw), 18.51 GiB (4.2bpw)
         and 21.83 GiB (5.1bpw).
-        No baseline runtime was re-measured with {VERSION}, so this table carries no cross-runtime speed claim.
+        No baseline runtime was re-measured with {RTX4090_MEASURED.version}, so this table carries no cross-runtime speed claim.
       </p>
     </div>
   );
@@ -113,7 +113,7 @@ const steps: { s: string; state: StepState; label: string; t: string; d: string 
   { s: "Phase 2", state: "done", label: "done", t: "Quantizer", d: "erallm-quant cutover, 0-diff against the frozen 3.3bpw and 4.2bpw reference exports." },
   { s: "Phase 1", state: "done", label: "done", t: "Runtime", d: "erallm run, serve, bench and check on CUDA and Metal, reading native v1 checkpoints." },
   { s: "Measure", state: "planned", label: "partial", t: "EvalScope and M4 Max", d: "5-benchmark paired EvalScope 1.15.1 (n=4,958, 8 models, all 28 pairs statistically tied at p >= 0.0829) published in metrics.json and README. Full 16,551-item suite (MMLU-Pro, LiveCodeBench v5, paired BF16) and v2 M4 Max re-benchmark pending." },
-  { s: "Launch", state: "done", label: `${VERSION} live`, t: "Public release", d: "GitHub Releases (macOS Metal, Linux nocuda, and Windows x64 CUDA/nocuda binaries), crates.io, PyPI and verified HuggingFace checkpoints (3.3bpw, 4.2bpw, 5.1bpw, 6.1bpw)." },
+  { s: "Launch", state: "done", label: `${VERSION} live`, t: "Public release", d: `GitHub Releases (${RELEASE_PLATFORMS} binaries), crates.io, PyPI and verified HuggingFace checkpoints (3.3bpw, 4.2bpw, 5.1bpw, 6.1bpw).` },
 ];
 
 // One block per benchmark: BF16 measured, EraLLM rows reserved until the run lands. Same visual language as the M4 Max

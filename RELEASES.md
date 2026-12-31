@@ -40,7 +40,8 @@ A changed default on a covered surface counts as breaking even when signatures d
 
 - **Rust MSRV:** `1.98.1`, declared in workspace `Cargo.toml` (`rust-version`) and pinned in `rust-toolchain.toml`, enforced by the `rust-msrv` CI job. Raising the MSRV ships in a `0.MINOR` release (post-1.0, announced at least one release ahead).
 - **Python:** `>=3.11`, declared via `requires-python` in every `pyproject.toml`. CI tests `3.11` and `3.13` in the 0-GPU `python` matrix and `3.12` in `python-torch` and cross-language `conformance` jobs. Dropping a Python version past upstream end-of-life may ship in a `0.MINOR` release announced one release ahead (pip and uv honor `Requires-Python`). Dropping a Python version still supported upstream is breaking.
-- **Target platforms:** Linux `x86_64` (0-GPU and NVIDIA CUDA), Linux `aarch64` (0-GPU conformance), and macOS `arm64` (Apple Silicon Metal).
+- **Target platforms:** Linux `x86_64` (0-GPU `-nocuda` and NVIDIA CUDA 12.8 static-`cudart` + companion cuBLAS runtime; prebuilt Linux binaries require `glibc >= 2.39`, e.g., Ubuntu 24.04+), Linux `aarch64` (0-GPU conformance; `glibc >= 2.39`), macOS `arm64` (Apple Silicon Metal), and Windows `x86_64` (0-GPU `-nocuda` and NVIDIA CUDA 12.8 static-`cudart` + companion cuBLAS runtime; see [docs/windows-cuda.md](docs/windows-cuda.md)). Older Linux distributions can build from source with `cargo install --locked erallm`.
+- **Release integrity:** Stable releases publish `SHA256SUMS.txt`, a deterministic CycloneDX 1.5 SBOM (`erallm-vX.Y.Z-sbom.cdx.json` starting after `v0.3.0`), and GitHub SLSA build provenance attestations (`gh attestation verify`). Releases missing verified ADR-0005 / ADR-0007 RTX 4090 (CUDA) and Apple Silicon (Metal) device gate receipts (`eval/published/release_gates/vX.Y.Z.json`) remain marked as GitHub pre-releases until receipts land.
 
 ## Pre-releases, channels, and withdrawal
 

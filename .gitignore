@@ -40,7 +40,9 @@ _torch_ext/
 .DS_Store
 *.swp
 *.swo
-.vscode/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
 .idea/
 
 # erallm.dev (Void + Vite). node_modules, dist and .void are symlinks into target/website,

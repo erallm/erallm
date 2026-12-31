@@ -18,6 +18,19 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from _release_parsers import replace_once
+from release_integrity import (
+    inspect_device_gate_receipts as inspect_device_gate_receipts,
+)
+from release_integrity import (
+    release_archive_names as release_archive_names,
+)
+from release_integrity import (
+    release_asset_names as release_asset_names,
+)
+from release_integrity import (
+    verify_live_release_device_receipts,
+    verify_release_sums_and_assets,
+)
 
 MANAGED_SURFACE_FILES: tuple[str, ...] = (
     "README.md",
@@ -51,6 +64,14 @@ _PLANNED_VER_RE = re.compile(r"^###\s+Planned\s+`v(\d+\.\d+\.\d+)`", re.MULTILIN
 _TAG_URL_RE = re.compile(r"/releases/tag/v\d+\.\d+\.\d+")
 
 
+def verify_device_gate_receipts(
+    root: Path, ver: str, *, expected_sha: str = "", tag_root: Path | None = None
+) -> tuple[bool, list[str]]:
+    """Verify ADR-0005 / ADR-0007 RTX 4090 (CUDA) and Apple Silicon (Metal) device gate receipts."""
+    info = inspect_device_gate_receipts(root, ver, expected_sha=expected_sha, tag_root=tag_root)
+    return bool(info["ready"]), list(info["errors"])
+
+
 class VersionLike(Protocol):
     @property
     def major(self) -> int: ...
@@ -81,6 +102,52 @@ class SurfaceRule:
     expected_count: int = 1
 
 
+def _has_linux_cuda_prebuilt(ver: VersionLike) -> bool:
+    return ver.as_tuple() > (0, 3, 0)
+
+
+def _readme_prebuilt_platforms(ver: VersionLike) -> str:
+    if _has_linux_cuda_prebuilt(ver):
+        return (
+            "macOS Metal, Linux x86_64 CUDA 12/`-nocuda`, Linux aarch64 `-nocuda`, "
+            "and Windows x64 CUDA/`-nocuda` archives"
+        )
+    return (
+        "macOS Metal, Linux `-nocuda`, and Windows x64 CUDA/`-nocuda` archives; "
+        "Linux x86_64 CUDA 12 archives land in the next release"
+    )
+
+
+def _llms_lead_platforms(ver: VersionLike) -> str:
+    if _has_linux_cuda_prebuilt(ver):
+        return (
+            "prebuilt macOS Metal, Linux x86_64 CUDA 12/nocuda, Linux aarch64 nocuda, "
+            "and Windows x64 CUDA/nocuda archives"
+        )
+    return "prebuilt macOS Metal, Linux nocuda, and Windows x64 CUDA/nocuda archives"
+
+
+def _llms_release_link_platforms(ver: VersionLike) -> str:
+    if _has_linux_cuda_prebuilt(ver):
+        return (
+            "prebuilt macOS arm64 Metal, Linux x86_64 CUDA 12/nocuda, Linux arm64 nocuda, "
+            "and Windows x64 CUDA/nocuda archives with SHA256SUMS.txt and CycloneDX SBOM"
+        )
+    return (
+        "prebuilt macOS arm64 Metal, Linux x86_64/arm64 nocuda, "
+        "and Windows x64 CUDA/nocuda archives with SHA256SUMS.txt"
+    )
+
+
+def _website_release_platforms(ver: VersionLike) -> str:
+    if _has_linux_cuda_prebuilt(ver):
+        return (
+            "macOS Metal, Linux x86_64 CUDA 12/nocuda, Linux aarch64 nocuda, "
+            "and Windows x64 CUDA/nocuda"
+        )
+    return "macOS Metal, Linux nocuda, and Windows x64 CUDA/nocuda"
+
+
 SURFACE_RULES: tuple[SurfaceRule, ...] = (
     SurfaceRule(
         "README.md",
@@ -98,9 +165,9 @@ SURFACE_RULES: tuple[SurfaceRule, ...] = (
     ),
     SurfaceRule(
         "README.md",
-        "quickstart tarball tag link",
-        r"(prebuilt `v)\d+\.\d+\.\d+(` tarballs on \[Releases\]\(https://github\.com/erallm/erallm/releases/tag/v)\d+\.\d+\.\d+(\))",
-        lambda v: rf"\g<1>{v}\g<2>{v}\g<3>",
+        "quickstart tarball tag link and platform matrix",
+        r"(prebuilt `v)\d+\.\d+\.\d+(` tarballs on \[Releases\]\(https://github\.com/erallm/erallm/releases/tag/v)\d+\.\d+\.\d+(\) ship )[^)]+?(; see \[docs/windows-cuda\.md\]\(docs/windows-cuda\.md\)\))",
+        lambda v: rf"\g<1>{v}\g<2>{v}\g<3>{_readme_prebuilt_platforms(v)}\g<4>",
     ),
     SurfaceRule(
         "README.md",
@@ -115,16 +182,16 @@ SURFACE_RULES: tuple[SurfaceRule, ...] = (
         lambda v: rf"\g<1>{v}\g<2>",
     ),
     SurfaceRule(
-        "website/public/llms.txt",
-        "lead summary version",
-        r"(^> .*?\. v)\d+\.\d+\.\d+( is live on GitHub Releases)",
-        lambda v: rf"\g<1>{v}\g<2>",
+        "website/src/data/metrics.ts",
+        "RELEASE_PLATFORMS export",
+        r'^(export const RELEASE_PLATFORMS = ")[^"]+(";)$',
+        lambda v: rf"\g<1>{_website_release_platforms(v)}\g<2>",
     ),
     SurfaceRule(
         "website/public/llms.txt",
-        "What's new heading",
-        r"^(## What's new in v)\d+\.\d+\.\d+$",
-        lambda v: rf"\g<1>{v}",
+        "lead summary version and platform matrix",
+        r"(^> .*?\. v)\d+\.\d+\.\d+( is live on GitHub Releases \()[^)]+(\), crates\.io)",
+        lambda v: rf"\g<1>{v}\g<2>{_llms_lead_platforms(v)}\g<3>",
     ),
     SurfaceRule(
         "website/public/llms.txt",
@@ -136,8 +203,8 @@ SURFACE_RULES: tuple[SurfaceRule, ...] = (
     SurfaceRule(
         "website/public/llms.txt",
         "Links Releases entry",
-        r"^(- \[Releases \(v)\d+\.\d+\.\d+(\)\]\(https://github\.com/erallm/erallm/releases/tag/v)\d+\.\d+\.\d+(\):)",
-        lambda v: rf"\g<1>{v}\g<2>{v}\g<3>",
+        r"^(- \[Releases \(v)\d+\.\d+\.\d+(\)\]\(https://github\.com/erallm/erallm/releases/tag/v)\d+\.\d+\.\d+(\): )[^\n]+$",
+        lambda v: rf"\g<1>{v}\g<2>{v}\g<3>{_llms_release_link_platforms(v)}",
     ),
     SurfaceRule(
         "docs/quickstart.md",
@@ -347,6 +414,8 @@ def verify_live_release(
     *,
     timeout: float = 15.0,
     fetch_fn: FetchFn | None = None,
+    allow_prerelease: bool = False,
+    expected_sums_sha256: str = "",
 ) -> dict[str, Any]:
     """Read-only HTTP verification across GitHub Release, crates.io, PyPI, erallm.dev, and org profile."""
     fetch = fetch_fn or _default_fetch
@@ -356,34 +425,46 @@ def verify_live_release(
     def _rec(surface: str, url: str, ok: bool, detail: str) -> None:
         checks.append({"surface": surface, "url": url, "ok": ok, "detail": detail})
 
-    # 1. GitHub Release tag + expected assets
+    # 1. GitHub Release tag, publication state, uploaded non-zero assets, and authenticated digests
     gh_url = f"https://api.github.com/repos/erallm/erallm/releases/tags/{tag}"
     st, body = fetch(gh_url, timeout)
-    expected_assets = {
-        f"erallm-{tag}-aarch64-apple-darwin.tar.gz",
-        f"erallm-{tag}-x86_64-unknown-linux-gnu-nocuda.tar.gz",
-        f"erallm-{tag}-aarch64-unknown-linux-gnu-nocuda.tar.gz",
-        f"erallm-{tag}-x86_64-pc-windows-msvc-nocuda.zip",
-        f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12.zip",
-        f"erallm-{tag}-x86_64-pc-windows-msvc-cuda12-runtime.zip",
-        "SHA256SUMS.txt",
-    }
     if st != 200:
         _rec("github-release", gh_url, False, f"HTTP {st}")
     else:
         try:
             payload = json.loads(body)
-            got_tag = payload.get("tag_name")
-            got_assets = {a.get("name") for a in payload.get("assets", []) if isinstance(a, dict)}
-            missing = sorted(expected_assets - got_assets)
-            if got_tag != tag:
-                _rec("github-release", gh_url, False, f"tag_name `{got_tag}` != `{tag}`")
-            elif missing:
-                _rec("github-release", gh_url, False, f"missing asset(s): {', '.join(missing)}")
-            else:
-                _rec("github-release", gh_url, True, f"{tag} with {len(expected_assets)} assets")
+            fetch_bytes = None
+            if fetch_fn is not None:
+
+                def _adapt_fetch_bytes(
+                    url: str, _headers: dict[str, str], req_timeout: float
+                ) -> tuple[int, bytes]:
+                    r_st, r_body = fetch_fn(url, req_timeout)
+                    raw = r_body.encode("utf-8") if isinstance(r_body, str) else bytes(r_body)
+                    return r_st, raw
+
+                fetch_bytes = _adapt_fetch_bytes
+
+            ok, detail, _verified = verify_release_sums_and_assets(
+                payload,
+                ver,
+                allow_prerelease=allow_prerelease,
+                timeout=timeout,
+                expected_sums_sha256=expected_sums_sha256,
+                fetch_bytes=fetch_bytes,
+            )
+            _rec("github-release", gh_url, ok, detail)
+            r_ok, r_detail = verify_live_release_device_receipts(
+                payload,
+                ver,
+                allow_prerelease=allow_prerelease,
+                timeout=timeout,
+                fetch_bytes=fetch_bytes,
+            )
+            _rec("github-release-receipts", gh_url, r_ok, r_detail)
         except json.JSONDecodeError as exc:
             _rec("github-release", gh_url, False, f"invalid JSON: {exc}")
+            _rec("github-release-receipts", gh_url, False, f"invalid JSON: {exc}")
 
     # 2. crates.io (all 8 workspace crates)
     for crate in LIVE_CRATES:

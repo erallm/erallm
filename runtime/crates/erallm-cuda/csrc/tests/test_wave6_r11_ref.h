@@ -1,4 +1,4 @@
-// Wave 6 Astra R11 0-GPU checks (real `w6frt1` / `mtpc` / `w6chk` code, the r10 pending-slot fake runtime):
+// Wave 6 0-GPU checks (real `w6frt1` / `mtpc` / `w6chk` code, the r10 pending-slot fake runtime):
 // (1) ERALLM_CUDA_FRT1_DRAFT=1 + ERALLM_CUDA_MTP_GRAPH=1: an explicit FRT1 readout failure inside the chain-step
 // capture window (`mtpc::run_capture_window`) escapes `isolate_mtp_maintenance` as the ORIGINAL exception object
 // (code + message, 0 clears, pending error intact, `engine_corrupted`), while the `CaptureWindow` destructor ends the

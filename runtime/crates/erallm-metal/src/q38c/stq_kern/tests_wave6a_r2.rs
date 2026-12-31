@@ -1,4 +1,4 @@
-//! 0-GPU tests for the ADR-0003 Metal Wave 6A Astra R2 fixes: open-time rejection of every batched-prefill conflict
+//! 0-GPU tests for ADR-0003 Metal Wave 6A open-time guards: rejection of every batched-prefill conflict
 //! (M2), the K6 prefill route running the unpack-once gate before the `k_stq_k6_mma_pf` lookup (M3), and the 32-bit
 //! MSL element-index bounds of the whole-chunk MoE (m2).
 
@@ -216,7 +216,7 @@ fn wave6a_r2_index_bounds_reject_u32_wrap() {
     assert!(chk < plan);
 }
 
-// ---- Astra R3: tail-merged rows (M1), non-STQ / pre-`Ready` gate (M2), latched `Q38_PREFILL_PF` (M3), `Q38_BMAX`
+// ---- Tail-merged rows, non-STQ / pre-`Ready` gate, latched `Q38_PREFILL_PF`, and `Q38_BMAX` guards
 // MoE rows (M4), the two K6 `k_stq_k6_mma_pf`-absent branches (m1), and `STQ_GU_TILES` `uint` wrap (m2).
 
 use crate::wave2::{

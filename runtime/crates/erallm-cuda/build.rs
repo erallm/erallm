@@ -124,6 +124,9 @@ fn main() {
         for lib in ["stdc++", "pthread", "dl", "m"] {
             println!("cargo:rustc-link-lib=dylib={lib}");
         }
+        if cudart_kind == "static" {
+            println!("cargo:rustc-link-lib=dylib=rt");
+        }
     }
 }
 

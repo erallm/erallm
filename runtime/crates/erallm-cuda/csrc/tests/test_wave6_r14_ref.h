@@ -1,4 +1,4 @@
-// Wave 6 Astra R15 0-GPU checks (real `w6chk` / `w6frt1` / `w6entry` / `mtpc` code, the r5 fake device, the r10
+// 0-GPU MTP graph chain lifecycle and fault-latch checks (real `w6chk` / `w6frt1` / `w6entry` / `mtpc` code, fake device,
 // pending-slot fake, the r3 replacement `operator new`):
 // (1) the public MTP draft entry preflight (`w6frt1::draft_may_preserve` + `preflight_then_enter` +
 // `w6chk::provision_slot`) for BOTH entry models (commit: `w6entry::run_latched`; draft_initial: `w6entry::EntryScope`):
@@ -12,10 +12,10 @@
 // (3) records of exited owner threads are reclaimed before growth: 256 failing workers joined one at a time (a survivor
 // reset after each exit) never grow the table, the survivor's `ensure_slot` leaves no exited record, and a later
 // failure records (and resets) under sustained host OOM with 0 `operator new` calls.
-// Astra R16: (4) the first graph-eligible chain step (`mtpc::run_graph_step`, no graph executable yet): a host,
+// (4) First graph-eligible chain step (`mtpc::run_graph_step`, no graph executable yet): a host,
 // embedding H2D, body kernel, readout or readback fault latches and escapes commit isolation unchanged even with a
 // successful cleanup sync (On: Preserve on the explicit FRT1 stages, 0 clears; Auto: 1 clear).
-// Astra R17: (5) a replayed chain step runs under the same guard: a host fault before `replay_step` latches and
+// (5) Replayed chain step runs under the same guard: a host fault before `replay_step` latches and
 // escapes; a CUDA fault inside `replay_step` drops the graph, syncs once, latches and escapes.
 #pragma once
 
@@ -409,7 +409,7 @@ inline bool test_graph_warmup_step_guard() {
   return true;
 }
 
-// Astra R17: a replayed chain step (graph_step, graph executable present) is guarded like the warm-up step. A host
+// Replayed chain step (graph_step, graph executable present) is guarded like the warm-up step. A host
 // fault before `replay_step` (embed lookup, fence not armed yet) latches and escapes commit isolation unchanged with 0
 // syncs; a CUDA fault inside `replay_step` (embedding / control H2D) drops the graph, syncs once (successfully), latches
 // and escapes (On: Preserve, recorded; Auto: 1 clear); a clean replay launches once, never captures and stays intact.

@@ -141,7 +141,7 @@ pub(super) fn run_gpu_regressions(dev: &Device, q: &CommandQueue) {
         cw_id[4 * c + 3] = bf16(1.0);
     }
 
-    // 1. Blocker 2 (Astra R1 exact 2-token U / V_new FP16 overflow): mc=2, HV=32, S_init=0,
+    // 1. Exact 2-token U / V_new FP16 overflow guard: mc=2, HV=32, S_init=0,
     // opposite unit keys, both v=32768, gates rounding to 1 -> finite + accurate match vs baseline.
     {
         let mc = 2usize;
@@ -245,7 +245,7 @@ pub(super) fn run_gpu_regressions(dev: &Device, q: &CommandQueue) {
         assert!(my > 1e3 && ms > 1e3 && ry < 2e-3 && rs < 2e-3);
     }
 
-    // 2. Major 4 (Astra R1 exact decay): zero k & v, S_init=1, alog=0, a+dtb=40 -> exp(-40), NOT exp(-30).
+    // 2. Exact decay clamp: zero k & v, S_init=1, alog=0, a+dtb=40 -> exp(-40), NOT exp(-30).
     {
         let mut proj = vec![0.0f32; gproj];
         for h in 0..hv {
@@ -370,7 +370,7 @@ kernel void k_f16_chk(device const float* inp [[buffer(0)]], device ushort* out_
         }
         eprintln!("W6L-1 Minor8 Metal binary16 parity OK (65504=finite, 65520/65536=+inf)");
     }
-    run_gpu_r2_regressions(dev, q);
+    run_gpu_edge_regressions(dev, q);
 }
 
 type GdnOut = (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>);
@@ -414,8 +414,8 @@ fn gpu_exp_probe(dev: &Device, q: &CommandQueue, xs: &[f32]) -> Vec<f32> {
     read_f32(&b_y, xs.len())
 }
 
-/// Astra R2 Blocker 1, Major 2, and Major 3 live Metal GPU regressions vs `k_gdn_prefill_pf_fp32_r4`.
-fn run_gpu_r2_regressions(dev: &Device, q: &CommandQueue) {
+/// Live Metal GPU numerical edge regressions vs `k_gdn_prefill_pf_fp32_r4`.
+fn run_gpu_edge_regressions(dev: &Device, q: &CommandQueue) {
     let cfg = ModelCfg::qwen4_35b();
     let (hk, hv, dk, dv) = (cfg.gdn_kh, cfg.gdn_vh, cfg.gdn_kd, cfg.gdn_vd_head);
     let (key, ch, gy, gproj) = (hk * dk, cfg.gdn_ch(), cfg.gdn_vd(), cfg.gdn_proj());
@@ -433,7 +433,7 @@ fn run_gpu_r2_regressions(dev: &Device, q: &CommandQueue) {
         }
     };
 
-    // 1. R2 Blocker 1 (Astra exact): Blocker 2 two-token fixture (proj v = 32768) with cw = 2 -> post-conv
+    // 1. Post-conv overflow: two-token fixture (proj v = 32768) with cw = 2 -> post-conv
     //    vv = 65536 > FP16 max before u_out / v_sc; per-8-row vv_sc staging -> finite + accurate vs baseline.
     {
         let mut proj = vec![0.0f32; 2 * gproj];
@@ -457,12 +457,12 @@ fn run_gpu_r2_regressions(dev: &Device, q: &CommandQueue) {
             &z_cs,
             &s0,
         );
-        let (my, ry, ms, rs) = rel_stats("R2 Blocker1 cw=2", &out);
-        eprintln!("W6L-1 GDN R2 Blocker1 cw=2 vv=65536: max|y|={my:.3e} rel_y={ry:.3e} max|S|={ms:.3e} rel_s={rs:.3e}");
+        let (my, ry, ms, rs) = rel_stats("postconv cw=2", &out);
+        eprintln!("W6L-1 GDN postconv cw=2 vv=65536: max|y|={my:.3e} rel_y={ry:.3e} max|S|={ms:.3e} rel_s={rs:.3e}");
         assert!(my > 1e3 && ms > 1e3 && ry < 2e-3 && rs < 2e-3);
     }
 
-    // 2. R2 Major 2: baseline-exact gate g = exp(lg) on both sides of the Metal FP32 flush boundary
+    // 2. Baseline-exact gate g = exp(lg) on both sides of the Metal FP32 flush boundary
     //    (device probe: exp(-87) normal > 0; exp(-88), exp(-103) flushed to 0).
     let probe = gpu_exp_probe(dev, q, &[-87.0, -88.0, -103.0]);
     assert!(
@@ -493,7 +493,7 @@ fn run_gpu_r2_regressions(dev: &Device, q: &CommandQueue) {
             } else {
                 (r - want).abs() <= 1e-5 * want && (g - r).abs() <= 1e-4 * want
             };
-            assert!(ok, "R2 Major2 lg=-{a}: base={r:e} wy={g:e} want={want:e}");
+            assert!(ok, "gate-flush lg=-{a}: base={r:e} wy={g:e} want={want:e}");
         }
         // 2b. mc=8 random fixture with the boundary gate mid-chunk (t=3) -> parity vs baseline.
         let mut rng = Rng(0x52_0E87 ^ a as u64);
@@ -512,12 +512,12 @@ fn run_gpu_r2_regressions(dev: &Device, q: &CommandQueue) {
             &z_cs,
             &s1,
         );
-        let (my, ry, ms, rs) = rel_stats("R2 Major2 mid-chunk", &out);
-        eprintln!("W6L-1 GDN R2 Major2 lg=-{a}: g_dev={g_dev:e} mc1 S={:e} | mc8 rel_y={ry:.3e} rel_s={rs:.3e}", sw[0]);
+        let (my, ry, ms, rs) = rel_stats("gate-flush mid-chunk", &out);
+        eprintln!("W6L-1 GDN gate-flush lg=-{a}: g_dev={g_dev:e} mc1 S={:e} | mc8 rel_y={ry:.3e} rel_s={rs:.3e}", sw[0]);
         assert!(my > 1e-3 && ms > 1e-3 && ry < 2e-3 && rs < 2e-3);
     }
 
-    // 3. R2 Major 3 (Astra exact): mc=1, lg=-18 (exp(-18) = 1.52e-8 < FP16 min subnormal), beta=1, unit key e_0
+    // 3. Subnormal W decay: mc=1, lg=-18 (exp(-18) = 1.52e-8 < FP16 min subnormal), beta=1, unit key e_0
     //    per key-head, V=0, S_init=32768 along e_0 -> decayed 4.99e-4 removed (FP32 w_sc), NOT retained by FP16 W.
     {
         let mut proj = vec![0.0f32; gproj];
@@ -537,20 +537,20 @@ fn run_gpu_r2_regressions(dev: &Device, q: &CommandQueue) {
             &z_cs,
             &s0,
         );
-        let _ = rel_stats("R2 Major3 W decay", &out);
+        let _ = rel_stats("subnormal W decay", &out);
         let (sb, sw) = (&out.2, &out.3);
         let worst = sb
             .iter()
             .zip(sw)
             .fold(0.0f32, |m, (&r, &g)| m.max(g.abs()).max(r.abs()));
-        eprintln!("W6L-1 GDN R2 Major3 lg=-18 W decay: S_wy[0]={:e} S_base[0]={:e} max|S|={worst:e} (FP16 W kept 4.99e-4)", sw[0], sb[0]);
+        eprintln!("W6L-1 GDN lg=-18 subnormal W decay: S_wy[0]={:e} S_base[0]={:e} max|S|={worst:e} (FP16 W kept 4.99e-4)", sw[0], sb[0]);
         assert!(
             worst < 1e-6,
-            "R2 Major3: decayed state retained, max|S|={worst:e}"
+            "subnormal W decay: decayed state retained, max|S|={worst:e}"
         );
     }
 
-    // 4. R3 Major (Astra exact): mc=1, lg=-85, beta=1, unit key e_0, V=0, S_init=1e37 along e_0 -> W row max
+    // 4. FTZ w_sc floor: mc=1, lg=-85, beta=1, unit key e_0, V=0, S_init=1e37 along e_0 -> W row max
     //    exp(-85) = 1.2e-37 makes max|W| / 1024 FP32-subnormal; w_sc floored at FLT_MIN removes the decayed 1.216.
     {
         let mut proj = vec![0.0f32; gproj];
@@ -577,15 +577,15 @@ fn run_gpu_r2_regressions(dev: &Device, q: &CommandQueue) {
             .fold((0.0f32, 0.0f32), |(m, d), (&r, &g)| {
                 assert!(
                     r.is_finite() && g.is_finite(),
-                    "R3 Major: non-finite state r={r} g={g}"
+                    "ftz w_sc floor: non-finite state r={r} g={g}"
                 );
                 (m.max(g.abs()).max(r.abs()), d.max((g - r).abs()))
             });
-        eprintln!("W6L-1 GDN R3 Major lg=-85 S0=1e37: S_wy[0]={:e} S_base[0]={:e} max|S|={worst:e} max|dS|={diff:e} (FTZ w_sc kept 1.216)", sw[0], sb[0]);
+        eprintln!("W6L-1 GDN lg=-85 S0=1e37: S_wy[0]={:e} S_base[0]={:e} max|S|={worst:e} max|dS|={diff:e} (FTZ w_sc kept 1.216)", sw[0], sb[0]);
         // Decayed 1e37 * exp(-85) = 1.216; FP16 W (2^-11 rel) bounds the residue at ~1e-3 * 1.216 vs 1.216 kept.
         assert!(
             worst < 1.5e-3 && diff < 1.5e-3,
-            "R3 Major: decayed state retained, max|S|={worst:e} max|dS|={diff:e}"
+            "ftz w_sc floor: decayed state retained, max|S|={worst:e} max|dS|={diff:e}"
         );
     }
 }

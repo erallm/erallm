@@ -1,7 +1,7 @@
 import "../src/styles/site.css";
 import { Footer, Header, Hero } from "../src/components/chrome";
 import { Faq, Layers, M4Max, NextSteps, Rtx4090 } from "../src/components/sections";
-import { CRATES_URL, HF_COLLECTION, PYPI_URL, RELEASE_URL, REPO, VERSION, hfRepoUrl } from "../src/data/metrics";
+import { CRATES_URL, HF_COLLECTION, PYPI_URL, RELEASE_PLATFORMS, RELEASE_URL, REPO, RTX4090_MEASURED, VERSION, hfRepoUrl } from "../src/data/metrics";
 import ParetoChart from "../src/islands/ParetoChart" with { island: "visible" };
 import FitPicker from "../src/islands/FitPicker" with { island: "visible" };
 import CopyButton from "../src/islands/CopyButton" with { island: "visible" };
@@ -70,7 +70,7 @@ export default function Home() {
         <section className="sec" id="hardware" aria-labelledby="h-hw">
           <div className="sec__head"><h2 id="h-hw">One checkpoint, two platforms</h2><span className="kicker">runtime</span></div>
           <p className="sec__lead">
-            The same checkpoint directory loads on NVIDIA CUDA (Linux and Windows x64) and Apple Metal. RTX 4090 numbers come from erallm {VERSION} on the
+            The same checkpoint directory loads on NVIDIA CUDA (Linux and Windows x64) and Apple Metal. RTX 4090 numbers come from erallm {RTX4090_MEASURED.version} ({RTX4090_MEASURED.git}) on the
             3.3bpw, 4.2bpw and 5.1bpw exports. 4.2bpw is the speed and fidelity balance (213.2 tok/s decode, 18.18 GiB peak);
             5.1bpw is the highest-fidelity export on one 24 GiB card (147.3 tok/s, 21.50 GiB peak); 6.1bpw exceeds 24 GiB. Apple
             M4 Max numbers are historical, from prior release checkpoints of the same size class.
@@ -86,7 +86,7 @@ export default function Home() {
           <div className="sec__head"><h2 id="h-install">Install {VERSION}</h2><span className="kicker">install</span></div>
           <p className="sec__lead">
             {VERSION} is published on <a href={CRATES_URL}>crates.io</a>, <a href={PYPI_URL}>PyPI</a> and{" "}
-            <a href={RELEASE_URL}>GitHub Releases</a> (prebuilt macOS arm64 Metal, Linux <code>-nocuda</code>, and Windows x64 CUDA/<code>-nocuda</code> archives with{" "}
+            <a href={RELEASE_URL}>GitHub Releases</a> (prebuilt {RELEASE_PLATFORMS} archives with{" "}
             <code>SHA256SUMS.txt</code>), alongside the verified <a href={HF_COLLECTION}>HuggingFace</a> checkpoints (
             <a href={hfRepoUrl("3.3bpw")}>3.3bpw</a>, <a href={hfRepoUrl("4.2bpw")}>4.2bpw</a>, <a href={hfRepoUrl("5.1bpw")}>5.1bpw</a>, <a href={hfRepoUrl("6.1bpw")}>6.1bpw</a>). Building from source also works,
             and <code>erallm check</code> verifies the bundled minimal checkpoint with no GPU needed.
@@ -99,7 +99,7 @@ export default function Home() {
               </div>
               <Code text={INSTALL} />
               <p className="fine hw__note">
-                Prebuilt binaries (macOS Metal, Linux <code>-nocuda</code>, Windows x64 CUDA/<code>-nocuda</code>) and <code>SHA256SUMS.txt</code> are on{" "}
+                Prebuilt binaries ({RELEASE_PLATFORMS}) and <code>SHA256SUMS.txt</code> are on{" "}
                 <a href={RELEASE_URL}>GitHub Releases</a>. Packages: <a href={CRATES_URL}>crates.io</a>,{" "}
                 <a href={PYPI_URL}>PyPI</a> (<code>erallm-eval</code> is published separately). Checkpoints:{" "}
                 <a href={HF_COLLECTION}>HuggingFace</a>. <code>erallm</code> also resolves <code>&lt;org&gt;/&lt;repo&gt;[:rev]</code> references from the local HF Hub cache or via <code>hf</code> on <code>PATH</code> (pass <code>--offline</code> for cache-only).

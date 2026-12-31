@@ -1,4 +1,4 @@
-// Wave 6 Astra R2 0-GPU checks: checked restore guard (throwing explicit restore, final disarm, unwind-only
+// Wave 6 0-GPU checks: checked restore guard (throwing explicit restore, final disarm, unwind-only
 // destructor restore), atomic profiler step publication on an `elapsed_ms` failure, nested two-engine profiler
 // binding through a host callback, explicit ERALLM_CUDA_MTP_GRAPH=1 init rejection and reset re-arm, and (link
 // mode) the latched-engine returns of memory_stats / vocab_size / has_mtp / mtp_max_drafts.

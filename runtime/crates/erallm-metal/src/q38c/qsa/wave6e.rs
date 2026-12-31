@@ -302,7 +302,7 @@ pub fn open_check_at(
     Ok(Some(raw_bmax))
 }
 
-/// Pure loaded-model gate (Astra R1 Major): rejects any condition that would bypass batched prefill (`en.step`),
+/// Pure loaded-model gate: rejects any condition that would bypass batched prefill (`en.step`),
 /// missing attention layers, missing compiled pipelines, or missing/short scratch before `Ready` / lease.
 pub fn loaded_gate(
     on: bool,

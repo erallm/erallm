@@ -1,4 +1,4 @@
-// Wave 6 Astra R3 0-GPU checks: latch-before-callback ordering of public steps and of the MTP commit, profiler
+// Wave 6 0-GPU checks: latch-before-callback ordering of public steps and of the MTP commit, profiler
 // failures escaping the commit-time MTP isolation, nested A -> B -> A device + profiler scopes (success, exception,
 // failed set, failed restore), MTP_GRAPH=1 + MAX_DRAFTS=1 init rejection, per-engine kernel env in both engine
 // orders, the strong guarantee of profiler step accumulation under allocation / query failures, and (link mode,

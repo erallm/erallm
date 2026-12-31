@@ -615,7 +615,7 @@ def test_cli_plan_model_roundtrip_and_v1_v2_fingerprint_freeze(
             parse_config(bad_v2, site=site_p)
 
 
-def test_round1_review_regressions_fail_closed(
+def test_sharded_inventory_and_planner_cli_fail_closed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Regressions for sharded headers, hybrid MoE, non-64 embed, negative costs, and bad bpw CLI."""
@@ -728,7 +728,7 @@ def test_round1_review_regressions_fail_closed(
         err = capsys.readouterr().err
         assert "--bpw" in err and bad_cli in err
 
-    # 6. Round 2 regressions: incomplete/mutated Qwen4 decoder tensors -> executable=False; hidden .safetensors rejected.
+    # 6. Incomplete/mutated Qwen4 decoder tensors -> executable=False; hidden .safetensors rejected.
     raw_q4, full_specs = expand_qwen4_specs()
     missing_q = dict(full_specs)
     del missing_q["model.language_model.layers.3.self_attn.q_proj.weight"]
@@ -761,7 +761,7 @@ def test_round1_review_regressions_fail_closed(
     with pytest.raises(ValueError, match="multiple safetensors files"):
         ModelInventory.from_model_dir(hid_single_dir)
 
-    # 7. Round 3 regressions: conflicting root/text_config tie_word_embeddings & symlink alias / nested hidden shards.
+    # 7. Conflicting root/text_config tie_word_embeddings & symlink alias / nested hidden shards.
     bad_tie_cfg = copy.deepcopy(raw_q4["config"])
     bad_tie_cfg["tie_word_embeddings"] = False
     bad_tie_cfg["text_config"]["tie_word_embeddings"] = True

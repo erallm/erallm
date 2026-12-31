@@ -561,7 +561,7 @@ inline bool test_astra_r1_parity_regressions() {
       if (std::memcmp(&acc_dc, &acc_ser, sizeof(float)) != 0) return false;
     }
   }
-  // Astra R2 BLOCKER 1: HC up projection warp-per-channel reduction order parity (`2^25, 1, -2^25` at cols 0, 8, 16)
+  // Regression: HC up projection warp-per-channel reduction order parity (`2^25, 1, -2^25` at cols 0, 8, 16)
   {
     float prods[256] = {};
     prods[0] = 33554432.0f;

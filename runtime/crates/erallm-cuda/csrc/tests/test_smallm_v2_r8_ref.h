@@ -1,4 +1,4 @@
-// 0-GPU CPU tests for the Astra R8 findings, included by `test_smallm_v2_mtp_ref.h` after r6:
+// 0-GPU CPU tests for small-M v2 boundary regressions, included by `test_smallm_v2_mtp_ref.h` after r6:
 //   M1  `smallm_check::moe_rows_ok`: 1 <= M <= m_stride <= 8 (m_stride = 9 rejected; dedup smem rows are [8]).
 //   M2  `smallm_check::batched_desc_ok` on a `BatchedDenseDesc` layout mirror: n_cols = 1 with offsets
 //       {0, 1}, non-cumulative offsets, null / misaligned pointers and bad shapes are rejected.

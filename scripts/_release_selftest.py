@@ -19,18 +19,28 @@ def _seed_surface_files(
             f'<a href="https://pypi.org/project/erallm/">PyPI</a> · '
             f'<a href="https://github.com/erallm/erallm/releases/tag/v{ver}">prebuilt binaries</a></sub></p>\n'
             f"cargo install --locked erallm  # macOS, Metal on by default (or download v{ver} binaries)\n"
-            f"Use `--backend cuda` on Linux (prebuilt `v{ver}` tarballs on "
-            f"[Releases](https://github.com/erallm/erallm/releases/tag/v{ver}) ship macOS).\n"
+            f"Use `--backend cuda` on Linux or Windows x64 (prebuilt `v{ver}` tarballs on "
+            f"[Releases](https://github.com/erallm/erallm/releases/tag/v{ver}) ship "
+            "macOS Metal, Linux `-nocuda`, and Windows x64 CUDA/`-nocuda` archives; "
+            "Linux x86_64 CUDA 12 archives land in the next release; "
+            "see [docs/windows-cuda.md](docs/windows-cuda.md)).\n"
             f"| Public launch v0.1.0: GitHub | Done |\n"
             f"| `crates.io` / `PyPI` packages & `v{ver}` prebuilt binaries | Done |\n"
         ),
-        "website/src/data/metrics.ts": f'export const VERSION = "v{ver}";\n',
+        "website/src/data/metrics.ts": (
+            f'export const VERSION = "v{ver}";\n'
+            'export const RELEASE_PLATFORMS = "macOS Metal, Linux nocuda, and Windows x64 CUDA/nocuda";\n'
+            'export const RTX4090_MEASURED = { version: "v0.3.0", git: "93ac691" } as const;\n'
+        ),
         "website/public/llms.txt": (
-            f"> EraLLM runtime. v{ver} is live on GitHub Releases.\n"
-            f"## What's new in v{ver}\n"
+            f"> EraLLM runtime. v{ver} is live on GitHub Releases "
+            "(prebuilt macOS Metal, Linux nocuda, and Windows x64 CUDA/nocuda archives), crates.io.\n"
+            "## v0.3.0 release highlights (measured baseline)\n"
+            "- CUDA MoE slab coalescing reduces RTX 4090 peak VRAM by 0.93 to 1.11 GiB.\n"
             f"Install v{ver} (prebuilt binaries and SHA256SUMS.txt: "
             f"https://github.com/erallm/erallm/releases/tag/v{ver}):\n"
-            f"- [Releases (v{ver})](https://github.com/erallm/erallm/releases/tag/v{ver}): binaries\n"
+            f"- [Releases (v{ver})](https://github.com/erallm/erallm/releases/tag/v{ver}): "
+            "prebuilt macOS arm64 Metal, Linux x86_64/arm64 nocuda, and Windows x64 CUDA/nocuda archives with SHA256SUMS.txt\n"
         ),
         "docs/quickstart.md": (
             "Install from [GitHub Releases](https://github.com/erallm/erallm/releases).\n"

@@ -1,4 +1,4 @@
-// 0-GPU CPU tests for the CUDA Wave 3 Astra R5 fixes, included by `test_smallm_v2_mtp_ref.h` after
+// 0-GPU CPU tests for CUDA Wave 3 H128 and operand-exponent checks, included by `test_smallm_v2_mtp_ref.h` after
 // `test_smallm_v2_r2_ref.h` (reuses its R2 / R4 fixtures and checks):
 //   1. Shared xf H128 (`xf_h128_cpu_sim`, the CPU mirror of `stq_h128_warp_xf`): bit-identical to the
 //      FP32 `stq_h128_cpu_sim` on 2000 random normal-range blocks; exact cancellation -> (0, -inf);

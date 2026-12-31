@@ -103,8 +103,8 @@ jobs:
             --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')"
           unacquired=()
           for job in $candidates; do
-            if gh api "repos/${GH_REPO}/check-runs/${job}/annotations" --jq '.[].message' \
-              | grep -Fq "was not acquired by Runner"; then
+            ann="$(gh api "repos/${GH_REPO}/check-runs/${job}/annotations" --jq '.[].message')"
+            if grep -Fq "was not acquired by Runner" <<<"$ann"; then
               unacquired+=("$job")
             fi
           done
@@ -114,14 +114,37 @@ jobs:
           fi
 
           echo "unacquired jobs: ${unacquired[*]} (attempt ${attempt} of at most ${MAX_ATTEMPTS})"
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "dry run: would re-run ${#unacquired[@]} job(s)"
-            exit 0
-          fi
           if [ "${#unacquired[@]}" -eq 1 ]; then
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "dry run: would re-run single unacquired job ${unacquired[0]}"
+              exit 0
+            fi
             # Re-runs this job plus its dependents only; jobs that really failed stay failed.
             gh api -X POST "${api}/jobs/${unacquired[0]}/rerun"
           else
+            non_green="$(gh api --paginate "${api}/runs/${RUN_ID}/attempts/${attempt}/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')"
+            other_failed=()
+            for job in $non_green; do
+              is_unacq=0
+              for u in "${unacquired[@]}"; do
+                if [ "$job" = "$u" ]; then
+                  is_unacq=1
+                  break
+                fi
+              done
+              if [ "$is_unacq" -eq 0 ]; then
+                other_failed+=("$job")
+              fi
+            done
+            if [ "${#other_failed[@]}" -gt 0 ]; then
+              echo "::warning::skipping run-wide retry of ${RUN_ID}: unacquired jobs (${unacquired[*]}) co-occur with non-unacquired failed/cancelled jobs (${other_failed[*]}); rerun unacquired jobs manually"
+              exit 0
+            fi
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "dry run: would re-run ${#unacquired[@]} exclusively unacquired job(s)"
+              exit 0
+            fi
             gh api -X POST "${api}/runs/${RUN_ID}/rerun-failed-jobs"
           fi
           echo "::notice::re-ran ${#unacquired[@]} unacquired job(s) of run ${RUN_ID} (was attempt ${attempt})"

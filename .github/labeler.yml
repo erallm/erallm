@@ -1,0 +1,52 @@
+"area/format":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "format/**"
+
+"area/quant":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "quant/**"
+
+"area/runtime":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "runtime/**"
+          - "packaging/**"
+
+"area/eval":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "eval/**"
+
+"area/website":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "website/**"
+
+"documentation":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docs/**"
+          - "*.md"
+
+"github_actions":
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+          - "scripts/**"
+
+"rust":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "Cargo.toml"
+          - "Cargo.lock"
+          - "rust-toolchain.toml"
+          - "**/*.rs"
+
+"python:uv":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "pyproject.toml"
+          - "uv.lock"
+          - "**/*.py"

@@ -1,4 +1,4 @@
-// Wave 6 Astra R4 0-GPU checks: the corruption latch held through the caller-device restore (public step, MTP commit,
+// Wave 6 0-GPU checks: the corruption latch held through the caller-device restore (public step, MTP commit,
 // prefix restore and reset share `w6entry::run_latched` / `w6entry::run_reset`), the non-allocating `ProfilerError`
 // and OOM propagation out of the commit-time MTP isolation under sustained allocation failure, device-verified engine
 // teardown with the deferred-teardown queue, and the C ABI error formatter consuming the thread-local restore-failure

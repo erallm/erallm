@@ -1,4 +1,4 @@
-// Wave 6 Astra R5 0-GPU checks: a failed exit `get` is never masked by a successful repairing `set` (reset stays
+// Wave 6 0-GPU checks: a failed exit `get` is never masked by a successful repairing `set` (reset stays
 // latched, public steps latch, the unwind path flags the failure); deferred teardown reports deletion and the
 // caller-device restore separately (deleted + unlinked exactly once, the drain stops, create fails via `err_buf`
 // instead of adopting the device a teardown left behind); create drains the deferred queue only after its whole

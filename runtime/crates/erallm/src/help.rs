@@ -12,6 +12,7 @@ pub enum HelpTopic {
     Run,
     Bench,
     Check,
+    Completions,
 }
 
 const GLOBAL: &str = "\
@@ -22,11 +23,12 @@ USAGE:
   erallm <COMMAND> --help
 
 COMMANDS:
-  serve    Start the OpenAI-compatible HTTP/SSE server
-  run      Generate text from a single prompt
-  bench    Benchmark prefill/decode throughput
-  check    Run 0-GPU self-checks or validate a Checkpoint directory
-  version  Print version, git revision, format, codebook digest, and compiled backends
+  serve        Start the OpenAI-compatible HTTP/SSE server
+  run          Generate text from a single prompt
+  bench        Benchmark prefill/decode throughput
+  check        Run 0-GPU self-checks or validate a Checkpoint directory
+  completions  Print shell completion script (bash, zsh, fish, powershell)
+  version      Print version, git revision, format, codebook digest, and compiled backends
 
 GLOBAL OPTIONS:
   -h, --help                Print help
@@ -163,6 +165,22 @@ CHECK OPTIONS:
   --arch <arch>             Architecture preset for the audit exports: qwen4-35b (default)
 ";
 
+const COMPLETIONS: &str = "\
+erallm completions - print shell completion script
+
+USAGE:
+  erallm completions <SHELL>
+
+ARGUMENTS:
+  <SHELL>                   Target shell: bash | zsh | fish | powershell
+
+OPTIONS:
+  -h, --help                Print help
+
+EXAMPLE:
+  erallm completions zsh > ~/.zfunc/_erallm
+";
+
 /// Render the help page for `topic`.
 pub fn help_text(topic: HelpTopic) -> String {
     match topic {
@@ -171,5 +189,6 @@ pub fn help_text(topic: HelpTopic) -> String {
         HelpTopic::Run => format!("{RUN}\n{RUN_ARGS}\n{RUN_OPTIONS}\n{LOAD_OPTIONS}"),
         HelpTopic::Bench => format!("{BENCH}\n{MODEL_ARG}\n{BENCH_OPTIONS}\n{LOAD_OPTIONS}"),
         HelpTopic::Check => CHECK.to_string(),
+        HelpTopic::Completions => COMPLETIONS.to_string(),
     }
 }

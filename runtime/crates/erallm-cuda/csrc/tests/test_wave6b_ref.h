@@ -236,7 +236,7 @@ inline bool test_union_pos_domain() {
   return true;
 }
 
-// R3 Major: an all-dense call (budget = UINT32_MAX) with pos0 + T > INT32_MAX used to route to dense MMA (V2: require,
+// An all-dense call (budget = UINT32_MAX) with pos0 + T > INT32_MAX used to route to dense MMA (V2: require,
 // legacy: probe) where the kernel's u32 `qbase + q_len` tile count wraps to 0. Both modes now reject it before any
 // capability request; pos0 + T == INT32_MAX still routes.
 inline bool test_prefill_route_pos_domain() {
@@ -263,7 +263,7 @@ inline bool test_prefill_route_pos_domain() {
   return true;
 }
 
-// R3 Minor: union_chunk_slot never relies on u64 subtraction wrap (raw = 3, base = 4096 was 2^64 - 4093).
+// union_chunk_slot never relies on u64 subtraction wrap (raw = 3, base = 4096 was 2^64 - 4093).
 inline bool test_union_chunk_slot_no_wrap() {
   V2_CHECK(union_chunk_slot(3, 4096u) == kUnionChunkPools);
   V2_CHECK(union_chunk_slot(4095, 4096u) == kUnionChunkPools);

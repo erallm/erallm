@@ -1,4 +1,4 @@
-// Wave 6 Astra R10 / R11 0-GPU checks (real `w6frt1` / `mtpc` / `w6chk` / `w6audit` code, a fake CUDA runtime with a
+// Wave 6 0-GPU checks (real `w6frt1` / `mtpc` / `w6chk` / `w6audit` code, a fake CUDA runtime with a
 // per-thread pending-error slot: `peek()` = `cudaPeekAtLastError`, `clear_last_error()` = `cudaGetLastError`):
 // (1) an explicit ERALLM_CUDA_FRT1_DRAFT=1 readout failure (intermediate or final kernel of the real
 // `w6frt1::launch_chain`, checked by non-clearing peeks) inside `mtpc::isolate_mtp_maintenance` latches

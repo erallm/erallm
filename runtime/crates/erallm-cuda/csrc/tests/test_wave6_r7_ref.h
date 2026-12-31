@@ -1,4 +1,4 @@
-// Wave 6 Astra R7 0-GPU checks (real `w6pre::BundlePreflight` / `w6frt1` policy code, fake index / validators, the
+// Wave 6 0-GPU checks (real `w6pre::BundlePreflight` / `w6frt1` policy code, fake index / validators, the
 // r5 create mirror with a queued selectable engine): (1) a partial MTP head (any `language_model.mtp.` key present,
 // e.g. 69 keys without `pre_fc_norm_embedding.weight`) fails create with a missing-tensor error, 0 device calls and
 // an unchanged queue; (2) grouped MoE counts summing to 2^32 + num_experts (trunk and MTP) fail before the drain,

@@ -1,4 +1,4 @@
-//! ADR-0003 Metal Wave 6C Astra R1 regressions (0-GPU): `Q38_BMAX` parsed and bounded at the `Scr` rows with only
+//! ADR-0003 Metal Wave 6C boundary regressions (0-GPU): `Q38_BMAX` parsed and bounded at the `Scr` rows with only
 //! 6C on (B1), `u128` checked bounds with no overflow panic (B2), down / up `Wp` / `Wsb` 32-bit indices (M1), the
 //! kept MTP layer gate (M2), the non-STQ store preflight (M3), spec mode resolved before `Ready` (M4), and the
 //! tail-merged widest chunk (m1).
@@ -230,7 +230,7 @@ fn r1_m4_spec_mode_resolves_before_ready_and_the_lease() {
 }
 
 #[test]
-fn r1_minor_m1_tail_merged_widest_chunk_reaches_the_pf_path() {
+fn tail_merged_widest_chunk_reaches_the_pf_path() {
     let at = |rows| open_check_at(true, Q4, rows, lookup(&[]), None);
     for c in 1..=6 {
         let e = at((c, 0)).unwrap_err();

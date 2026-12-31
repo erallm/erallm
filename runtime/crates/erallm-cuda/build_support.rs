@@ -118,25 +118,36 @@ pub fn lib_dirs(root: &Path, arch: &str, msvc: bool) -> Vec<PathBuf> {
     let target = if arch == "aarch64" { "sbsa" } else { "x86_64" };
     vec![
         root.join("lib64"),
+        root.join("lib"),
         root.join(format!("targets/{target}-linux/lib")),
     ]
 }
 
-/// Prefer `cudart_static.lib` on MSVC so `erallm.exe` needs no `cudart64_*.dll` at startup.
+/// Prefer static `cudart_static` on both MSVC (with `+crt-static`) and Linux so release binaries
+/// need no `cudart64_*.dll` / `libcudart.so.*` at startup.
 ///
-/// `cudart_static.lib` pulls the static CRT (`LIBCMT`), so it is only safe with `+crt-static`.
-/// A `/MD` build (e.g. `cargo install`, which ignores the workspace `.cargo/config.toml`) links
-/// the `cudart64_*.dll` import library instead of mixing two C runtimes.
+/// On MSVC, `cudart_static.lib` pulls the static CRT (`LIBCMT`), so it is only safe with
+/// `+crt-static`; a `/MD` build (e.g. `cargo install`, which ignores workspace `.cargo/config.toml`)
+/// links `cudart` dynamically instead of mixing two C runtimes. On Linux, `libcudart_static.a`
+/// links cleanly against glibc without CRT conflicts and is preferred whenever present.
 pub fn cudart_link_lib(
     search_lib_dirs: &[PathBuf],
     msvc: bool,
     crt_static: bool,
 ) -> (&'static str, &'static str) {
-    if msvc
-        && crt_static
-        && search_lib_dirs
-            .iter()
-            .any(|dir| dir.join("cudart_static.lib").is_file())
+    if msvc {
+        if crt_static
+            && search_lib_dirs
+                .iter()
+                .any(|dir| dir.join("cudart_static.lib").is_file())
+        {
+            return ("static", "cudart_static");
+        }
+        return ("dylib", "cudart");
+    }
+    if search_lib_dirs
+        .iter()
+        .any(|dir| dir.join("libcudart_static.a").is_file())
     {
         ("static", "cudart_static")
     } else {

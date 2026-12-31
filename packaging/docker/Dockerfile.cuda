@@ -1,0 +1,49 @@
+# EraLLM Linux x86_64 NVIDIA CUDA 12.8 OCI image.
+# Packages the prebuilt Linux CUDA 12 binary and companion cuBLAS runtime libraries
+# (with $ORIGIN/lib RPATH) into a minimal Ubuntu 24.04 runtime image.
+#
+# Build from staged release archives in `dist/`:
+#   docker build -f packaging/docker/Dockerfile.cuda \
+#     --build-arg VERSION=0.4.0 \
+#     -t ghcr.io/erallm/erallm:cuda12 .
+FROM ubuntu:24.04 AS stage
+
+ARG VERSION
+WORKDIR /stage
+COPY dist/erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12.tar.gz /stage/bin.tar.gz
+COPY dist/erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12-runtime.tar.gz /stage/rt.tar.gz
+
+RUN mkdir -p /out/bin /out/bin/lib /out/licenses \
+    && tar -xzf /stage/bin.tar.gz -C /stage \
+    && cp "/stage/erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12/erallm" /out/bin/erallm \
+    && cp "/stage/erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12/LICENSE" \
+          "/stage/erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12/THIRD_PARTY_NOTICES.md" /out/licenses/ \
+    && tar -xzf /stage/rt.tar.gz -C /out/bin/lib \
+    && mv /out/bin/lib/NVIDIA_CUDA_EULA.txt /out/licenses/NVIDIA_CUDA_EULA.txt \
+    && chmod 0755 /out/bin/erallm
+
+FROM ubuntu:24.04 AS runtime
+
+LABEL org.opencontainers.image.title="EraLLM (CUDA 12.8)" \
+      org.opencontainers.image.description="Native Rust + CUDA 12.8 runtime for erallm-checkpoint v1 Checkpoints (sm_80..sm_120)" \
+      org.opencontainers.image.source="https://github.com/erallm/erallm" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+ENV NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+    PATH="/opt/erallm:${PATH}"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 --shell /usr/sbin/nologin erallm
+
+COPY --from=stage /out/bin /opt/erallm
+COPY --from=stage /out/licenses /usr/share/licenses/erallm
+
+USER erallm
+WORKDIR /home/erallm
+EXPOSE 8080
+
+ENTRYPOINT ["/opt/erallm/erallm"]
+CMD ["--help"]

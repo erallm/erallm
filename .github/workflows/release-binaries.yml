@@ -1,7 +1,12 @@
-# Build and attach verified prebuilt `erallm` CLI archives + SHA-256 checksums to GitHub Releases.
-# Uses 100% GitHub-hosted 0-GPU runners (ADR-0005).
-# - Tag push `vX.Y.Z`: validates lockstep version, builds Unix tarballs + Windows zips, uploads archives + SHA256SUMS.txt.
-# - workflow_dispatch: runs preflight and target builds without creating a GitHub Release.
+# Build, verify, attest, and attach prebuilt `erallm` CLI archives, CycloneDX SBOM, and SHA-256
+# checksums to GitHub Releases using 100% GitHub-hosted 0-GPU runners (ADR-0005).
+# - `push` tag `vX.Y.Z`: validates lockstep version, builds Unix/Linux-CUDA/Windows archives,
+#   unpacks and smoke-tests every final archive on clean runners, attests provenance, and publishes.
+# - `workflow_dispatch` (action=dry-run, default): runs preflight, target builds, and clean-runner
+#   unpack verification only (never publishes a GitHub Release even if dispatched on a tag).
+# - `workflow_dispatch` (action=promote, tag=vX.Y.Z): promotion-only path after post-tag ADR-0005 /
+#   ADR-0007 device receipts land on `main`; verifies original uploaded assets, checksums, and SLSA
+#   provenance without rebuilding archives, updates the managed receipt section, and promotes.
 name: Release Binaries
 
 on:
@@ -9,12 +14,25 @@ on:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
+    inputs:
+      action:
+        description: "Workflow mode: dry-run (build + unpack verify only) or promote (promote existing release after receipts land)"
+        type: choice
+        default: dry-run
+        options:
+          - dry-run
+          - promote
+      tag:
+        description: "Existing release tag to promote (required when action=promote, e.g. v0.4.0)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-binaries-${{ github.ref }}
+  group: release-binaries-${{ github.ref }}-${{ inputs.action || 'push' }}-${{ inputs.tag || '' }}
   cancel-in-progress: false
 
 env:
@@ -25,6 +43,7 @@ env:
 jobs:
   preflight:
     name: preflight (lockstep version & tag guard)
+    if: github.event_name == 'push' || inputs.action != 'promote'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -33,13 +52,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - id: ver
         name: Validate lockstep version, surfaces, and optional tag match
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/v* ]]; then
             python3 scripts/release.py check . --expect-tag "${GITHUB_REF_NAME}"
             ver="${GITHUB_REF_NAME#v}"
           else
@@ -49,6 +74,9 @@ jobs:
           python3 scripts/surface_checks.py commands --check .
           python3 scripts/surface_checks.py terms .
           python3 scripts/metrics_checks.py check .
+          python3 scripts/gen_sbom.py --self-test --repo .
+          python3 scripts/gen_manifests.py self-test .
+          python3 scripts/reconcile_release_assets.py --self-test
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
 
   build:
@@ -69,6 +97,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -106,6 +140,75 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  build-linux-cuda:
+    name: build (x86_64-unknown-linux-gnu-cuda12)
+    needs: [preflight]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.98.1"
+      - name: Provision CUDA 12.8.1 Linux redist toolkit (fresh SHA-256 verified, no cache)
+        run: bash scripts/setup_linux_cuda.sh "${RUNNER_TEMP}/erallm-cuda-v12.8"
+      - name: Build multi-arch CUDA 12.8 erallm and verify ELF linkage
+        env:
+          CUDA_ARCH: sm_80,sm_86,sm_89,sm_90,sm_100,sm_120,compute_120
+          NVCC_JOBS: "4"
+          PTXAS_LOG: ${{ github.workspace }}/target/ptxas.log
+        run: |
+          mkdir -p target
+          cargo build --release --locked -p erallm --features cuda --bin erallm
+          dyn="$(readelf -d target/release/erallm)"
+          echo "$dyn"
+          if [[ "$dyn" == *"libcudart.so"* ]]; then
+            echo "ERROR: unexpected dynamic libcudart.so dependency" >&2
+            exit 1
+          fi
+          if [[ "$dyn" != *"libcublas.so.12"* ]]; then
+            echo "ERROR: expected libcublas.so.12 NEEDED entry" >&2
+            exit 1
+          fi
+          if [[ ! "$dyn" =~ \((RPATH|RUNPATH)\).*\[\$ORIGIN:\$ORIGIN/lib\] ]]; then
+            echo "ERROR: expected \$ORIGIN:\$ORIGIN/lib RPATH/RUNPATH" >&2
+            exit 1
+          fi
+          echo "=== Max GLIBC symbols ==="
+          syms="$(objdump -T ./target/release/erallm || true)"
+          printf '%s\n' "$syms" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 5 || true
+      - name: Package Linux CUDA binary tarball and companion cuBLAS 12 runtime tarball
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          pkg="erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12"
+          rt_pkg="${pkg}-runtime"
+          stage="target/release-pkg/${pkg}"
+          rt_stage="target/release-pkg/${rt_pkg}"
+          rm -rf "$stage" "$rt_stage"
+          mkdir -p "$stage" "$rt_stage" dist
+          cp target/release/erallm LICENSE THIRD_PARTY_NOTICES.md README.md "$stage/"
+          cp -L "${CUDA_HOME}/lib64/libcublas.so.12" "${CUDA_HOME}/lib64/libcublasLt.so.12" "$rt_stage/"
+          cp -f "${CUDA_HOME}/NVIDIA_CUDA_EULA.txt" "$rt_stage/NVIDIA_CUDA_EULA.txt"
+          tar -C target/release-pkg -czf "dist/${pkg}.tar.gz" "$pkg"
+          tar -C "$rt_stage" -czf "dist/${rt_pkg}.tar.gz" libcublas.so.12 libcublasLt.so.12 NVIDIA_CUDA_EULA.txt
+          (cd dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256")
+          (cd dist && sha256sum "${rt_pkg}.tar.gz" > "${rt_pkg}.tar.gz.sha256")
+          cat "dist/${pkg}.tar.gz.sha256" "dist/${rt_pkg}.tar.gz.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-x86_64-unknown-linux-gnu-cuda12
+          path: dist/*
+          if-no-files-found: error
+
   build-windows-nocuda:
     name: build (x86_64-pc-windows-msvc-nocuda)
     needs: [preflight]
@@ -114,6 +217,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
@@ -171,15 +280,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.98.1"
-      - name: Cache minimal CUDA 12.8.1 Windows redist toolkit
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: C:\cuda\v12.8
-          key: win-cuda-12.8.1-redist-v2
-      - name: Provision CUDA 12.8.1 redist toolkit and MSVC x64 environment
+      - name: Provision CUDA 12.8.1 redist toolkit and MSVC x64 environment (fresh SHA-256 verified, no cache)
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_cuda.ps1 -InstallDir C:\cuda\v12.8
       - name: Build multi-arch CUDA 12.8 erallm.exe and run stripped-PATH smoke test
@@ -259,85 +369,444 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  verify-archives-unix:
+    name: verify unpacked archive (${{ matrix.target }})
+    needs: [preflight, build, build-linux-cuda]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            has_runtime: "false"
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu-nocuda
+            has_runtime: "false"
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu-cuda12
+            has_runtime: "true"
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu-nocuda
+            has_runtime: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: dist
+      - name: Unpack final tarball on toolkit-free runner and verify CLI + companion libs
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          HAS_RUNTIME: ${{ matrix.has_runtime }}
+        run: |
+          pkg="erallm-v${VERSION}-${TARGET}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum -c ./*.sha256)
+          else
+            (cd dist && shasum -a 256 -c ./*.sha256)
+          fi
+          work="${RUNNER_TEMP}/unpack-${TARGET}"
+          rm -rf "$work"
+          mkdir -p "$work"
+          tar -xzf "dist/${pkg}.tar.gz" -C "$work"
+          bin="${work}/${pkg}/erallm"
+          test -x "$bin"
+          test -f "${work}/${pkg}/LICENSE"
+          test -f "${work}/${pkg}/THIRD_PARTY_NOTICES.md"
+          if [[ "$HAS_RUNTIME" == "true" ]]; then
+            mkdir -p "${work}/${pkg}/lib"
+            tar -xzf "dist/${pkg}-runtime.tar.gz" -C "${work}/${pkg}/lib"
+            test -f "${work}/${pkg}/lib/libcublas.so.12"
+            test -f "${work}/${pkg}/lib/libcublasLt.so.12"
+            test -f "${work}/${pkg}/lib/NVIDIA_CUDA_EULA.txt"
+            ldd_out="$(env -u LD_LIBRARY_PATH ldd "$bin")"
+            echo "$ldd_out"
+            if [[ "$ldd_out" == *"not found"* ]]; then
+              echo "ERROR: unresolved shared library in unpacked Linux CUDA archive" >&2
+              exit 1
+            fi
+            if [[ "$ldd_out" != *"${work}/${pkg}/lib/libcublas.so.12"* ]] || [[ "$ldd_out" != *"${work}/${pkg}/lib/libcublasLt.so.12"* ]]; then
+              echo "ERROR: expected unpacked lib/ cuBLAS libraries in ldd output" >&2
+              exit 1
+            fi
+          fi
+          env -u LD_LIBRARY_PATH "$bin" --version
+          env -u LD_LIBRARY_PATH "$bin" check format/vectors/minimal_checkpoint --json
+          comp="$(env -u LD_LIBRARY_PATH "$bin" completions bash)"
+          if [[ "$comp" != *"_erallm"* ]]; then
+            echo "ERROR: completions bash output missing _erallm" >&2
+            exit 1
+          fi
+
+  verify-archives-windows:
+    name: verify unpacked archives (windows-x64 nocuda + cuda12)
+    needs: [preflight, build-windows-nocuda, build-windows-cuda]
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-x86_64-pc-windows-msvc-*
+          path: dist
+          merge-multiple: true
+      - name: Unpack final Windows ZIPs on toolkit-free runner and verify CLI + runtime DLLs
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($sf in Get-ChildItem dist\*.sha256) {
+            $parts = (Get-Content -LiteralPath $sf.FullName -Raw).Trim() -split '\s+'
+            $expected = $parts[0].ToLowerInvariant()
+            $fname = $parts[1]
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path dist $fname)).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "SHA-256 mismatch for $fname" }
+          }
+          $work = Join-Path $env:RUNNER_TEMP "unpack-win"
+          if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+          $nocuda = "erallm-v$($env:VERSION)-x86_64-pc-windows-msvc-nocuda"
+          Expand-Archive -LiteralPath "dist\$nocuda.zip" -DestinationPath $work -Force
+          $ncExe = Join-Path $work "$nocuda\erallm.exe"
+          & $ncExe --version
+          if ($LASTEXITCODE -ne 0) { throw "unpacked nocuda --version failed" }
+          & $ncExe check format\vectors\minimal_checkpoint --json
+          if ($LASTEXITCODE -ne 0) { throw "unpacked nocuda check failed" }
+
+          $cuda = "erallm-v$($env:VERSION)-x86_64-pc-windows-msvc-cuda12"
+          $cudaDir = Join-Path $work $cuda
+          Expand-Archive -LiteralPath "dist\$cuda.zip" -DestinationPath $work -Force
+          Expand-Archive -LiteralPath "dist\$cuda-runtime.zip" -DestinationPath $cudaDir -Force
+          foreach ($req in @("erallm.exe", "cublas64_12.dll", "cublasLt64_12.dll", "NVIDIA_CUDA_EULA.txt", "LICENSE")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $cudaDir $req))) {
+              throw "missing required file '$req' after unpacking Windows CUDA release"
+            }
+          }
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class EraDllVerify {
+              [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+              public static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
+              [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+              public static extern uint GetModuleFileNameW(IntPtr hModule, StringBuilder lpFilename, int nSize);
+              [DllImport("kernel32.dll", SetLastError = true)]
+              public static extern bool FreeLibrary(IntPtr hModule);
+          }
+          "@
+          $loadFlags = [uint32](0x00000100 -bor 0x00000800)
+          foreach ($dll in @("cublasLt64_12.dll", "cublas64_12.dll")) {
+            $expectedPath = [System.IO.Path]::GetFullPath((Join-Path $cudaDir $dll))
+            $hMod = [EraDllVerify]::LoadLibraryExW($expectedPath, [IntPtr]::Zero, $loadFlags)
+            if ($hMod -eq [IntPtr]::Zero) {
+              $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+              throw "LoadLibraryExW failed for $expectedPath (Win32 error=$err)"
+            }
+            try {
+              $sb = [System.Text.StringBuilder]::new(1024)
+              $len = [EraDllVerify]::GetModuleFileNameW($hMod, $sb, $sb.Capacity)
+              if ($len -eq 0) { throw "GetModuleFileNameW failed for $expectedPath" }
+              $loadedPath = [System.IO.Path]::GetFullPath($sb.ToString())
+              if (-not $loadedPath.Equals($expectedPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "DLL resolved from unexpected path: expected '$expectedPath', loaded '$loadedPath'"
+              }
+              Write-Host "[verify-dll] loaded $loadedPath"
+            } finally {
+              [void][EraDllVerify]::FreeLibrary($hMod)
+            }
+          }
+          $corruptDll = Join-Path $work "corrupt_cublas64_12.dll"
+          [System.IO.File]::WriteAllBytes($corruptDll, [byte[]](0x4D, 0x5A, 0x00, 0x01))
+          $badHandle = [EraDllVerify]::LoadLibraryExW($corruptDll, [IntPtr]::Zero, $loadFlags)
+          if ($badHandle -ne [IntPtr]::Zero) {
+            [void][EraDllVerify]::FreeLibrary($badHandle)
+            throw "LoadLibraryExW unexpectedly succeeded on corrupt DLL fixture"
+          }
+          Write-Host "[verify-dll] negative check ok: corrupt DLL rejected"
+          $cuExe = Join-Path $cudaDir "erallm.exe"
+          & $cuExe --version
+          if ($LASTEXITCODE -ne 0) { throw "unpacked cuda12 --version failed" }
+          & $cuExe check format\vectors\minimal_checkpoint --json
+          if ($LASTEXITCODE -ne 0) { throw "unpacked cuda12 check failed" }
+          $comp = (& $cuExe completions powershell) | Out-String
+          if ($LASTEXITCODE -ne 0 -or $comp -notmatch "Register-ArgumentCompleter") {
+            throw "unpacked cuda12 completions powershell failed"
+          }
+
   publish:
     name: publish GitHub Release assets
-    needs: [preflight, build, build-windows-nocuda, build-windows-cuda]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - preflight
+      - build
+      - build-linux-cuda
+      - build-windows-nocuda
+      - build-windows-cuda
+      - verify-archives-unix
+      - verify-archives-windows
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment:
       name: release
       url: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Checkout trusted main branch for post-tag ADR-0005/0007 device gate receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: Assemble combined SHA256SUMS.txt and publish GitHub Release
+      - name: Generate CycloneDX SBOM, SHA256SUMS.txt, and package-manager manifests
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          (cd dist && sha256sum -c erallm-*.tar.gz.sha256 erallm-*.zip.sha256)
+          python3 scripts/gen_sbom.py --repo . --version "${VERSION}" --out "dist/erallm-v${VERSION}-sbom.cdx.json"
+          (cd dist && LC_ALL=C sha256sum erallm-*.tar.gz erallm-*.zip "erallm-v${VERSION}-sbom.cdx.json" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          python3 scripts/gen_manifests.py generate --version "${VERSION}" --sums dist/SHA256SUMS.txt --out-dir dist/manifests
+      - name: Upload generated Homebrew/Scoop/WinGet manifests as workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-manifests-v${{ needs.preflight.outputs.version }}
+          path: dist/manifests/**
+          if-no-files-found: error
+      - name: Attest SLSA build provenance for release archives, SBOM, and SHA256SUMS.txt
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/erallm-*.tar.gz
+            dist/erallm-*.zip
+            dist/erallm-v*-sbom.cdx.json
+            dist/SHA256SUMS.txt
+      - name: Check ADR-0005/0007 device gate receipts and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.preflight.outputs.version }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
-          (cd dist && sha256sum -c erallm-*.tar.gz.sha256 erallm-*.zip.sha256)
-          (cd dist && sha256sum erallm-*.tar.gz erallm-*.zip > SHA256SUMS.txt)
-          cat dist/SHA256SUMS.txt
+          RECEIPT_SHA="$(git -C .receipt-main rev-parse HEAD)"
+          gate_ready="false"
+          if python3 scripts/release.py check-gates \
+              --repo .receipt-main \
+              --tag-repo . \
+              --version "${VERSION}" \
+              --sha "${COMMIT_SHA}" \
+              --receipt-sha "${RECEIPT_SHA}" \
+              --json > dist/device-gate.json; then
+            gate_ready="true"
+          fi
+          prerelease_args=()
+          if [[ "$gate_ready" != "true" ]]; then
+            prerelease_args=(--prerelease)
+          fi
+          gate_block="$(PYTHONPATH=scripts python3 - dist/device-gate.json "${GITHUB_REPOSITORY}" "${COMMIT_SHA}" "${RECEIPT_SHA}" <<'PY'
+          import json, sys
+          from release_integrity import render_device_gate_block
+          doc = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          print(render_device_gate_block(doc, repo=sys.argv[2], commit_sha=sys.argv[3], receipt_sha=sys.argv[4]))
+          PY
+          )"
+
           cat > dist/RELEASE_NOTES.md <<EOF
           ## Prebuilt binaries
 
           | Asset | Platform | Included backends |
           |---|---|---|
           | \`erallm-v${VERSION}-aarch64-apple-darwin.tar.gz\` | macOS Apple Silicon (arm64) | Metal, mock |
-          | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-nocuda.tar.gz\` | Linux x86_64 (0-GPU / check only) | mock (no CUDA) |
-          | \`erallm-v${VERSION}-aarch64-unknown-linux-gnu-nocuda.tar.gz\` | Linux aarch64 (0-GPU / check only) | mock (no CUDA) |
-          | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-nocuda.zip\` | Windows x64 (0-GPU / check only) | mock (no CUDA) |
+          | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12.tar.gz\` | Linux x86_64 (glibc >= 2.39 / Ubuntu 24.04+) NVIDIA CUDA 12.8 (\`sm_80/86/89/90/100/120\` + \`compute_120\` PTX) | CUDA, mock |
+          | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12-runtime.tar.gz\` | Companion Linux cuBLAS 12.8 libraries (for systems without CUDA 12 Toolkit) | \`libcublas.so.12\`, \`libcublasLt.so.12\` |
+          | \`erallm-v${VERSION}-x86_64-unknown-linux-gnu-nocuda.tar.gz\` | Linux x86_64 (glibc >= 2.39 / Ubuntu 24.04+, 0-GPU / check only) | mock (no CUDA) |
+          | \`erallm-v${VERSION}-aarch64-unknown-linux-gnu-nocuda.tar.gz\` | Linux aarch64 (glibc >= 2.39 / Ubuntu 24.04+, 0-GPU / check only) | mock (no CUDA) |
           | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12.zip\` | Windows x64 NVIDIA CUDA 12.8 (\`sm_80/86/89/90/100/120\` + \`compute_120\` PTX) | CUDA, mock |
-          | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12-runtime.zip\` | Companion NVIDIA cuBLAS 12.8 DLLs (for systems without CUDA 12 Toolkit) | \`cublas64_12.dll\`, \`cublasLt64_12.dll\` |
+          | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12-runtime.zip\` | Companion Windows cuBLAS 12.8 DLLs (for systems without CUDA 12 Toolkit) | \`cublas64_12.dll\`, \`cublasLt64_12.dll\` |
+          | \`erallm-v${VERSION}-x86_64-pc-windows-msvc-nocuda.zip\` | Windows x64 (0-GPU / check only) | mock (no CUDA) |
+          | \`erallm-v${VERSION}-sbom.cdx.json\` | CycloneDX 1.5 SBOM (Cargo, uv, NVIDIA CUDA 12.8.1 redist) | Supply-chain metadata |
 
-          ### Install on Apple Silicon (Metal)
+          ### One-line verified install (SHA-256 checked)
 
-          Download via \`curl\` to avoid macOS browser quarantine on unsigned binaries:
+          macOS (Apple Silicon Metal) & Linux (auto-detects NVIDIA GPU or pass \`--cuda\` / \`--nocuda\`):
 
           \`\`\`bash
-          curl -fsSL "https://github.com/erallm/erallm/releases/download/${TAG}/erallm-v${VERSION}-aarch64-apple-darwin.tar.gz" | tar -xz
-          ./erallm-v${VERSION}-aarch64-apple-darwin/erallm --version
+          curl -LsSf https://raw.githubusercontent.com/erallm/erallm/main/scripts/install.sh | bash -s -- --version ${TAG}
           \`\`\`
 
-          ### Install on Windows x64 (NVIDIA CUDA 12)
-
-          Requires an NVIDIA GPU and an up-to-date NVIDIA Display Driver (CUDA 12.8 compatible). \`cudart_static\` is linked into \`erallm.exe\` and \`cublas64_12.dll\` is delay-loaded; if you do not have the CUDA 12 Toolkit installed, extract the companion \`-cuda12-runtime.zip\` into the same directory as \`erallm.exe\`:
+          Windows x64 (auto-detects NVIDIA GPU or pass \`-Cuda\` / \`-NoCuda\`):
 
           \`\`\`powershell
-          Invoke-WebRequest "https://github.com/erallm/erallm/releases/download/${TAG}/erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12.zip" -OutFile erallm-win-cuda12.zip
-          Expand-Archive erallm-win-cuda12.zip -DestinationPath .
-          # Optional if CUDA 12 Toolkit is not installed:
-          Invoke-WebRequest "https://github.com/erallm/erallm/releases/download/${TAG}/erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12-runtime.zip" -OutFile erallm-win-cuda12-runtime.zip
-          Expand-Archive erallm-win-cuda12-runtime.zip -DestinationPath "erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12" -Force
-          .\erallm-v${VERSION}-x86_64-pc-windows-msvc-cuda12\erallm.exe --version
+          & ([scriptblock]::Create((irm https://raw.githubusercontent.com/erallm/erallm/main/scripts/install.ps1))) -Version ${TAG}
           \`\`\`
 
-          ### Install on Linux NVIDIA CUDA
-
-          Prebuilt Linux tarballs in this release are 0-GPU (\`-nocuda\`). For NVIDIA CUDA inference, install with \`--features cuda\` (set \`CUDA_ARCH=sm_XX\` or comma-separated \`sm_80,sm_86,sm_89,sm_90,sm_100,sm_120,compute_120\` for GPUs other than RTX 4090 / \`sm_89\`):
+          ### Verify provenance attestation
 
           \`\`\`bash
-          cargo install --locked erallm --features cuda
+          gh attestation verify erallm-v${VERSION}-x86_64-unknown-linux-gnu-cuda12.tar.gz --repo erallm/erallm
           \`\`\`
-          ### Device gate receipts (ADR-0005 / ADR-0007)
 
-          Before promoting this tag out of pre-release, attach or link the archived RTX 4090 (CUDA) and Apple Silicon (Metal, 0-ULP shader manifest) device gate receipts verified via \`.agents/skills/device-release-gates/SKILL.md\`.
+          ${gate_block}
           EOF
+
+          assets=(dist/erallm-*.tar.gz dist/erallm-*.zip "dist/erallm-v${VERSION}-sbom.cdx.json" dist/SHA256SUMS.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/erallm-*.tar.gz dist/erallm-*.zip dist/SHA256SUMS.txt --clobber
+            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > dist/existing-release.json
+            python3 scripts/reconcile_release_assets.py \
+              --mode reconcile \
+              --release-json dist/existing-release.json \
+              --gate-json dist/device-gate.json \
+              --repo "${GITHUB_REPOSITORY}" \
+              --commit-sha "${COMMIT_SHA}" \
+              --receipt-sha "${RECEIPT_SHA}" \
+              --notes-out dist/UPDATED_NOTES.md \
+              --assets "${assets[@]}" > dist/reconcile-plan.json
+            mapfile -t missing_assets < <(python3 -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["missing_assets"]))' dist/reconcile-plan.json)
+            if [[ "${#missing_assets[@]}" -gt 0 && -n "${missing_assets[0]}" ]]; then
+              gh release upload "$TAG" "${missing_assets[@]}"
+            else
+              echo "[publish] All ${#assets[@]} release assets already uploaded with matching SHA-256; skipping upload."
+            fi
+            should_promote="$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1]))["should_promote"] else "false")' dist/reconcile-plan.json)"
+            should_update_notes="$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1]))["should_update_notes"] else "false")' dist/reconcile-plan.json)"
+            edit_args=()
+            if [[ "$should_promote" == "true" ]]; then
+              edit_args+=(--prerelease=false)
+            fi
+            if [[ "$should_update_notes" == "true" ]]; then
+              edit_args+=(--notes-file dist/UPDATED_NOTES.md)
+            fi
+            if [[ "${#edit_args[@]}" -gt 0 ]]; then
+              gh release edit "$TAG" "${edit_args[@]}"
+            fi
           else
-            gh release create "$TAG" dist/erallm-*.tar.gz dist/erallm-*.zip dist/SHA256SUMS.txt \
+            gh release create "$TAG" "${assets[@]}" \
               --title "$TAG" \
               --notes-file dist/RELEASE_NOTES.md \
-              --generate-notes
+              --generate-notes \
+              "${prerelease_args[@]}"
+          fi
+
+  promote-release:
+    name: promote existing GitHub Release (verify original assets & receipts without rebuild)
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'promote'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://github.com/${{ github.repository }}/releases/tag/${{ inputs.tag }}
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - name: Validate release tag input
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$INPUT_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "ERROR: inputs.tag must match vX.Y.Z (got '${INPUT_TAG}')" >&2
+            exit 1
+          fi
+          echo "tag=${INPUT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+      - name: Checkout trusted main branch for promotion scripts and post-tag receipts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .receipt-main
+          persist-credentials: false
+      - name: Checkout frozen release tag for shader manifest and commit SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          path: .tag-checkout
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Verify post-tag receipts, original release assets, SLSA provenance, and promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          mkdir -p dist
+          TAG_SHA="$(git -C .tag-checkout rev-parse HEAD)"
+          RECEIPT_SHA="$(git -C .receipt-main rev-parse HEAD)"
+          python3 .receipt-main/scripts/release.py check-gates \
+            --repo .receipt-main \
+            --tag-repo .tag-checkout \
+            --version "${VERSION}" \
+            --sha "${TAG_SHA}" \
+            --receipt-sha "${RECEIPT_SHA}" \
+            --json > dist/device-gate.json
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > dist/existing-release.json
+          gh release download "$TAG" --repo "${GITHUB_REPOSITORY}" --pattern "SHA256SUMS.txt" --dir dist --clobber
+          gh attestation verify dist/SHA256SUMS.txt \
+            --repo "${GITHUB_REPOSITORY}" \
+            --source-ref "refs/tags/${TAG}" \
+            --source-digest "${TAG_SHA}" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release-binaries.yml"
+          sums_sha="$(sha256sum dist/SHA256SUMS.txt | awk '{print $1}')"
+          python3 .receipt-main/scripts/reconcile_release_assets.py \
+            --mode promote \
+            --version "${VERSION}" \
+            --release-json dist/existing-release.json \
+            --gate-json dist/device-gate.json \
+            --repo "${GITHUB_REPOSITORY}" \
+            --commit-sha "${TAG_SHA}" \
+            --receipt-sha "${RECEIPT_SHA}" \
+            --expected-sums-sha256 "${sums_sha}" \
+            --notes-out dist/UPDATED_NOTES.md > dist/promote-plan.json
+          cat dist/promote-plan.json
+          should_promote="$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1]))["should_promote"] else "false")' dist/promote-plan.json)"
+          should_update_notes="$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1]))["should_update_notes"] else "false")' dist/promote-plan.json)"
+          edit_args=()
+          if [[ "$should_promote" == "true" ]]; then
+            edit_args+=(--prerelease=false)
+          fi
+          if [[ "$should_update_notes" == "true" ]]; then
+            edit_args+=(--notes-file dist/UPDATED_NOTES.md)
+          fi
+          if [[ "${#edit_args[@]}" -gt 0 ]]; then
+            gh release edit "$TAG" --repo "${GITHUB_REPOSITORY}" "${edit_args[@]}"
+          else
+            echo "[promote-release] ${TAG} is already promoted with up-to-date verified receipt notes."
           fi

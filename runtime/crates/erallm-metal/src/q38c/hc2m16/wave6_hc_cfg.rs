@@ -332,7 +332,7 @@ pub(crate) fn w6c_open_check(
     )
 }
 
-/// Astra R1 M3: Wave 6C on a non-STQ checkpoint (no `.trellis` tensors) is `Err` from store metadata, before the
+/// Wave 6C on a non-STQ checkpoint (no `.trellis` tensors) is `Err` from store metadata, before the
 /// process profile is inspected or the load runs (`spec_exec::w6_preflight_store`).
 pub fn w6c_preflight_stq(hc_pf: bool, is_stq: bool) -> Result<(), String> {
     if hc_pf && !is_stq {
@@ -418,7 +418,7 @@ pub struct HcPfMtp {
     pub stq_batch: bool,
 }
 
-/// Astra R1 M2: the MTP layer the session keeps must run the Wave 6C HC prefill (a8 HC weights, batched STQ
+/// The MTP layer the session keeps must run the Wave 6C HC prefill (a8 HC weights, batched STQ
 /// prefill); otherwise `mc > 6` MTP prefill panics in dispatch or silently falls back per token. `Ok` without MTP.
 pub fn mtp_gate(hc_pf: bool, mtp: Option<HcPfMtp>) -> Result<(), String> {
     let Some(m) = mtp.filter(|_| hc_pf) else {

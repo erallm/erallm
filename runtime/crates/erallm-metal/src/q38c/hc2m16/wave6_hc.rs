@@ -44,7 +44,7 @@ pub fn validate_shape(d: usize, low: usize, hc: usize) -> Result<(), String> {
             "Wave 6C HC prefill needs hc == 4 streams (got hc={hc})"
         ));
     }
-    // Astra R1 B2: the upper bound first, so `4 * d` below cannot overflow (`d <= 16128`).
+    // Check the upper bound first so `4 * d` below cannot overflow (`d <= 16128`).
     if d == 0 || d > 16128 || d % 256 != 0 || (4 * d) % 1024 != 0 {
         return Err(format!(
             "Wave 6C HC prefill needs d % 256 == 0, (4 * d) % 1024 == 0 and d <= 16128 (got d={d})"

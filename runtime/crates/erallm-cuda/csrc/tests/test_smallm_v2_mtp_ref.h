@@ -4,15 +4,15 @@
 //      tile fold + split reduction + xf output H128; extreme / zero / non-finite rows; last-CTA
 //      reduction arrival-order test.
 //   2. `test_smallm_v2_edge_ref.h`: separate runs for every M in 1..8 (inactive-row zeroing), K and
-//      N tails (K = 640 / 1664, N = 384 / 640), Astra R1 regressions (epilogue overflow, 1e-20 rows),
+//      N tails (K = 640 / 1664, N = 384 / 640), epilogue overflow and 1e-20 row regressions,
 //      SM75 / PTX-JIT fail-fast (no fallback path), lm_head mode, graph-capture error policy.
 //   3. Split-K planning, env parsers (draft cap 1..4), sm80 probe, Gate 5 sizing (0 elements when unset).
 //   4. MTP d1..d4 chain KV/RoPE state machine (kv = mtp_kv_len + s - 1, rope = pos + s - 1).
-//   5. `test_smallm_v2_r2_ref.h`: Astra R2..R4 regressions (v2-only image rejected, exact-exponent
+//   5. `test_smallm_v2_r2_ref.h`: exponent/scale regressions (v2-only image rejected, exact-exponent
 //      products at both FP32 range ends, graph-replay fault propagation, (v, e) folds);
-//      `test_smallm_v2_r5_ref.h`: Astra R5 (xf H128 on both sides, per-K-tile operand exponents);
+//      `test_smallm_v2_r5_ref.h`: xf H128 parity on both sides and per-K-tile operand exponents;
 //      `test_smallm_v2_r6_ref.h`: finite-range MMA contract (lifted lo plane, wide in-tile range,
-//      M = 1..8 at K = 4096) and strict cross-token bitwise prefix invariance (Astra R7-M1).
+//      M = 1..8 at K = 4096) and strict cross-token bitwise prefix invariance.
 // Evidence scope: CPU emulation of operand prep (bit-exact helper reuse), per-tile MMA as sequential
 // FP32 FMA (a model of tensor-core FP32 accumulation, NOT bit-exact HW), chunk folding, split
 // reduction and output H128. Weights come from `stq_decode_tile_h2` on random trellis words.

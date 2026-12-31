@@ -34,5 +34,13 @@ fn main() {
             }
         }
     }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && std::env::var_os("CARGO_FEATURE_CUDA").is_some()
+    {
+        // Use DT_RPATH (`--disable-new-dtags`) so both direct `libcublas.so.12` and its
+        // transitive `libcublasLt.so.12` resolve from the companion runtime extracted beside
+        // `erallm` (or in `./lib`) without requiring `LD_LIBRARY_PATH`.
+        println!("cargo:rustc-link-arg-bins=-Wl,--disable-new-dtags,-rpath,$ORIGIN:$ORIGIN/lib");
+    }
     println!("cargo:rerun-if-changed=build.rs");
 }

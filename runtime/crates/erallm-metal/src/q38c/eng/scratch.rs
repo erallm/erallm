@@ -342,13 +342,13 @@ impl Scr {
         let alloc_m = crate::prefill::prefill_alloc_rows(w2cfg.tail_merge_max);
         let bmax_rows = scr_bmax_rows(&w6cfg, mscr);
         let mm = bmax_rows.max(alloc_m);
-        // Astra R3 M4 / Wave 6C/6D: reuse open-validated `Q38_BMAX` rows (`w6cfg.bmax_rows()`), no env reread.
+        // Wave 6C/6D: reuse open-validated `Q38_BMAX` rows (`w6cfg.bmax_rows()`), no env reread.
         let mo =
             crate::wave2::w6_moe_alloc_rows(crate::wave2::moe_rows_w6(alloc_m, &w6cfg), bmax_rows);
         // Wave 6A: `act` stays at the Wave 2 rows (the whole-chunk SwiGLU output lives in `pd`).
         let mo_act = bmax_rows.max(crate::wave2::moe_rows(alloc_m));
         let w6plan = (w6cfg.pf_moe2048 && stq_on()).then(|| {
-            // Astra R2 m2: 32-bit MSL index bounds before any allocation (open already rejected with `Config`).
+            // Validate 32-bit MSL index bounds before any allocation (open already rejected with `Config`).
             crate::wave2::w6_index_bounds(cfg, mo).unwrap_or_else(|e| panic!("ADR-0003 {e}"));
             crate::stq_kern::msl_prefill_wave6::W6MoePlan::new(cfg, mo)
         });
@@ -432,7 +432,7 @@ impl Scr {
                 &[cfg.qsa_qh, crate::qsa::qsa_split().max(1), cfg.qsa_hd + 2],
             ),
             stq_xp: if stq_on() {
-                // Astra R1 B1: rows x widest dense input (`d`, `mix_out_max`, shared `down` = `sh_inter`).
+                // Capacity: rows x widest dense input (`d`, `mix_out_max`, shared `down` = `sh_inter`).
                 let rows = crate::wave2::stq_xp_rows(mm, w2cfg.unpack_k6);
                 zbuf(dev, crate::stq_kern::wave6d_cfg::stq_xp_bytes(cfg, rows))
             } else {

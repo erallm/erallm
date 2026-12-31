@@ -1,4 +1,4 @@
-//! Major 3 Metal GPU regression test (Astra R1): internal `m_h16` FP16 overflow between
+//! Metal GPU regression test: internal `m_h16` FP16 overflow between
 //! `k_hc_down_smat_w6i` and `k_hc_up_mix_inj_w6i` (35B DOWN row with 8,192 activations of `1.0`,
 //! dequantized DOWN weights of `64.0` -> `SiLU(131072)` after `0.25` scale, and zero/small/mixed UP weights).
 
@@ -161,7 +161,7 @@ pub(super) fn run_hc2_down_overflow_regression(dev: &Device, q: &CommandQueue) {
     run_hc2_group_scale_regression(dev, q);
 }
 
-/// Astra R2 Major 1: per-(token, group) FP32 `m_sc` (FH=8192). Even rows: n=32768 -> group 0 = SiLU(2^41)
+/// Per-(token, group) FP32 `m_sc` (FH=8192). Even rows: n=32768 -> group 0 = SiLU(2^41)
 /// (scale 2^26), group 1 = SiLU(32768) (scale 1.0); odd rows: n=65504 -> group 0 scale 65504*2^11, group 1
 /// = SiLU(65504) (scale 65504/32768). UP weight 2^-15 only on column 64 (group 1) -> exact logits 1.0 / 1.999,
 /// erased to 0.0 by any FP16 `m_sc[gg] / row_sc` narrowing (2^-26 < FP16 min subnormal).
@@ -235,14 +235,14 @@ fn run_hc2_group_scale_regression(dev: &Device, q: &CommandQueue) {
         e.end_encoding();
         cb.commit();
         cb.wait_until_completed();
-        assert_cb_completed(cb, "R2 Major1 HC2 per-(token, group) m_sc");
+        assert_cb_completed(cb, "HC2 per-(token, group) m_sc");
     });
     // m_h16 = SiLU / m_sc[r, gg]: groups 0 and 1 both stage exactly 32768 on every row; groups 2..3 stay 0.
     let part = unsafe { std::slice::from_raw_parts(b_part.contents() as *const u16, m * low) };
     for r in 0..m {
         for j in [0usize, 63, 64, 127, 128, 255] {
             let want = if j < 128 { 0x7800u16 } else { 0 };
-            assert_eq!(part[r * low + j], want, "R2 Major1 m_h16[{r}, {j}]");
+            assert_eq!(part[r * low + j], want, "group-scale m_h16[{r}, {j}]");
         }
     }
     let sig = |z: f64| (1.0 / (1.0 + (-z).exp())) as f32;
@@ -256,11 +256,11 @@ fn run_hc2_group_scale_regression(dev: &Device, q: &CommandQueue) {
         };
         assert!(
             (v - want).abs() < 2e-6,
-            "R2 Major1 group-scale erasure idx={i}: got={v} want={want} (erased -> 0.5)"
+            "group-scale erasure idx={i}: got={v} want={want} (erased -> 0.5)"
         );
     }
     eprintln!(
-        "W6L-1 R2 Major1 HC2 per-(token, group) m_sc: even got={:.7} want={want_even:.7} | odd got={:.7} want={want_odd:.7}",
+        "W6L-1 HC2 per-(token, group) m_sc: even got={:.7} want={want_even:.7} | odd got={:.7} want={want_odd:.7}",
         got[0],
         got[d]
     );

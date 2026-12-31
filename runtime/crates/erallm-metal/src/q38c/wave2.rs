@@ -168,7 +168,7 @@ pub fn open_cfg_w6(
     let pf_on = w6_validate_pf(&w6, get(ENV_PREFILL_PF), latched_pf)?;
     let chunk_m = w2.prefill_m.unwrap_or(base_m);
     validate_chunk_rows(alloc_rows(chunk_m, w2.tail_merge_max), tmax, nslot)?;
-    // Astra R3 M1: check at the rows the session really runs (tail merge included, `Q38_PREFILL_PF=0` cap).
+    // Check at the rows the session really runs (tail merge included, `Q38_PREFILL_PF=0` cap).
     let m = if pf_on { chunk_m } else { chunk_m.min(32) };
     let run_m = prefill_alloc_rows_for(m, w2.tail_merge_max, pf_on);
     w6_validate_batch_env(&w6, run_m, &get)?;
@@ -228,7 +228,7 @@ pub fn parse_mscr(raw: Result<String, std::env::VarError>) -> Result<usize, Stri
     Ok(crate::eng::MMAX.max(parse_bmax(raw)?))
 }
 
-/// Astra R3 M4: Wave 6A MoE rows `max(alloc_m, mscr())` for both open bounds and `Scr::with_wave2_w6` allocation.
+/// Wave 6A MoE rows `max(alloc_m, mscr())` for both open bounds and `Scr::with_wave2_w6` allocation.
 pub fn w6_moe_alloc_rows(alloc_m: usize, bmax_rows: usize) -> usize {
     alloc_m.max(bmax_rows)
 }
@@ -602,8 +602,8 @@ pub fn parse_flag_strict(
 pub const ENV_PREFILL_PF: &str = "Q38_PREFILL_PF";
 
 /// Wave 6A open check on top of [`Wave6aCfg::validate`], returning the effective `prefill_pf_on`. `PF_MOE2048=1` needs
-/// the M2 `*_pf` prefill: `Q38_PREFILL_PF=0` (env) or an off value the process `OnceLock` already latched (Astra R3
-/// M3) is rejected, never legacy `M <= 32` MoE or a load panic. `M <= 6` chunks still take the small-M route.
+/// the M2 `*_pf` prefill: `Q38_PREFILL_PF=0` (env) or an off value the process `OnceLock` already latched
+/// is rejected, never legacy `M <= 32` MoE or a load panic. `M <= 6` chunks still take the small-M route.
 pub fn w6_validate_pf(
     w6: &Wave6aCfg,
     prefill_pf: Result<String, std::env::VarError>,
@@ -624,7 +624,7 @@ pub fn w6_validate_pf(
     Ok(pf_on)
 }
 
-/// Astra R3 M2: Wave 6A toggles need an STQ (trellis-w15) checkpoint (`eng::is_stq_store`); checked from store metadata
+/// Wave 6A toggles need an STQ (trellis-w15) checkpoint (`eng::is_stq_store`); checked from store metadata
 /// before `load_model_with`, so a non-STQ checkpoint is `Config`, never a load-time panic or a mutated profile.
 pub fn w6_preflight_stq(
     get: impl Fn(&str) -> Result<String, std::env::VarError>,

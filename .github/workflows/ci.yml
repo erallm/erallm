@@ -47,6 +47,8 @@ jobs:
               - 'deny.toml'
               - 'format/**'
               - 'runtime/**'
+              - 'scripts/install.ps1'
+              - 'scripts/tests/test_install_ps1.ps1'
               - 'docs/contract/**'
               - '.github/workflows/ci.yml'
             python:
@@ -64,6 +66,7 @@ jobs:
               - 'format/**'
               - 'runtime/crates/erallm-cuda/**'
               - 'quant/**'
+              - 'scripts/setup_linux_cuda.sh'
               - 'scripts/setup_windows_cuda.ps1'
               - '.github/workflows/ci.yml'
 
@@ -91,13 +94,25 @@ jobs:
           python3 scripts/release.py check "$PWD"
           python3 scripts/commit_check.py --self-test
           python3 scripts/release.py self-test
+          python3 scripts/reconcile_release_assets.py --self-test
+          python3 scripts/audit_python_deps.py --self-test
           python3 scripts/surface_checks.py commands --check "$PWD"
           python3 scripts/surface_checks.py terms "$PWD"
           python3 scripts/surface_checks.py self-test
           python3 scripts/metrics_checks.py check "$PWD"
           python3 scripts/metrics_checks.py self-test
+          python3 scripts/gen_sbom.py --self-test --repo "$PWD"
+          python3 scripts/gen_manifests.py self-test "$PWD"
+          python3 scripts/check_links.py --self-test "$PWD"
+          python3 scripts/check_links.py "$PWD"
       - name: Run pinned actionlint on GitHub workflows
         run: |
+          if command -v shellcheck >/dev/null 2>&1; then
+            echo "shellcheck: $(command -v shellcheck)"
+            shellcheck --version
+          else
+            echo "shellcheck: not installed"
+          fi
           url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
           sha="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
           tgz="${RUNNER_TEMP}/actionlint.tar.gz"
@@ -230,6 +245,13 @@ jobs:
         run: |
           uv lock --check
           uv sync --frozen --dev
+      - name: Verify hygiene config works from synced .venv without Ruby
+        run: |
+          no_ruby="${PWD}/target/ref_audit/no-ruby-bin"
+          rm -rf "$no_ruby"
+          mkdir -p "$no_ruby"
+          env PATH="$no_ruby" "${PWD}/.venv/bin/python" scripts/hygiene_checks.py config "$PWD"
+          rm -rf "$no_ruby"
       - name: ruff format and lint
         run: |
           uv run ruff format --check
@@ -300,7 +322,8 @@ jobs:
           enable-cache: true
       - name: Install pinned clang-format==19.1.7 and verify C++/CUDA formatting
         run: |
-          uv tool run --from clang-format==19.1.7 clang-format --version | grep -Fq "version 19.1.7"
+          cf_ver="$(uv tool run --from clang-format==19.1.7 clang-format --version)"
+          grep -Fq "version 19.1.7" <<<"$cf_ver"
           mapfile -t files < <(find format runtime quant -type f \( -name '*.cu' -o -name '*.cuh' -o -name '*.cpp' -o -name '*.h' \) ! -path '*/target/*')
           test "${#files[@]}" -gt 0
           uv tool run --from clang-format==19.1.7 clang-format --dry-run --Werror "${files[@]}"
@@ -422,6 +445,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $deps -notmatch "(?i)kernel32\.dll") { throw "dumpbin /dependents failed" }
           Write-Host $deps
           if ($deps -match "(?i)vcruntime140|msvcp140") { throw "unexpected VC++ Redistributable dependency (expected static CRT)" }
+      - name: Verify install.ps1 offline Windows installer and atomic rollback
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/tests/test_install_ps1.ps1
 
   rust-windows-cuda:
     name: rust-windows-cuda (windows-2022, CUDA 12.8.1 + MSVC build, C++ tests & DLL-free smoke, 0-GPU)
@@ -523,6 +549,85 @@ jobs:
           NVCC_JOBS: "4"
         run: cargo test --locked --release -p erallm-cuda --features cuda --lib
 
+  rust-linux-cuda:
+    name: rust-linux-cuda (ubuntu-24.04, CUDA 12.8.1 + g++ build, C++ tests & ELF smoke, 0-GPU)
+    needs: [changes, hygiene]
+    if: always() && needs.hygiene.result == 'success' && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.cxx == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.98.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-linux-cuda-24.04
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cache minimal CUDA 12.8.1 Linux redist toolkit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cuda-v12.8
+          key: linux-cuda-12.8.1-redist-v1
+      - name: Provision CUDA 12.8.1 Linux redist toolkit
+        run: bash scripts/setup_linux_cuda.sh "${RUNNER_TEMP}/cuda-v12.8"
+      - name: Build erallm with --features cuda (NVCC + g++, sm_89) and run 0-GPU C++ CPU tests
+        env:
+          CUDA_ARCH: sm_89
+          NVCC_JOBS: "4"
+        run: |
+          mkdir -p target/ref_audit
+          g++ -std=c++17 -O2 -Wall -Wextra \
+            -Iruntime/crates/erallm-cuda/csrc/include \
+            -Iruntime/crates/erallm-cuda/csrc/src \
+            -Iruntime/crates/erallm-cuda/csrc/tests \
+            runtime/crates/erallm-cuda/csrc/tests/test_cpu_components.cpp \
+            -o target/ref_audit/test_cpu_components
+          ./target/ref_audit/test_cpu_components
+          cargo build --locked --release -p erallm --features cuda --bin erallm
+      - name: Verify ELF linkage (static cudart, $ORIGIN RPATH, isolated runtime dir smoke)
+        run: |
+          dyn="$(readelf -d target/release/erallm)"
+          echo "$dyn"
+          if grep -Fq "libcudart.so" <<<"$dyn"; then
+            echo "::error::unexpected dynamic libcudart.so dependency (expected libcudart_static.a)"
+            exit 1
+          fi
+          if ! grep -Fq "libcublas.so.12" <<<"$dyn"; then
+            echo "::error::expected libcublas.so.12 in ELF NEEDED entries"
+            exit 1
+          fi
+          if ! grep -Fq "\$ORIGIN:\$ORIGIN/lib" <<<"$dyn"; then
+            echo "::error::expected \$ORIGIN:\$ORIGIN/lib RPATH in target/release/erallm"
+            exit 1
+          fi
+          iso="${RUNNER_TEMP}/erallm-linux-cuda-iso"
+          rm -rf "$iso"
+          mkdir -p "$iso/lib"
+          cp target/release/erallm "$iso/erallm"
+          cp -L "${CUDA_HOME}/lib64/libcublas.so.12" "${CUDA_HOME}/lib64/libcublasLt.so.12" "$iso/lib/"
+          ldd_out="$(env -u LD_LIBRARY_PATH ldd "$iso/erallm")"
+          echo "$ldd_out"
+          if grep -Fq "not found" <<<"$ldd_out"; then
+            echo "::error::unresolved shared library in isolated erallm directory"
+            exit 1
+          fi
+          if ! grep -Fq "${iso}/lib/libcublas.so.12" <<<"$ldd_out"; then
+            echo "::error::libcublas.so.12 did not resolve from isolated \$ORIGIN/lib directory"
+            exit 1
+          fi
+          env -u LD_LIBRARY_PATH "$iso/erallm" --version
+          env -u LD_LIBRARY_PATH "$iso/erallm" check format/vectors/minimal_checkpoint --json
+          env -u LD_LIBRARY_PATH "$iso/erallm" bench --backend mock --prompt-len 8 --gen-len 4 --reps 1 --json
+          rm -rf "$iso"
+      - name: Run 0-GPU erallm-cuda unit tests linked against liberallm_cuda.a
+        env:
+          CUDA_ARCH: sm_89
+          NVCC_JOBS: "4"
+        run: LD_LIBRARY_PATH="${CUDA_HOME}/lib64" cargo test --locked --release -p erallm-cuda --features cuda --lib
+
   ci-summary:
     name: ci-summary
     if: always()
@@ -537,6 +642,7 @@ jobs:
       - rust-macos
       - rust-windows
       - rust-windows-cuda
+      - rust-linux-cuda
       - python
       - python-torch
       - cxx-format
@@ -556,6 +662,7 @@ jobs:
           RES_RUST_MACOS: ${{ needs.rust-macos.result }}
           RES_RUST_WINDOWS: ${{ needs.rust-windows.result }}
           RES_RUST_WINDOWS_CUDA: ${{ needs.rust-windows-cuda.result }}
+          RES_RUST_LINUX_CUDA: ${{ needs.rust-linux-cuda.result }}
           RES_PYTHON: ${{ needs.python.result }}
           RES_PYTHON_TORCH: ${{ needs.python-torch.result }}
           RES_CXX_FMT: ${{ needs.cxx-format.result }}
@@ -582,7 +689,7 @@ jobs:
             fi
           done
           if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
-            NEED_RUST="true"; NEED_PYTHON="true"; NEED_CXX="true"; NEED_CONF="true"; NEED_WIN_CUDA="true"
+            NEED_RUST="true"; NEED_PYTHON="true"; NEED_CXX="true"; NEED_CONF="true"; NEED_CUDA="true"
           else
             [ "${CHG_RUST:-}" = "false" ] && NEED_RUST="false" || NEED_RUST="true"
             [ "${CHG_PYTHON:-}" = "false" ] && NEED_PYTHON="false" || NEED_PYTHON="true"
@@ -593,9 +700,9 @@ jobs:
               NEED_CONF="false"
             fi
             if [ "$NEED_RUST" = "true" ] || [ "$NEED_CXX" = "true" ]; then
-              NEED_WIN_CUDA="true"
+              NEED_CUDA="true"
             else
-              NEED_WIN_CUDA="false"
+              NEED_CUDA="false"
             fi
           fi
           require_job rust-lint "$RES_RUST_LINT" "$NEED_RUST"
@@ -604,7 +711,8 @@ jobs:
           require_job rust-test "$RES_RUST_TEST" "$NEED_RUST"
           require_job rust-macos "$RES_RUST_MACOS" "$NEED_RUST"
           require_job rust-windows "$RES_RUST_WINDOWS" "$NEED_RUST"
-          require_job rust-windows-cuda "$RES_RUST_WINDOWS_CUDA" "$NEED_WIN_CUDA"
+          require_job rust-windows-cuda "$RES_RUST_WINDOWS_CUDA" "$NEED_CUDA"
+          require_job rust-linux-cuda "$RES_RUST_LINUX_CUDA" "$NEED_CUDA"
           require_job python "$RES_PYTHON" "$NEED_PYTHON"
           require_job python-torch "$RES_PYTHON_TORCH" "$NEED_PYTHON"
           require_job cxx-format "$RES_CXX_FMT" "$NEED_CXX"
