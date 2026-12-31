@@ -299,8 +299,16 @@ cleanup() {
       dest="${backup_dests[$i]}"
       bak="${backup_paths[$i]}"
       mut="${item_mutated[$i]}"
-      if [[ -n "$bak" && -e "$bak" ]]; then
-        if [[ "$bak" -ef "$dest" ]]; then
+      if [[ -n "$bak" && ( -L "$bak" || -e "$bak" ) ]]; then
+        if [[ -L "$bak" ]]; then
+          if [[ "$mut" -eq 1 ]]; then
+            if ! mv -f "$bak" "$dest" 2>/dev/null; then
+              echo "error: failed to restore '${dest}'; original backup preserved at '${bak}'" >&2
+            fi
+          else
+            rm -f "$bak" 2>/dev/null || true
+          fi
+        elif [[ "$bak" -ef "$dest" ]]; then
           rm -f "$bak" 2>/dev/null || true
         elif [[ "$mut" -eq 1 ]]; then
           if ! mv -f "$bak" "$dest" 2>/dev/null; then
@@ -410,9 +418,13 @@ if ! "${verify_dir}/erallm" --version >/dev/null 2>"${stage_dir}/verify.err"; th
   exit 1
 fi
 
-# Phase 1: stage ALL replacement files onto the destination filesystem before touching any live file.
+# Phase 1: refuse directory targets and stage ALL replacement files before touching live files.
 for i in "${!install_srcs[@]}"; do
   dest="${install_dests[$i]}"
+  if [[ -d "$dest" ]]; then
+    echo "error: destination '${dest}' is a directory; refusing to overwrite" >&2
+    exit 1
+  fi
   new_path="${dest}.new.${run_ts}.$$.${stage_seq}"
   install_news+=("$new_path")
   staged_new+=("$new_path")
@@ -437,7 +449,10 @@ done
 for i in "${!install_dests[@]}"; do
   dest="${install_dests[$i]}"
   bak_path=""
-  if [[ -e "$dest" ]]; then
+  if [[ -L "$dest" ]]; then
+    bak_path="${backup_dir}/${i}-$(basename "$dest")"
+    ln -s "$(readlink "$dest")" "$bak_path"
+  elif [[ -e "$dest" ]]; then
     bak_path="${backup_dir}/${i}-$(basename "$dest")"
     ln "$dest" "$bak_path" 2>/dev/null || cp -p "$dest" "$bak_path"
   fi

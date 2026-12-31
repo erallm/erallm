@@ -659,7 +659,8 @@ def check_privacy_and_policy(root: Path) -> Report:
         + r"tra\s+R\d+|Rou"
         + r"nd\s+\d+\s+\[P\d+|rou"
         + r"nd[ _-]*\d+[ _-]+(?:adversarial[ _-]+)?(?:review|regressions?)"
-        + r"|r\d+(?:[_-]r\d+)*[ _-]+(?:review|regressions?))(?![A-Za-z0-9])",
+        + r"|r\d+(?:[_-]r\d+)*[ _-]+(?:review|regressions?)"
+        + r"|r\d+[ _-]+(?:blocker|major|medium|high|minor)\d*)(?![A-Za-z0-9])",
         re.IGNORECASE,
     )
     source_exts = {".rs", ".py", ".h", ".c", ".cpp", ".cu", ".cuh"}

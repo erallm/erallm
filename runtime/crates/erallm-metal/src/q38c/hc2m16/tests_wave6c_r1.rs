@@ -230,7 +230,7 @@ fn r1_m4_spec_mode_resolves_before_ready_and_the_lease() {
 }
 
 #[test]
-fn r1_minor_m1_tail_merged_widest_chunk_reaches_the_pf_path() {
+fn tail_merged_widest_chunk_reaches_the_pf_path() {
     let at = |rows| open_check_at(true, Q4, rows, lookup(&[]), None);
     for c in 1..=6 {
         let e = at((c, 0)).unwrap_err();

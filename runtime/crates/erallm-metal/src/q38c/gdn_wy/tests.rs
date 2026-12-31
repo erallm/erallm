@@ -728,9 +728,9 @@ fn ieee754_f16_and_exact_decay_and_overflow_cpu_regressions() {
         cs_in: vec![0.0; 3 * ch],
         s_init: vec![0.0; hv * dv * dk],
     };
-    assert_pipe_matches_baseline(&ov_case, 2e-3, "blocker2_2tok_v32768_cpu");
+    assert_pipe_matches_baseline(&ov_case, 2e-3, "overflow_2tok_v32768_cpu");
 
-    // R2 Blocker 1 CPU regression: same fixture with cw=2 -> post-conv v = 65536 > FP16 max before u_out / v_sc.
+    // Post-conv v = 65536 > FP16 max before u_out / v_sc (cw=2 on same two-token fixture).
     let two = f32_to_bf16_trunc(2.0);
     let cw2 = ov_case
         .cw
@@ -738,9 +738,9 @@ fn ieee754_f16_and_exact_decay_and_overflow_cpu_regressions() {
         .map(|&w| if w == 0 { 0 } else { two })
         .collect();
     let ov2 = GdnCase { cw: cw2, ..ov_case };
-    assert_pipe_matches_baseline(&ov2, 2e-3, "r2_blocker1_cw2_v65536_cpu");
+    assert_pipe_matches_baseline(&ov2, 2e-3, "postconv_cw2_v65536_cpu");
 
-    // R2 Major 3 CPU regression: mc=1, lg=-18 (exp(-18) < FP16 min subnormal), beta=1, unit key e_0, V=0,
+    // Subnormal W decay: mc=1, lg=-18 (exp(-18) < FP16 min subnormal), beta=1, unit key e_0, V=0,
     // S_init=32768 along e_0 -> the decayed 32768*exp(-18) = 4.99e-4 must be removed (baseline residual ~0).
     let mut wd_proj = vec![0.0f32; gproj];
     wd_proj[key] = 1.0;
@@ -767,7 +767,7 @@ fn ieee754_f16_and_exact_decay_and_overflow_cpu_regressions() {
         .fold(0.0f32, |m, (&g, &r)| m.max((g - r).abs()));
     assert!(
         s_ref[0].abs() < 1e-6 && s_got[0].abs() < 1e-6 && worst < 1e-6,
-        "R2 Major3 W decay retained: got={:e} ref={:e} worst={worst:e}",
+        "subnormal W decay retained: got={:e} ref={:e} worst={worst:e}",
         s_got[0],
         s_ref[0]
     );

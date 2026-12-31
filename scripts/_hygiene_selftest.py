@@ -271,7 +271,15 @@ def run_hygiene_self_test(root: Path) -> int:
     if not check_privacy_and_policy(rev_rs_abbr).errors:
         failures.append("rev_rs_abbr_bad: expected abbreviated rN_regressions violation in Rust")
 
-    total = 28 + len(line_cases) + len(fs_cases)
+    rev_rs_sev = pad_py(base / "rev_rs_sev_bad")
+    w(
+        rev_rs_sev / "runtime/crates/erallm/src/s.rs",
+        "// " + "R2 " + "Blocker 1 CPU regression\n",
+    )
+    if not check_privacy_and_policy(rev_rs_sev).errors:
+        failures.append("rev_rs_sev_bad: expected explicit review severity label violation in Rust")
+
+    total = 29 + len(line_cases) + len(fs_cases)
     shutil.rmtree(base)
     for f in failures:
         print(f"  FAIL: {f}")

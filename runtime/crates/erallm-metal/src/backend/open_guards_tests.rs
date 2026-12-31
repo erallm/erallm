@@ -606,7 +606,7 @@ fn r5_b1_m1_mix_store_preflight_validates_files_signs_and_head_shadowing() {
             })
         }
         assert!(validate_effective_lm_head(&base_store, &[], v, d, "base", store_desc).is_ok());
-        // R5 BLOCKER: F16 lm_head.scales inside mix signs.safetensors MUST be rejected!
+        // F16 lm_head.scales inside mix signs.safetensors MUST be rejected.
         assert!(
             validate_effective_lm_head(&base_store, &[&mix_store], v, d, "mix", store_desc)
                 .is_err()

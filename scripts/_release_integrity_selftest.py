@@ -97,6 +97,40 @@ def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_
         c["surface"] == "github-release-receipts" and not c["ok"] for c in fail_arch_rec["checks"]
     ), fail_arch_rec["checks"]
 
+    # Unrelated historical eval/published/metrics.json link at another SHA MUST NOT break valid receipts,
+    # whereas pinning one of the declared CUDA/Metal receipts to a different SHA MUST fail.
+    def _with_historical_metrics(url: str, timeout: float) -> tuple[int, str]:
+        st, body = ok_040(url, timeout)
+        if "/releases/tags/" in url:
+            payload = json.loads(body)
+            payload["body"] = (
+                "[Measured baseline](https://github.com/erallm/erallm/blob/"
+                + "1" * 40
+                + "/eval/published/metrics.json)\n\n"
+                + payload["body"]
+            )
+            return st, json.dumps(payload)
+        return st, body
+
+    hist_ok = verify_live_release("0.4.0", fetch_fn=_with_historical_metrics)
+    assert hist_ok["ok"] is True, hist_ok["checks"]
+
+    def _mixed_cuda_pin(url: str, timeout: float) -> tuple[int, str]:
+        st, body = ok_040(url, timeout)
+        if "/releases/tags/" in url:
+            payload = json.loads(body)
+            payload["body"] = payload["body"].replace(
+                f"{'b' * 40}/eval/published/results/v0.4.0-cuda.json",
+                f"{'d' * 40}/eval/published/results/v0.4.0-cuda.json",
+            )
+            return st, json.dumps(payload)
+        return st, body
+
+    mixed_fail = verify_live_release("0.4.0", fetch_fn=_mixed_cuda_pin)
+    assert mixed_fail["ok"] is False and any(
+        c["surface"] == "github-release-receipts" and not c["ok"] for c in mixed_fail["checks"]
+    ), mixed_fail["checks"]
+
     # ADR-0005 / ADR-0007 device gate receipt verifier & version-derived surface matrix.
     with tempfile.TemporaryDirectory() as td:
         groot = Path(td)

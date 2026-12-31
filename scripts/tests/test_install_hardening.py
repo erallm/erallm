@@ -367,3 +367,100 @@ def test_website_separates_benchmark_revision_from_release_version_and_platforms
         else:
             assert "Linux x86_64 CUDA 12/nocuda" not in rendered["next"]
             assert "Linux nocuda" in rendered["next"]
+
+
+def test_install_sh_preserves_symlinks_on_sigterm(tmp_path: Path) -> None:
+    rel = tmp_path / "rel-symlink"
+    home = tmp_path / "home"
+    home.mkdir()
+    dist_tests._seed_release_dir(rel)
+    real_mv = shutil.which("mv")
+    real_ln = shutil.which("ln")
+    assert real_mv and real_ln
+
+    for physical_ln in (False, True):
+        dest = tmp_path / f"dest-sym-{int(physical_ln)}"
+        _seed_prior_cuda_install(dest)
+        # Replace both erallm and companion libcublas.so.12 with relative symlinks.
+        (dest / "erallm").rename(dest / "erallm.prior")
+        (dest / "erallm").symlink_to("erallm.prior")
+        (dest / "lib/libcublas.so.12").rename(dest / "lib/libcublas.prior")
+        (dest / "lib/libcublas.so.12").symlink_to("libcublas.prior")
+
+        shim = tmp_path / f"shim-sym-{int(physical_ln)}"
+        shim.mkdir()
+        if physical_ln:
+            ln_shim = shim / "ln"
+            ln_shim.write_text(
+                f'#!/usr/bin/env bash\nfor a in "$@"; do\n  if [[ "$a" == "-s" ]]; then exec "{real_ln}" "$@"; fi\ndone\nexec "{real_ln}" -P "$@"\n',
+                encoding="utf-8",
+            )
+            ln_shim.chmod(0o755)
+        mv_shim = shim / "mv"
+        mv_shim.write_text(
+            f'#!/usr/bin/env bash\n"{real_mv}" "$@" || exit $?\ncase "$*" in *"erallm.new."*) kill -TERM "$PPID" ;; esac\n',
+            encoding="utf-8",
+        )
+        mv_shim.chmod(0o755)
+
+        r = dist_tests._run_install_sh(
+            [
+                "--os",
+                "Linux",
+                "--arch",
+                "x86_64",
+                "--version",
+                "0.4.0",
+                "--cuda",
+                "--local-dir",
+                str(rel),
+                "--install-dir",
+                str(dest),
+                "--no-modify-path",
+            ],
+            home=home,
+            extra_env={"PATH": f"{shim}:{os.environ.get('PATH', '/usr/bin:/bin')}"},
+        )
+        assert r.returncode != 0
+        assert (dest / "erallm").is_symlink()
+        assert os.readlink(dest / "erallm") == "erallm.prior"
+        assert "prior" in subprocess.check_output([str(dest / "erallm"), "--version"], text=True)
+        assert (dest / "lib/libcublas.so.12").is_symlink()
+        assert os.readlink(dest / "lib/libcublas.so.12") == "libcublas.prior"
+        assert (dest / "lib/libcublas.so.12").read_bytes() == b"PRIOR_CUBLAS\n"
+        assert not list(dest.glob(".erallm-backup-*")), list(dest.glob(".erallm-backup-*"))
+
+    # Dangling symlink at live destination is also preserved intact on SIGTERM.
+    dest_dang = tmp_path / "dest-dangling"
+    _seed_prior_cuda_install(dest_dang)
+    (dest_dang / "erallm").unlink()
+    (dest_dang / "erallm").symlink_to("missing-target")
+    shim_d = tmp_path / "shim-dang"
+    shim_d.mkdir()
+    mv_d = shim_d / "mv"
+    mv_d.write_text(
+        f'#!/usr/bin/env bash\n"{real_mv}" "$@" || exit $?\ncase "$*" in *"erallm.new."*) kill -TERM "$PPID" ;; esac\n',
+        encoding="utf-8",
+    )
+    mv_d.chmod(0o755)
+    r_d = dist_tests._run_install_sh(
+        [
+            "--os",
+            "Linux",
+            "--arch",
+            "x86_64",
+            "--version",
+            "0.4.0",
+            "--cuda",
+            "--local-dir",
+            str(rel),
+            "--install-dir",
+            str(dest_dang),
+            "--no-modify-path",
+        ],
+        home=home,
+        extra_env={"PATH": f"{shim_d}:{os.environ.get('PATH', '/usr/bin:/bin')}"},
+    )
+    assert r_d.returncode != 0
+    assert (dest_dang / "erallm").is_symlink()
+    assert os.readlink(dest_dang / "erallm") == "missing-target"

@@ -119,16 +119,16 @@ inline bool run_exact_regression(const Inputs& in, const char* name) {
 inline bool gdn_chunk_edge_regressions() {
   SplitMix64 rng(9001ULL);
   bool ok = true;
-  {  // R1-B1: S=0, K=0, beta=0.5, V=131072 on the last token -> FP16 U overflow (inf * 0 = NaN) unguarded
+  {  // S=0, K=0, beta=0.5, V=131072 on the last token -> FP16 U overflow (inf * 0 = NaN) unguarded
     Inputs in(70u, 1u, 1u, 64u, 64u);
     in.randomize(rng, 0.3f, 0.999f);
     std::fill(in.K.begin(), in.K.end(), 0.0f);
     std::fill(in.B.begin(), in.B.end(), 0.5f);
     std::fill(in.S0.begin(), in.S0.end(), 0.0f);
     std::fill(in.V.end() - in.DV, in.V.end(), 131072.0f);
-    ok = run_exact_regression(in, "R1-B1 V=131072 last token") && ok;
+    ok = run_exact_regression(in, "fp16-u-overflow V=131072 last token") && ok;
   }
-  {  // R1-M2: S[0,0]=32776 (> kMaxOp=64) -> fallback exact 0 (raw FP16 leaves residual 8)
+  {  // S[0,0]=32776 (> kMaxOp=64) -> fallback exact 0 (raw FP16 leaves residual 8)
     Inputs in(128u, 1u, 1u, 64u, 64u);
     in.randomize(rng, 0.3f, 0.999f);
     std::fill(in.K.begin(), in.K.end(), 0.0f);
@@ -138,18 +138,18 @@ inline bool gdn_chunk_edge_regressions() {
     in.S0[0] = 32776.0f;
     in.K[0] = 1.0f;
     in.B[0] = 1.0f;
-    ok = run_exact_regression(in, "R1-M2 S=32776 e0 erase") && ok;
+    ok = run_exact_regression(in, "large-state S=32776 e0 erase") && ok;
   }
-  {  // R1-m5: exact g=0 reset lost through log(1e-30) floor unguarded
+  {  // exact g=0 reset lost through log(1e-30) floor unguarded
     Inputs in(96u, 1u, 1u, 64u, 64u);
     in.randomize(rng, 0.3f, 0.999f);
     std::fill(in.K.begin(), in.K.end(), 0.0f);
     std::fill(in.G.begin(), in.G.end(), 1.0f);
     std::fill(in.S0.begin(), in.S0.end(), 1.0f);
     in.G[0] = 0.0f;
-    ok = run_exact_regression(in, "R1-m5 g=0 reset") && ok;
+    ok = run_exact_regression(in, "exact-zero g=0 reset") && ok;
   }
-  {  // R1-m6 + R3-m2 + R3-m3 + R4-m: 6- and 8-token tails; assert positive target-tail obs and kf <= 1.
+  {  // 6- and 8-token tails; assert positive target-tail obs and kf <= 1.
     const float tail8[8] = {
         std::exp(-16.0f), 1.0f, 1.0f - 0x1p-21f, 1.0f, 1.0f - 0x1p-21f, 1.0f, 1.0f, 1.0f};
     for (uint32_t tlen : {6u, 8u}) {
@@ -167,16 +167,16 @@ inline bool gdn_chunk_edge_regressions() {
       const bool le1 = (obs > 0u) && (actual_kf <= 1.0f);
       const bool leg_gt1 = (leg_obs > 0u) && (legacy_kf > 1.0f);
       float ey = 0.0f, es = 0.0f;
-      const bool par = compare_finite(y, y_ref, 1e-4f, "R3-m2", &ey) &&
-                       compare_finite(s, s_ref, 1e-4f, "R3-m2", &es);
+      const bool par = compare_finite(y, y_ref, 1e-4f, "tail-kf", &ey) &&
+                       compare_finite(s, s_ref, 1e-4f, "tail-kf", &es);
       std::printf(
-          "      R3-m2/m3 tail c_len=%u: tail obs=%u kf=%.9g (<=1 %d) | legacy kf=%.9g (>1 %d)"
+          "      tail-kf c_len=%u: tail obs=%u kf=%.9g (<=1 %d) | legacy kf=%.9g (>1 %d)"
           " | fb=%u Y=%.3e S=%.3e\n",
           tlen, obs, actual_kf, le1 ? 1 : 0, legacy_kf, leg_gt1 ? 1 : 0, fb, ey, es);
       ok = le1 && leg_gt1 && par && (fb == 0u) && ok;
     }
   }
-  {  // R2-B1..R5-B1 targeted adversarial regressions (compact zero-init helper)
+  {  // Targeted numerical edge regressions (compact zero-init helper)
     auto zero_in = [](uint32_t T, float g = 1.0f, float b = 0.0f) {
       Inputs in(T, 1u, 1u, 64u, 64u);
       std::fill(in.Q.begin(), in.Q.end(), 0.0f);
@@ -189,7 +189,7 @@ inline bool gdn_chunk_edge_regressions() {
     };
     const float F = std::numeric_limits<float>::max();
     const float inv_s2 = 1.0f / std::sqrt(2.0f);
-    {  // R2-B1: FLT_MAX rows 6..9 = [F,F,F,-F], keys=0.5 -> 8-group prod tree avoids overflow & fma(0,-inf,0) NaN.
+    {  // FLT_MAX rows 6..9 = [F,F,F,-F], keys=0.5 -> 8-group prod tree avoids overflow & fma(0,-inf,0) NaN.
       Inputs in = zero_in(64u, 1.0f, 0.5f);
       in.S0[6u * in.DV] = F;
       in.S0[7u * in.DV] = F;
@@ -206,14 +206,14 @@ inline bool gdn_chunk_edge_regressions() {
       cpu_ref_gdn_prefill_stateful_fp32(in.Q.data(), in.K.data(), in.V.data(), in.G.data(),
                                         in.B.data(), s_ser.data(), y_ser.data(), in.T, in.HK, in.HV,
                                         in.DK, in.DV);
-      const bool exact =
-          compare_finite(y, y_ref, 0.0f, "R2-B1") && compare_finite(s, s_ref, 0.0f, "R2-B1");
-      const bool ser_bad = !compare_finite(s_ser, s_ref, 0.0f, "R2-B1-serial", nullptr, true);
-      std::printf("      R2-B1 FLT_MAX 8-group tree: fb=%u exact=%d (serial NaN=%d)\n", fb,
-                  exact ? 1 : 0, ser_bad ? 1 : 0);
+      const bool exact = compare_finite(y, y_ref, 0.0f, "fltmax-tree") &&
+                         compare_finite(s, s_ref, 0.0f, "fltmax-tree");
+      const bool ser_bad = !compare_finite(s_ser, s_ref, 0.0f, "fltmax-serial", nullptr, true);
+      std::printf("      fltmax 8-group tree: fb=%u exact=%d (serial NaN=%d)\n", fb, exact ? 1 : 0,
+                  ser_bad ? 1 : 0);
       ok = exact && ser_bad && fb > 0u && ok;
     }
-    {  // R2-M2: V_new=-127.96875 -> Ozaki-2 splits exactly (-128 + 1/32), preserving S=1/32, Y=1/256.
+    {  // V_new=-127.96875 -> Ozaki-2 splits exactly (-128 + 1/32), preserving S=1/32, Y=1/256.
       Inputs in = zero_in(64u);
       in.S0[0u] = 128.0f;
       in.K[63u * in.DK] = 1.0f;
@@ -224,16 +224,18 @@ inline bool gdn_chunk_edge_regressions() {
       in.reference(s_ref, y_ref);
       const uint32_t fb = in.chunked(s, y, MmaQuant::kOzaki2, true);
       in.chunked(s_bad, y_bad, MmaQuant::kFp16Raw, false);
-      const bool exact = compare_finite(y, y_ref, 0.0f, "R2-M2") &&
-                         compare_finite(s, s_ref, 0.0f, "R2-M2") && (s[0u] == 1.0f / 32.0f) &&
-                         (y[63u * in.DV] == 1.0f / 256.0f);
-      const bool raw_fails = !compare_finite(s_bad, s_ref, 2e-3f, "R2-M2-raw", nullptr, true);
+      const bool exact = compare_finite(y, y_ref, 0.0f, "ozaki2-split") &&
+                         compare_finite(s, s_ref, 0.0f, "ozaki2-split") &&
+                         (s[0u] == 1.0f / 32.0f) && (y[63u * in.DV] == 1.0f / 256.0f);
+      const bool raw_fails =
+          !compare_finite(s_bad, s_ref, 2e-3f, "ozaki2-split-raw", nullptr, true);
       std::printf(
-          "      R2-M2 V_new=-127.96875: fb=%u exact=%d S=%.6g Y=%.6g | raw-fp16 S=%.6g fails=%d\n",
+          "      ozaki2-split V_new=-127.96875: fb=%u exact=%d S=%.6g Y=%.6g | raw-fp16 S=%.6g "
+          "fails=%d\n",
           fb, exact ? 1 : 0, s[0u], y[63u * in.DV], s_bad[0u], raw_fails ? 1 : 0);
       ok = exact && raw_fails && ok;
     }
-    {  // R3-M1: V=64 (inside kMaxOp) & V=256 (fallback) with k=[1/sqrt(2),1/sqrt(2)] vs raw-fp16 >2e-3 fail.
+    {  // V=64 (inside kMaxOp) & V=256 (fallback) with k=[1/sqrt(2),1/sqrt(2)] vs raw-fp16 >2e-3 fail.
       for (float vv : {64.0f, 256.0f}) {
         Inputs in = zero_in(64u);
         in.K[63u * in.DK] = inv_s2;
@@ -245,18 +247,19 @@ inline bool gdn_chunk_edge_regressions() {
         const uint32_t fb = in.chunked(s, y, MmaQuant::kOzaki2, true);
         in.chunked(s_raw, y_raw, MmaQuant::kFp16Raw, false);
         float es = 0.0f, ey = 0.0f, es_raw = 0.0f;
-        const bool par = compare_finite(y, y_ref, 1e-4f, "R3-M1", &ey) &&
-                         compare_finite(s, s_ref, 1e-4f, "R3-M1", &es);
-        const bool raw_fails = !compare_finite(s_raw, s_ref, 2e-3f, "R3-M1-raw", &es_raw, true);
+        const bool par = compare_finite(y, y_ref, 1e-4f, "ozaki2-diagk", &ey) &&
+                         compare_finite(s, s_ref, 1e-4f, "ozaki2-diagk", &es);
+        const bool raw_fails =
+            !compare_finite(s_raw, s_ref, 2e-3f, "ozaki2-diagk-raw", &es_raw, true);
         const bool fb_ok = (vv <= kMaxOp) ? (fb == 0u) : (fb > 0u && es == 0.0f);
         std::printf(
-            "      R3-M1 V=%.0f k=1/sqrt(2): Ozaki2 fb=%u err_S=%.3e | raw-fp16 err=%.3e "
+            "      ozaki2-diagk V=%.0f k=1/sqrt(2): Ozaki2 fb=%u err_S=%.3e | raw-fp16 err=%.3e "
             "fails=%d\n",
             vv, fb, es, es_raw, raw_fails ? 1 : 0);
         ok = par && raw_fails && fb_ok && ok;
       }
     }
-    {  // R4-B1 + R7-B1: FP32 decay rounding S0=2050 & FP32 log-prefix absorption (G[0..31]=2^-98, G[33..63]=1-2^-13+2^-18).
+    {  // FP32 decay rounding S0=2050 & FP32 log-prefix absorption (G[0..31]=2^-98, G[33..63]=1-2^-13+2^-18).
       Inputs in = zero_in(64u, 1.0f - 0x1p-24f);
       in.S0[0u] = 2050.0f;
       std::vector<float> s_ref, y_ref, s, y, s_bad, y_bad;
@@ -264,10 +267,10 @@ inline bool gdn_chunk_edge_regressions() {
       const uint32_t fb = in.chunked(s, y, MmaQuant::kOzaki2, true);
       in.chunked(s_bad, y_bad, MmaQuant::kOzaki2, false);
       float e_bad = 0.0f, ey7 = 0.0f, es7 = 0.0f, e7_leg = 0.0f;
-      const bool exact =
-          compare_finite(y, y_ref, 0.0f, "R4-B1") && compare_finite(s, s_ref, 0.0f, "R4-B1");
-      const bool bad_fails = !compare_finite(s_bad, s_ref, 2e-3f, "R4-B1-bad", &e_bad, true);
-      std::printf("      R4-B1 decay S0=2050: fb=%u exact=%d | unguarded err=%.6g fails=%d\n", fb,
+      const bool exact = compare_finite(y, y_ref, 0.0f, "decay-s2050") &&
+                         compare_finite(s, s_ref, 0.0f, "decay-s2050");
+      const bool bad_fails = !compare_finite(s_bad, s_ref, 2e-3f, "decay-s2050-bad", &e_bad, true);
+      std::printf("      decay S0=2050: fb=%u exact=%d | unguarded err=%.6g fails=%d\n", fb,
                   exact ? 1 : 0, e_bad, bad_fails ? 1 : 0);
       ok = exact && bad_fails && (fb > 0u) && ok;
       Inputs in7 = zero_in(65u, 1.0f);
@@ -280,15 +283,13 @@ inline bool gdn_chunk_edge_regressions() {
       in7.reference(s_ref, y_ref);
       const uint32_t fb7 = in7.chunked(s, y, MmaQuant::kOzaki2, true);
       (void)in7.chunked(s_bad, y_bad, MmaQuant::kOzaki2, true, nullptr, false, nullptr, 2);
-      const bool ok7 = compare_finite(y, y_ref, 1e-5f, "R7-B1", &ey7) &&
-                       compare_finite(s, s_ref, 1e-5f, "R7-B1", &es7);
-      const bool leg7_fails = !compare_finite(y_bad, y_ref, 2e-3f, "R7-B1-f32gc", &e7_leg, true);
-      std::printf(
-          "      R7-B1 FP64 gcum: fb=%u err_Y=%.3e err_S=%.3e | legacy-f32gc err=%.6g fails=%d\n",
-          fb7, ey7, es7, e7_leg, leg7_fails ? 1 : 0);
+      const bool ok7 = compare_finite(y, y_ref, 1e-5f, "fp64-gcum", &ey7) &&
+                       compare_finite(s, s_ref, 1e-5f, "fp64-gcum", &es7);
+      const bool leg7_fails = !compare_finite(y_bad, y_ref, 2e-3f, "fp64-gcum-f32", &e7_leg, true);
+      std::printf("      fp64-gcum: fb=%u err_Y=%.3e err_S=%.3e | legacy-f32gc err=%.6g fails=%d\n",
+                  fb7, ey7, es7, e7_leg, leg7_fails ? 1 : 0);
       ok = ok7 && leg7_fails && (fb7 == 0u) && ok;
-      for (float dv :
-           {-0x1p-17f, 0x1p-17f}) {  // R8-B1: T=2048 G=1 S0=-48 per-token FP32 FMA rounding
+      for (float dv : {-0x1p-17f, 0x1p-17f}) {  // T=2048 G=1 S0=-48 per-token FP32 FMA rounding
         Inputs in8 = zero_in(2048u, 1.0f, 0x1p-13f);
         in8.S0[0u] = -48.0f;
         for (uint32_t t = 0u; t < 2048u; ++t) {
@@ -300,13 +301,13 @@ inline bool gdn_chunk_edge_regressions() {
         (void)in8.chunked(s_bad, y_bad, MmaQuant::kOzaki2, false);
         float e8_bad = 0.0f;
         const bool ex8 =
-            compare_finite(y, y_ref, 0.0f, "R8-B1") && compare_finite(s, s_ref, 0.0f, "R8-B1");
-        const bool bad8 = !compare_finite(s_bad, s_ref, 2e-3f, "R8-B1-bad", &e8_bad, true);
-        std::printf("      R8-B1 G=1 FMA dv=%+.1e: fb=%u exact=%d | unguarded err=%.6g fails=%d\n",
-                    dv, fb8, ex8 ? 1 : 0, e8_bad, bad8 ? 1 : 0);
+            compare_finite(y, y_ref, 0.0f, "g1-fma") && compare_finite(s, s_ref, 0.0f, "g1-fma");
+        const bool bad8 = !compare_finite(s_bad, s_ref, 2e-3f, "g1-fma-bad", &e8_bad, true);
+        std::printf("      g1-fma dv=%+.1e: fb=%u exact=%d | unguarded err=%.6g fails=%d\n", dv,
+                    fb8, ex8 ? 1 : 0, e8_bad, bad8 ? 1 : 0);
         ok = ex8 && (dv < 0.0f || bad8) && (fb8 >= 32u) && ok;
       }
-      {  // R9-B1 (T=139264 = 68x2048 launches, U=2^-26 under FTZ) + R9-M1 (T=128 S0[0,0]=65 partial-tile rewind)
+      {  // T=139264 = 68x2048 launches (U=2^-26 under FTZ) + T=128 S0[0,0]=65 partial-tile rewind
         Inputs seg = zero_in(2048u, 1.0f, 0x1p-26f);
         for (uint32_t t = 0u; t < 2048u; ++t) {
           seg.Q[t * seg.DK] = 1.0f;
@@ -336,24 +337,24 @@ inline bool gdn_chunk_edge_regressions() {
                                           seg.HV, seg.DK, seg.DV);
         }
         float e9_naive = 0.0f;
-        const bool ex9 = compare_finite(y9_eng, y9_ref, 0.0f, "R9-B1") &&
-                         compare_finite(s9_eng, s9_ref, 0.0f, "R9-B1");
+        const bool ex9 = compare_finite(y9_eng, y9_ref, 0.0f, "single-launch-gate") &&
+                         compare_finite(s9_eng, s9_ref, 0.0f, "single-launch-gate");
         const bool naive_fails =
-            !compare_finite(s9_naive, s9_ref, 2e-3f, "R9-B1-naive", &e9_naive, true);
+            !compare_finite(s9_naive, s9_ref, 2e-3f, "single-launch-naive", &e9_naive, true);
         Inputs in9m = zero_in(128u, 1.0f);
         in9m.S0[0u] = 65.0f;
         in9m.reference(s_ref, y_ref);
         const uint32_t fb9m = in9m.chunked(s, y, MmaQuant::kOzaki2, true);
-        const bool ex9m = compare_finite(y, y_ref, 0.0f, "R9-M1") &&
-                          compare_finite(s, s_ref, 0.0f, "R9-M1") && (fb9m == 2u);
+        const bool ex9m = compare_finite(y, y_ref, 0.0f, "partial-rewind") &&
+                          compare_finite(s, s_ref, 0.0f, "partial-rewind") && (fb9m == 2u);
         std::printf(
-            "      R9-B1 T=139264 gate=%d exact=%d | naive err=%.6g fails=%d || R9-M1 partial "
-            "fb=%u exact=%d\n",
+            "      single-launch T=139264 gate=%d exact=%d | naive err=%.6g fails=%d || "
+            "partial-rewind fb=%u exact=%d\n",
             gate_ok ? 1 : 0, ex9 ? 1 : 0, e9_naive, naive_fails ? 1 : 0, fb9m, ex9m ? 1 : 0);
         ok = gate_ok && ex9 && naive_fails && ex9m && ok;
       }
     }
-    {  // R4-B2 + R5-B1 + R6-B1: T=65 lookahead catches non-contractive, large-Q, and FP32 rounding-midpoint tails.
+    {  // T=65 lookahead catches non-contractive, large-Q, and FP32 rounding-midpoint tails.
       Inputs in4 = zero_in(65u), in5 = zero_in(65u), in6 = zero_in(65u);
       in4.K[63u * in4.DK] = 1.0f;
       in4.B[63u] = 1.0f;
@@ -373,8 +374,9 @@ inline bool gdn_chunk_edge_regressions() {
       in6.B[64u] = 0.5f;
       in6.V[64u * in6.DV] = 16384.0f + 3.0f * 0x1p-9f;
       in6.Q[64u * in6.DK] = 8.0f;
-      const std::pair<const Inputs*, const char*> tails[3] = {
-          {&in4, "R4-B2"}, {&in5, "R5-B1"}, {&in6, "R6-B1"}};
+      const std::pair<const Inputs*, const char*> tails[3] = {{&in4, "lookahead-noncontractive"},
+                                                              {&in5, "lookahead-large-q"},
+                                                              {&in6, "lookahead-midpoint"}};
       for (const auto& tc : tails) {
         std::vector<float> s_ref, y_ref, s, y;
         tc.first->reference(s_ref, y_ref);
@@ -385,7 +387,7 @@ inline bool gdn_chunk_edge_regressions() {
                     exact ? 1 : 0, y[64u * tc.first->DV], s[0u]);
         ok = exact && (fb >= 4u) && ok;
       }
-      // R15-M1: FTZ MMA subnormal test: unguarded Ozaki-2 FTZ exact via scaled lo; guarded K[1]=2^-26 stays <= 2e-3.
+      // FTZ MMA subnormal test: unguarded Ozaki-2 FTZ exact via scaled lo; guarded K[1]=2^-26 stays <= 2e-3.
       Inputs in15 = zero_in(64u, 1.0f);
       in15.B[0u] = 1.0f;
       in15.V[0u] = 64.0f;
@@ -395,12 +397,12 @@ inline bool gdn_chunk_edge_regressions() {
       in15.reference(s15_ref, y15_ref);
       (void)in15.chunked(s15, y15, MmaQuant::kOzaki2Ftz, false);
       ok =
-          compare_finite(s15, s15_ref, 0.0f, "R15-M1-ftz") && (s15[in15.DV] == 0.0029296875f) && ok;
+          compare_finite(s15, s15_ref, 0.0f, "ozaki2-ftz") && (s15[in15.DV] == 0.0029296875f) && ok;
       in15.K[1u] = 0x1p-26f;
       in15.reference(s15_ref, y15_ref);
       (void)in15.chunked(s15, y15, MmaQuant::kOzaki2Ftz, true);
-      ok = compare_finite(s15, s15_ref, 2e-3f, "R15-M1-sublo") && ok;
-      // R16-M1 + R17-B1: Higham gamma_128 bound + zero-init MMA eliminates RZ drift on S=8.125 (T=1024).
+      ok = compare_finite(s15, s15_ref, 2e-3f, "ozaki2-sublo") && ok;
+      // Higham gamma_128 bound + zero-init MMA eliminates RZ drift on S=8.125 (T=1024).
       float ah[128], al[128], bh[128], bl[128];
       double ex16 = 0.0, na = 0.0, nb = 0.0;
       for (int i = 0; i < 128; ++i) {
@@ -422,8 +424,8 @@ inline bool gdn_chunk_edge_regressions() {
       in17.reference(s17_ref, y17_ref);
       const uint32_t fb17 = in17.chunked(s17, y17, MmaQuant::kOzaki2Rz, true);
       ok = (fb17 == 0u) && (fma_mma(1.0f, 64.0f, -0x1p-49f, true) == std::nextafter(64.0f, 0.0f)) &&
-           compare_finite(s17, s17_ref, 2e-4f, "R17-B1-rz") &&
-           compare_finite(y17, y17_ref, 2e-4f, "R17-B1-rz") && ok;
+           compare_finite(s17, s17_ref, 2e-4f, "ozaki2-rz") &&
+           compare_finite(y17, y17_ref, 2e-4f, "ozaki2-rz") && ok;
     }
   }
   return ok;
@@ -498,7 +500,7 @@ inline bool check_arena_chunk_scratch() {
       if (delta >= 64ull * 1024ull * 1024ull) return false;
     }
   }
-  // R12-M1: HV=65535 eligible; HV=65536 or HV%HK!=0 must reserve 0 WY scratch (matches dispatch cap).
+  // Dispatch cap: HV=65535 eligible; HV=65536 or HV%HK!=0 must reserve 0 WY scratch.
   erallm::PrefillArenaDims b65 = ad;
   b65.gdn_nk = 1u;
   b65.gdn_dk = 64u;

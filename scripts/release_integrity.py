@@ -593,18 +593,10 @@ def verify_live_release_device_receipts(
         linked.setdefault(m.group(2), set()).add(m.group(1))
     if manifest_rel not in linked:
         return False, f"{tag} stable release notes missing pinned link to `{manifest_rel}`"
-    all_shas = {sha for shas in linked.values() for sha in shas}
-    if len(all_shas) != 1:
-        return (
-            False,
-            f"{tag} release receipt links must pin a single 40-char commit SHA (found {len(all_shas)})",
-        )
-    receipt_sha = next(iter(all_shas))
-    if len({p for p in linked if p != manifest_rel}) < 2:
-        return (
-            False,
-            f"{tag} stable release notes must link both archived CUDA and Metal receipts at `{receipt_sha[:12]}`",
-        )
+    if len(linked[manifest_rel]) != 1:
+        n = len(linked[manifest_rel])
+        return False, f"{tag} release manifest `{manifest_rel}` must pin 1 SHA (found {n})"
+    receipt_sha = next(iter(linked[manifest_rel]))
 
     fetcher = fetch_bytes or _default_fetch_bytes
     _get = lambda url, accept: fetcher(url, _gh_headers(url, accept, token), timeout)  # noqa: E731
@@ -656,12 +648,17 @@ def verify_live_release_device_receipts(
         clean, path_err = _validate_receipt_rel_path(ref, label)
         if path_err:
             return "", None, path_err
-        if clean not in linked:
+        if clean == manifest_rel:
+            return "", None, f"{label} receipt_ref must not point to manifest `{manifest_rel}`"
+        pins = linked.get(clean)
+        if not pins:
             return (
                 "",
                 None,
                 f"release notes missing pinned link to `{clean}` at `{receipt_sha[:12]}`",
             )
+        if pins != {receipt_sha}:
+            return "", None, f"release receipt `{clean}` must pin only `{receipt_sha[:12]}`"
         payload, fetch_err = _fetch_json_obj(
             _get,
             f"https://raw.githubusercontent.com/{repo}/{receipt_sha}/{clean}",
@@ -679,6 +676,8 @@ def verify_live_release_device_receipts(
     )
     if errs:
         return False, "; ".join(errs[:3])
+    if gates_out["cuda"]["receipt_ref"] == gates_out["metal"]["receipt_ref"]:
+        return False, f"{tag} CUDA and Metal receipts must reference distinct archive files"
     return (
         True,
         f"{tag} verified pinned receipts at {receipt_sha[:12]} "
