@@ -28,8 +28,16 @@ from release_integrity import (
     reconcile_release_notes,
     release_asset_names,
     resolve_remote_asset_sha256,
+    validate_gate_doc_binding,
     verify_existing_release_for_promotion,
 )
+
+
+def _target_ver_from_payload(release_payload: dict[str, Any], ver: str = "") -> str:
+    if ver.strip():
+        return ver.strip().lstrip("v")
+    raw_tag = str(release_payload.get("tag_name") or "").strip()
+    return raw_tag[1:] if raw_tag.startswith("v") and len(raw_tag) > 1 else ""
 
 
 def reconcile_existing_release(
@@ -38,6 +46,7 @@ def reconcile_existing_release(
     *,
     gate_ready: bool,
     gate_doc: dict[str, Any] | None = None,
+    ver: str = "",
     repo: str = "erallm/erallm",
     commit_sha: str = "",
     receipt_sha: str = "",
@@ -47,6 +56,9 @@ def reconcile_existing_release(
 ) -> dict[str, Any]:
     """Compare local assets against an existing GitHub Release without blind overwrites."""
     existing_prerelease = release_payload.get("prerelease")
+    target_ver = _target_ver_from_payload(release_payload, ver)
+    if gate_ready:
+        validate_gate_doc_binding(gate_doc, ver=target_ver, commit_sha=commit_sha)
     if existing_prerelease is False and not gate_ready:
         raise ValueError(
             "refusing to modify promoted non-prerelease without verified CUDA + Metal device gate receipts"
@@ -93,6 +105,7 @@ def reconcile_existing_release(
             repo=repo,
             commit_sha=commit_sha or str(gate_doc.get("commit_sha") or ""),
             receipt_sha=receipt_sha,
+            expected_ver=target_ver,
         )
 
     return {
@@ -149,6 +162,7 @@ def run_self_test() -> int:
         # 2. Matching API digest skips upload; missing asset queued; prerelease + gate promotes.
         plan = reconcile_existing_release(
             {
+                "tag_name": "v0.4.0",
                 "prerelease": True,
                 "body": "Intro notes.\n\n### Device gate receipts (ADR-0005 / ADR-0007)\n\nPENDING\n",
                 "assets": [
@@ -177,6 +191,7 @@ def run_self_test() -> int:
         # 3. Existing STABLE release (prerelease=False) with PENDING notes MUST still refresh notes!
         plan_stable = reconcile_existing_release(
             {
+                "tag_name": "v0.4.0",
                 "prerelease": False,
                 "body": "PENDING",
                 "assets": [
@@ -357,7 +372,7 @@ def run_self_test() -> int:
         except ValueError as exc:
             assert "failed to fetch remote asset" in str(exc)
 
-        # 7. Legacy H1 preservation + byte-stable idempotent refreshes (LF & CRLF).
+        # 7. Legacy H1, multiline Setext, inline-code comment, indented example markers, and LF/CRLF byte-stability.
         legacy_h1_body = (
             "### Device gate receipts (ADR-0005 / ADR-0007)\n\n"
             "#### Subnote\nPENDING\n\n# Upgrade\nKEEP\n"
@@ -373,6 +388,38 @@ def run_self_test() -> int:
         )
         assert "# Upgrade\nKEEP\n" in promo_h1["updated_body"]
         assert "PENDING" not in promo_h1["updated_body"]
+        for sample_tail in (
+            "Release\nMigration\n---------\n\nKEEP\n",
+            "Use `<!--`\n\n## Migration\n\nKEEP\n",
+        ):
+            mig_body = "### Device gate receipts (ADR-0005 / ADR-0007)\n\nPENDING\n\n" + sample_tail
+            mig_plan = verify_existing_release_for_promotion(
+                {**release_040, "body": mig_body},
+                "0.4.0",
+                valid_gate,
+                repo="erallm/erallm",
+                commit_sha="a" * 40,
+                receipt_sha=receipt_pin,
+                fetch_bytes=_promo_fetch,
+            )
+            assert "KEEP" in mig_plan["updated_body"] and "Migration" in mig_plan["updated_body"]
+            assert "PENDING" not in mig_plan["updated_body"]
+        indented_example = (
+            "Notes\n\n"
+            "    <!-- erallm-device-gates:start -->\n"
+            "    keep-example\n"
+            "    <!-- erallm-device-gates:end -->\n"
+        )
+        ex_plan = verify_existing_release_for_promotion(
+            {**release_040, "body": indented_example},
+            "0.4.0",
+            valid_gate,
+            repo="erallm/erallm",
+            commit_sha="a" * 40,
+            receipt_sha=receipt_pin,
+            fetch_bytes=_promo_fetch,
+        )
+        assert "keep-example" in ex_plan["updated_body"]
         for sample in (
             promo_h1["updated_body"],
             promo_h1["updated_body"].replace("\n", "\r\n"),
@@ -419,6 +466,7 @@ def run_self_test() -> int:
             try:
                 reconcile_existing_release(
                     {
+                        "tag_name": "v0.4.0",
                         "prerelease": True,
                         "body": bad_body,
                         "assets": [
@@ -440,7 +488,46 @@ def run_self_test() -> int:
             except ValueError as exc:
                 assert needle in str(exc), exc
 
-    print("[reconcile-release-assets] ok: 10/10 synthetic reconciliation & promotion cases passed")
+        # 9. Boolean-only promotion without gate_doc and mismatched gate_doc version MUST fail closed.
+        try:
+            reconcile_existing_release(
+                {"tag_name": "v0.4.0", "prerelease": True, "body": "PENDING", "assets": []},
+                [],
+                gate_ready=True,
+                gate_doc=None,
+            )
+            raise AssertionError("expected failure for gate_ready=True without gate_doc")
+        except ValueError as exc:
+            assert "without verified" in str(exc), exc
+
+        wrong_ver_gate = json.loads(json.dumps(valid_gate).replace("0.4.0", "0.4.1"))
+        try:
+            verify_existing_release_for_promotion(
+                release_040,
+                "0.4.0",
+                wrong_ver_gate,
+                repo="erallm/erallm",
+                commit_sha="a" * 40,
+                receipt_sha=receipt_pin,
+                fetch_bytes=_promo_fetch,
+            )
+            raise AssertionError("expected promotion failure for mismatched gate_doc version")
+        except ValueError as exc:
+            assert "version/tag mismatch" in str(exc), exc
+        try:
+            reconcile_existing_release(
+                {"tag_name": "v0.4.0", "prerelease": True, "body": "PENDING", "assets": []},
+                [],
+                gate_ready=True,
+                gate_doc=wrong_ver_gate,
+                commit_sha="a" * 40,
+                receipt_sha=receipt_pin,
+            )
+            raise AssertionError("expected reconcile failure for mismatched gate_doc version")
+        except ValueError as exc:
+            assert "version/tag mismatch" in str(exc), exc
+
+    print("[reconcile-release-assets] ok: 11/11 synthetic reconciliation & promotion cases passed")
     return 0
 
 
@@ -451,7 +538,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", default="")
     p.add_argument("--release-json", type=Path, default=None)
     p.add_argument("--gate-json", type=Path, default=None)
-    p.add_argument("--gate-ready", choices=("true", "false"), default="false")
     p.add_argument("--repo", default="erallm/erallm")
     p.add_argument("--commit-sha", default="")
     p.add_argument("--receipt-sha", default="")
@@ -466,9 +552,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     payload = json.loads(args.release_json.read_text(encoding="utf-8"))
     gate_doc = json.loads(args.gate_json.read_text(encoding="utf-8")) if args.gate_json else None
-    gate_ready = (
-        bool(gate_doc.get("ready")) if gate_doc is not None else (args.gate_ready == "true")
-    )
+    gate_ready = bool(gate_doc.get("ready")) if isinstance(gate_doc, dict) else False
     try:
         if args.mode == "promote":
             if not args.version or gate_doc is None:
@@ -489,6 +573,7 @@ def main(argv: list[str] | None = None) -> int:
                 [Path(a) for a in args.assets],
                 gate_ready=gate_ready,
                 gate_doc=gate_doc,
+                ver=args.version,
                 repo=args.repo,
                 commit_sha=args.commit_sha,
                 receipt_sha=args.receipt_sha,

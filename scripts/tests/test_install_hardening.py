@@ -263,6 +263,7 @@ def test_stable_release_pending_notes_refreshed_and_promotion_needs_no_rebuild(
     # Existing stable release with body="PENDING" and valid receipts MUST refresh notes independently.
     plan = reconcile_mod.reconcile_existing_release(
         {
+            "tag_name": "v0.4.0",
             "prerelease": False,
             "body": "PENDING",
             "assets": [

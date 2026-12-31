@@ -15,24 +15,36 @@ from typing import Any
 
 GATE_NOTES_START = "<!-- erallm-device-gates:start -->"
 GATE_NOTES_END = "<!-- erallm-device-gates:end -->"
-GATE_HEADING = "### Device gate receipts (ADR-0005 / ADR-0007)"
+GATE_HEADING_TEXT = "Device gate receipts (ADR-0005 / ADR-0007)"
+GATE_HEADING = f"### {GATE_HEADING_TEXT}"
 
 RECEIPT_REL_PATTERN = r"eval/published/[A-Za-z0-9._/-]+\.json"
 RECEIPT_REL_RE = re.compile(rf"^{RECEIPT_REL_PATTERN}$")
 
 _SEMVER_PARTS_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+_BQ_PREFIX_RE = re.compile(r"^(?: {0,3}> ?)*")
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_HTML_RAW_BLOCK_OPEN_RE = re.compile(r"(?i)^ {0,3}<(pre|script|style|textarea)(?=[\s>]|$)")
+_ATX_ANY_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+|$)")
 _ATX_H1_H3_RE = re.compile(r"^ {0,3}#{1,3}(?:[ \t]+|$)")
+_ATX_H3_RE = re.compile(r"^ {0,3}###(?:[ \t]+(.*?))?[ \t]*$")
+_ATX_CLOSING_HASHES_RE = re.compile(r"[ \t]+#+[ \t]*$")
 _SETEXT_UNDERLINE_RE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
-_GATE_HEADING_RE = re.compile(rf"^ {{0,3}}{re.escape(GATE_HEADING)}[ \t]*$")
-_REF_DEF_RE = re.compile(
+_LIST_ITEM_RE = re.compile(r"^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]+|$)")
+_THEMATIC_BREAK_RE = re.compile(r"^ {0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$")
+_REF_DEF_SINGLE_RE = re.compile(
     r"^ {0,3}\[([^\[\]\n]+)\]:[ \t]*(?:<([^>\n]+)>|([^\s<>]+))(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^\)]*\)))?[ \t]*$"
 )
-_AUTOLINK_RE = re.compile(r"^<(https?://[^\s<>]+)>")
-_HTML_A_OPEN_RE = re.compile(r"^<[aA](?=[\s>])((?:\"[^\"]*\"|'[^']*'|[^\"'>])*)>")
-_HTML_A_CLOSE_RE = re.compile(r"^</[aA]\s*>")
-_HTML_TAG_RE = re.compile(r"^</?[A-Za-z][A-Za-z0-9-]*(?:\s+(?:\"[^\"]*\"|'[^']*'|[^\"'>])*)?/?>")
+_REF_DEF_LABEL_ONLY_RE = re.compile(r"^ {0,3}\[([^\[\]\n]+)\]:[ \t]*$")
+_REF_DEF_DEST_LINE_RE = re.compile(
+    r"^[ \t]*(?:<([^>\n]+)>|([^\s<>]+))(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^\)]*\)))?[ \t]*$"
+)
+# Position-anchored regexes used with `.match(text, pos)` MUST NOT use `^` (which pins to index 0).
+_AUTOLINK_RE = re.compile(r"<(https?://[^\s<>]+)>")
+_HTML_A_OPEN_RE = re.compile(r"<[aA](?=[\s>])((?:\"[^\"]*\"|'[^']*'|[^\"'>])*)>")
+_HTML_A_CLOSE_RE = re.compile(r"</[aA]\s*>")
+_HTML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?:\s+(?:\"[^\"]*\"|'[^']*'|[^\"'>])*)?/?>")
 _HREF_ATTR_RE = re.compile(r"""(?i)(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
 _ENTITY_END_RE = re.compile(r"&[A-Za-z0-9]+;$")
 
@@ -48,35 +60,162 @@ def _norm_ref_label(label: str) -> str:
     return " ".join(label.strip().split()).casefold()
 
 
-def _line_fence_mask(lines: list[str]) -> list[bool]:
-    """Return per-line boolean mask: True for lines inside or bounding fenced code blocks."""
-    masked = [False] * len(lines)
+def _is_gate_heading_line(stripped: str) -> bool:
+    m = _ATX_H3_RE.match(stripped)
+    if not m:
+        return False
+    inner = _ATX_CLOSING_HASHES_RE.sub("", (m.group(1) or "").strip()).strip()
+    return inner == GATE_HEADING_TEXT
+
+
+def _skip_inline_code(text: str, pos: int, end: int) -> int:
+    """Advance past a CommonMark backtick code span starting at `pos`, or literal backticks."""
+    k = 1
+    while pos + k < end and text[pos + k] == "`":
+        k += 1
+    j = pos + k
+    while j < end:
+        if text[j] == "`":
+            m_len = 1
+            while j + m_len < end and text[j + m_len] == "`":
+                m_len += 1
+            if m_len == k:
+                return j + m_len
+            j += m_len
+        else:
+            j += 1
+    return pos + k
+
+
+def _split_blockquote(line: str) -> tuple[int, str]:
+    m = _BQ_PREFIX_RE.match(line)
+    prefix = m.group(0) if m else ""
+    return prefix.count(">"), line[len(prefix) :]
+
+
+def _non_prose_line_mask(lines: list[str]) -> list[bool]:
+    """Return per-line mask: True for fenced code (top/quoted), indented code, and HTML raw blocks."""
+    n = len(lines)
+    masked = [False] * n
     fence_char = ""
     fence_len = 0
+    fence_bq = 0
+    raw_html_tag = ""
+    raw_html_bq = 0
+    in_indented = False
+    in_list = False
+    can_start_indented = True
+
     for idx, raw in enumerate(lines):
         line = raw.rstrip("\r\n")
-        if not fence_char:
-            m = _FENCE_OPEN_RE.match(line)
-            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-                fence_char = m.group(1)[0]
-                fence_len = len(m.group(1))
-                masked[idx] = True
-        else:
-            masked[idx] = True
-            close_re = re.compile(rf"^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$")
-            if close_re.match(line):
+        bq_depth, inner = _split_blockquote(line)
+
+        if fence_char:
+            if bq_depth < fence_bq:
                 fence_char = ""
                 fence_len = 0
+                fence_bq = 0
+            else:
+                masked[idx] = True
+                close_re = re.compile(rf"^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$")
+                if close_re.match(inner):
+                    fence_char = ""
+                    fence_len = 0
+                    fence_bq = 0
+                    can_start_indented = True
+                continue
+
+        if raw_html_tag:
+            if bq_depth < raw_html_bq:
+                raw_html_tag = ""
+                raw_html_bq = 0
+            else:
+                masked[idx] = True
+                if re.search(rf"(?i)</{raw_html_tag}\s*>", inner):
+                    raw_html_tag = ""
+                    raw_html_bq = 0
+                    can_start_indented = True
+                continue
+
+        is_blank = not line.strip()
+        if in_indented:
+            if is_blank:
+                # Look ahead to see if another indented code line continues the block.
+                k = idx + 1
+                while k < n and not lines[k].strip():
+                    k += 1
+                if k < n and (lines[k].startswith("    ") or lines[k].startswith("\t")):
+                    masked[idx] = True
+                    continue
+                in_indented = False
+                can_start_indented = True
+                continue
+            if line.startswith("    ") or line.startswith("\t"):
+                masked[idx] = True
+                continue
+            in_indented = False
+
+        if is_blank:
+            can_start_indented = not in_list
+            continue
+
+        # Indented code block at top level (not inside a list item or active paragraph).
+        if (
+            bq_depth == 0
+            and can_start_indented
+            and (line.startswith("    ") or line.startswith("\t"))
+        ):
+            masked[idx] = True
+            in_indented = True
+            continue
+
+        # Fenced code block (top-level or blockquote-nested).
+        m_fence = _FENCE_OPEN_RE.match(inner)
+        if m_fence and not (m_fence.group(1)[0] == "`" and "`" in m_fence.group(2)):
+            fence_char = m_fence.group(1)[0]
+            fence_len = len(m_fence.group(1))
+            fence_bq = bq_depth
+            masked[idx] = True
+            in_list = False
+            can_start_indented = False
+            continue
+
+        # HTML Type-1 raw block (<pre>, <script>, <style>, <textarea>).
+        m_raw = _HTML_RAW_BLOCK_OPEN_RE.match(inner)
+        if m_raw:
+            tag = m_raw.group(1).lower()
+            masked[idx] = True
+            if not re.search(rf"(?i)</{tag}\s*>", inner[m_raw.end() :]):
+                raw_html_tag = tag
+                raw_html_bq = bq_depth
+            else:
+                can_start_indented = True
+            in_list = False
+            continue
+
+        # Track whether prose is a list item vs block boundary vs paragraph continuation.
+        if bq_depth == 0 and _LIST_ITEM_RE.match(line):
+            in_list = True
+            can_start_indented = False
+        elif bq_depth == 0 and (line.startswith("  ") or line.startswith("\t")) and in_list:
+            can_start_indented = False
+        else:
+            in_list = False
+            if _ATX_ANY_RE.match(inner) or _THEMATIC_BREAK_RE.match(inner):
+                can_start_indented = True
+            else:
+                can_start_indented = False
+
     return masked
 
 
-def _non_fenced_ranges(
-    lines: list[str], starts: list[int], fenced: list[bool]
+def _non_masked_ranges(
+    lines: list[str], starts: list[int], masked: list[bool]
 ) -> list[tuple[int, int]]:
     ranges: list[tuple[int, int]] = []
     run_start: int | None = None
     for idx, _raw in enumerate(lines):
-        if not fenced[idx]:
+        if not masked[idx]:
             if run_start is None:
                 run_start = starts[idx]
         elif run_start is not None:
@@ -92,7 +231,7 @@ def find_gate_section_spans(body: str) -> tuple[list[tuple[int, int, str]], str 
     """Locate every managed (`marked`) and outside legacy (`legacy`) device-gate section in `body`.
 
     Fails closed (returns non-None error) on unclosed/nested/unmatched markers or duplicate
-    device-gate sections. Ignores markers and headings inside fenced code blocks.
+    device-gate sections. Ignores markers and headings inside code/HTML blocks and inline code.
     """
     lines = body.splitlines(keepends=True)
     starts: list[int] = []
@@ -100,119 +239,105 @@ def find_gate_section_spans(body: str) -> tuple[list[tuple[int, int, str]], str 
     for raw in lines:
         starts.append(pos)
         pos += len(raw)
-    fenced = _line_fence_mask(lines)
+    masked = _non_prose_line_mask(lines)
+    prose_ranges = _non_masked_ranges(lines, starts, masked)
 
-    # 1. Scan non-fenced text (skipping inline code spans) for managed HTML comment markers.
+    # 1. Scan prose ranges (skipping inline code spans) for managed markers AND non-marker comments.
     marked: list[tuple[int, int, str]] = []
+    comment_spans: list[tuple[int, int]] = []
     open_start: int | None = None
-    for r_start, r_end in _non_fenced_ranges(lines, starts, fenced):
-        pos = r_start
-        while pos < r_end:
-            if body[pos] == "`":
-                k = 1
-                while pos + k < r_end and body[pos + k] == "`":
-                    k += 1
-                j = pos + k
-                found = -1
-                while j < r_end:
-                    if body[j] == "`":
-                        m_len = 1
-                        while j + m_len < r_end and body[j + m_len] == "`":
-                            m_len += 1
-                        if m_len == k:
-                            found = j + m_len
-                            break
-                        j += m_len
-                    else:
-                        j += 1
-                pos = found if found != -1 else (pos + k)
+    for r_start, r_end in prose_ranges:
+        p = r_start
+        while p < r_end:
+            if body[p] == "\\" and p + 1 < r_end:
+                p += 2
                 continue
-            if body.startswith(GATE_NOTES_START, pos):
+            if body[p] == "`":
+                p = _skip_inline_code(body, p, r_end)
+                continue
+            if body.startswith(GATE_NOTES_START, p):
                 if open_start is not None:
                     return [], "nested or duplicate managed device-gate start marker"
-                open_start = pos
-                pos += len(GATE_NOTES_START)
+                open_start = p
+                p += len(GATE_NOTES_START)
                 continue
-            if body.startswith(GATE_NOTES_END, pos):
+            if body.startswith(GATE_NOTES_END, p):
                 if open_start is None:
                     return [], "unmatched managed device-gate end marker"
-                end_pos = pos + len(GATE_NOTES_END)
+                end_pos = p + len(GATE_NOTES_END)
                 marked.append((open_start, end_pos, "marked"))
                 open_start = None
-                pos = end_pos
+                p = end_pos
                 continue
-            pos += 1
+            if open_start is None and body.startswith("<!--", p):
+                c_end = body.find("-->", p + 4, r_end)
+                if c_end == -1:
+                    comment_spans.append((p, r_end))
+                    break
+                comment_spans.append((p, c_end + 3))
+                p = c_end + 3
+                continue
+            p += 1
     if open_start is not None:
         return [], "unclosed managed device-gate start marker"
 
-    # Build character mask for marked blocks and non-marker HTML comments (outside fences).
     def _in_marked(offset: int) -> bool:
         return any(s <= offset < e for s, e, _ in marked)
-
-    # Track generic HTML comments outside fences and outside marked spans so commented headings are ignored.
-    comment_spans: list[tuple[int, int]] = []
-    for r_start, r_end in _non_fenced_ranges(lines, starts, fenced):
-        i = r_start
-        while i < r_end:
-            c_idx = body.find("<!--", i, r_end)
-            if c_idx == -1:
-                break
-            if _in_marked(c_idx):
-                # Skip past the enclosing marked span.
-                for s, e, _ in marked:
-                    if s <= c_idx < e:
-                        i = e
-                        break
-                continue
-            c_end = body.find("-->", c_idx + 4, r_end)
-            if c_end == -1:
-                comment_spans.append((c_idx, r_end))
-                break
-            comment_spans.append((c_idx, c_end + 3))
-            i = c_end + 3
 
     def _in_comment(offset: int) -> bool:
         return any(s <= offset < e for s, e in comment_spans)
 
-    # 2. Scan for legacy H3 gate headings outside fences, marked blocks, and HTML comments.
+    # 2. Scan for legacy H3 gate headings outside masked blocks, marked blocks, and HTML comments.
     legacy: list[tuple[int, int, str]] = []
     idx = 0
     n_lines = len(lines)
     while idx < n_lines:
         line_start = starts[idx]
         if (
-            not fenced[idx]
+            not masked[idx]
             and not _in_marked(line_start)
             and not _in_comment(line_start)
-            and _GATE_HEADING_RE.match(lines[idx].rstrip("\r\n"))
+            and _is_gate_heading_line(lines[idx].rstrip("\r\n"))
         ):
             j = idx + 1
+            stop_j = n_lines
             while j < n_lines:
                 if _in_marked(starts[j]):
+                    stop_j = j
                     break
-                if not fenced[j] and not _in_comment(starts[j]):
+                if not masked[j] and not _in_comment(starts[j]):
                     stripped = lines[j].rstrip("\r\n")
                     if _ATX_H1_H3_RE.match(stripped):
+                        stop_j = j
                         break
-                    if (
-                        j > idx + 1
-                        and not lines[j - 1].strip()
-                        and j + 1 < n_lines
-                        and not fenced[j + 1]
-                        and stripped.strip()
-                        and not stripped.lstrip().startswith("#")
-                        and _SETEXT_UNDERLINE_RE.match(lines[j + 1].rstrip("\r\n"))
-                    ):
-                        break
+                    if _SETEXT_UNDERLINE_RE.match(stripped):
+                        # Walk back to the start of the Setext heading's paragraph.
+                        para = j
+                        while para > idx + 1:
+                            prev = lines[para - 1].rstrip("\r\n")
+                            if (
+                                not prev.strip()
+                                or masked[para - 1]
+                                or _in_comment(starts[para - 1])
+                                or _ATX_ANY_RE.match(prev)
+                                or _THEMATIC_BREAK_RE.match(prev)
+                                or _LIST_ITEM_RE.match(prev)
+                                or prev.lstrip().startswith(">")
+                            ):
+                                break
+                            para -= 1
+                        if para < j and para > idx + 1 and not lines[para - 1].strip():
+                            stop_j = para
+                            break
                 j += 1
             last_nb = idx
-            for k in range(j - 1, idx - 1, -1):
+            for k in range(stop_j - 1, idx - 1, -1):
                 if lines[k].strip():
                     last_nb = k
                     break
             end_off = starts[last_nb] + len(lines[last_nb].rstrip("\r\n"))
             legacy.append((line_start, end_off, "legacy"))
-            idx = j
+            idx = stop_j
             continue
         idx += 1
 
@@ -252,23 +377,7 @@ def _find_closing_bracket(text: str, start: int) -> int:
             i = (end + 3) if end != -1 else n
             continue
         if ch == "`":
-            k = 1
-            while i + k < n and text[i + k] == "`":
-                k += 1
-            j = i + k
-            found = -1
-            while j < n:
-                if text[j] == "`":
-                    m = 1
-                    while j + m < n and text[j + m] == "`":
-                        m += 1
-                    if m == k:
-                        found = j + m
-                        break
-                    j += m
-                else:
-                    j += 1
-            i = found if found != -1 else (i + k)
+            i = _skip_inline_code(text, i, n)
             continue
         if ch == "[":
             depth += 1
@@ -291,10 +400,7 @@ def _parse_inline_link_dest(text: str, open_paren: int) -> tuple[str, int] | Non
     if text[i] == "<":
         j = i + 1
         while j < n and text[j] not in ">\r\n":
-            if text[j] == "\\" and j + 1 < n:
-                j += 2
-            else:
-                j += 1
+            j += 2 if (text[j] == "\\" and j + 1 < n) else 1
         if j >= n or text[j] != ">":
             return None
         dest = text[i + 1 : j]
@@ -321,10 +427,7 @@ def _parse_inline_link_dest(text: str, open_paren: int) -> tuple[str, int] | Non
         closer = ")" if text[i] == "(" else text[i]
         i += 1
         while i < n and text[i] != closer:
-            if text[i] == "\\" and i + 1 < n:
-                i += 2
-            else:
-                i += 1
+            i += 2 if (text[i] == "\\" and i + 1 < n) else 1
         if i >= n:
             return None
         i += 1
@@ -338,9 +441,10 @@ def _parse_inline_link_dest(text: str, open_paren: int) -> tuple[str, int] | Non
 def extract_visible_receipt_links(body: str, repo: str) -> dict[str, set[str]]:
     """Extract visible GFM receipt links (`path -> {sha40}`) from release notes.
 
-    Recognizes Markdown inline/reference links, angle-bracket autolinks, HTML `<a href>`, and GFM
-    bare URLs (with GFM trailing punctuation stripping). Ignores HTML comments, fenced/inline code,
-    Markdown link labels, images, unused reference definitions, and non-`<a>` HTML attributes.
+    Recognizes Markdown inline/reference links (single & multiline definitions), `<autolinks>`,
+    HTML `<a href>`, and GFM bare URLs (including table cells and GFM trailing punctuation).
+    Ignores HTML comments, fenced/quoted/indented code, raw HTML `<pre>`/`<code>` blocks, inline
+    code, link labels, images, unused reference definitions, and non-`<a>` HTML attributes.
     """
     exact_re = re.compile(
         rf"^https://github\.com/{re.escape(repo)}/blob/([0-9a-f]{{40}})/({RECEIPT_REL_PATTERN})$"
@@ -353,33 +457,64 @@ def extract_visible_receipt_links(body: str, repo: str) -> dict[str, set[str]]:
         if m:
             linked.setdefault(m.group(2), set()).add(m.group(1))
 
-    # Strip fenced code blocks and extract Markdown link reference definitions.
+    # Strip non-prose blocks (fenced/quoted/indented code, HTML <pre>/...) and extract ref defs.
     lines = body.splitlines(keepends=True)
-    fenced = _line_fence_mask(lines)
+    masked = _non_prose_line_mask(lines)
     ref_defs: dict[str, str] = {}
     visible_parts: list[str] = []
     in_comment = False
-    for idx, raw in enumerate(lines):
-        if fenced[idx]:
+    idx = 0
+    n_lines = len(lines)
+    while idx < n_lines:
+        if masked[idx]:
             visible_parts.append("\n")
+            idx += 1
             continue
+        raw = lines[idx]
         stripped = raw.rstrip("\r\n")
         if not in_comment:
-            m_ref = _REF_DEF_RE.match(stripped)
+            m_ref = _REF_DEF_SINGLE_RE.match(stripped)
             if m_ref:
                 key = _norm_ref_label(m_ref.group(1))
                 dest = m_ref.group(2) if m_ref.group(2) is not None else m_ref.group(3)
                 ref_defs.setdefault(key, dest)
                 visible_parts.append("\n")
+                idx += 1
                 continue
-        c_open = stripped.rfind("<!--")
-        c_close = stripped.rfind("-->")
-        if not in_comment:
-            if c_open != -1 and c_close < c_open + 4:
-                in_comment = True
-        elif c_close != -1:
-            in_comment = c_open > c_close
+            m_lbl = _REF_DEF_LABEL_ONLY_RE.match(stripped)
+            if m_lbl and idx + 1 < n_lines and not masked[idx + 1]:
+                m_dest = _REF_DEF_DEST_LINE_RE.match(lines[idx + 1].rstrip("\r\n"))
+                if m_dest:
+                    key = _norm_ref_label(m_lbl.group(1))
+                    dest = m_dest.group(1) if m_dest.group(1) is not None else m_dest.group(2)
+                    ref_defs.setdefault(key, dest)
+                    visible_parts.extend(["\n", "\n"])
+                    idx += 2
+                    continue
+        # Track multi-line comments (ignoring inline code spans on this line).
+        p = 0
+        line_len = len(stripped)
+        while p < line_len:
+            if not in_comment and stripped[p] == "`":
+                p = _skip_inline_code(stripped, p, line_len)
+                continue
+            if not in_comment and stripped.startswith("<!--", p):
+                end_c = stripped.find("-->", p + 4)
+                if end_c == -1:
+                    in_comment = True
+                    break
+                p = end_c + 3
+                continue
+            if in_comment:
+                end_c = stripped.find("-->", p)
+                if end_c == -1:
+                    break
+                in_comment = False
+                p = end_c + 3
+                continue
+            p += 1
         visible_parts.append(raw)
+        idx += 1
 
     text = "".join(visible_parts)
     n = len(text)
@@ -396,23 +531,7 @@ def extract_visible_receipt_links(body: str, repo: str) -> dict[str, set[str]]:
             i = (end + 3) if end != -1 else n
             continue
         if ch == "`":
-            k = 1
-            while i + k < n and text[i + k] == "`":
-                k += 1
-            j = i + k
-            found = -1
-            while j < n:
-                if text[j] == "`":
-                    m_len = 1
-                    while j + m_len < n and text[j + m_len] == "`":
-                        m_len += 1
-                    if m_len == k:
-                        found = j + m_len
-                        break
-                    j += m_len
-                else:
-                    j += 1
-            i = found if found != -1 else (i + k)
+            i = _skip_inline_code(text, i, n)
             continue
         if ch == "<":
             m_auto = _AUTOLINK_RE.match(text, i)
@@ -475,10 +594,10 @@ def extract_visible_receipt_links(body: str, repo: str) -> dict[str, set[str]]:
         if (
             not in_html_a
             and text.startswith("https://", i)
-            and (i == 0 or text[i - 1].isspace() or text[i - 1] in "(*_~[:>")
+            and (i == 0 or text[i - 1].isspace() or text[i - 1] in "(*_~[:>|")
         ):
             j = i + 8
-            while j < n and not text[j].isspace() and text[j] not in "<>":
+            while j < n and not text[j].isspace() and text[j] not in "<>|":
                 j += 1
             _record(text[i:j], bare=True)
             i = j
@@ -486,6 +605,17 @@ def extract_visible_receipt_links(body: str, repo: str) -> dict[str, set[str]]:
         i += 1
 
     return linked
+
+
+def check_receipt_path_pins(linked: dict[str, set[str]], path: str, receipt_sha: str) -> str | None:
+    """Verify `path` appears in visible links pinned solely to `receipt_sha`."""
+    pins = linked.get(path)
+    if not pins:
+        return f"release notes missing pinned link to `{path}` at `{receipt_sha[:12]}`"
+    if pins != {receipt_sha}:
+        seen = ", ".join(sorted(p[:12] for p in pins))
+        return f"release receipt `{path}` must pin only `{receipt_sha[:12]}` (found {seen})"
+    return None
 
 
 def validate_release_notes_receipt_links(
@@ -514,11 +644,7 @@ def validate_release_notes_receipt_links(
         return "", linked, f"{tag} stable release notes missing pinned link to `{manifest_rel}`"
     if len(linked[manifest_rel]) != 1:
         pins = ", ".join(sorted(p[:12] for p in linked[manifest_rel]))
-        return (
-            "",
-            linked,
-            f"{tag} release manifest `{manifest_rel}` must pin 1 SHA (found {pins})",
-        )
+        return "", linked, f"{tag} release manifest `{manifest_rel}` must pin 1 SHA (found {pins})"
     receipt_sha = next(iter(linked[manifest_rel]))
     if expected_receipt_sha and receipt_sha != expected_receipt_sha:
         return (
@@ -527,20 +653,9 @@ def validate_release_notes_receipt_links(
             f"{tag} release manifest `{manifest_rel}` pins `{receipt_sha[:12]}`, expected `{expected_receipt_sha[:12]}`",
         )
     for path in required_paths or []:
-        pins = linked.get(path)
-        if not pins:
-            return (
-                "",
-                linked,
-                f"release notes missing pinned link to `{path}` at `{receipt_sha[:12]}`",
-            )
-        if pins != {receipt_sha}:
-            seen = ", ".join(sorted(p[:12] for p in pins))
-            return (
-                "",
-                linked,
-                f"release receipt `{path}` must pin only `{receipt_sha[:12]}` (found {seen})",
-            )
+        path_err = check_receipt_path_pins(linked, path, receipt_sha)
+        if path_err:
+            return "", linked, path_err
     return receipt_sha, linked, None
 
 
@@ -580,6 +695,7 @@ def reconcile_release_notes(
     repo: str,
     commit_sha: str,
     receipt_sha: str = "",
+    expected_ver: str = "",
 ) -> tuple[str, bool]:
     """Update only the managed device-gate section while preserving unrelated notes byte-stably."""
     body = existing_body or ""
@@ -611,7 +727,7 @@ def reconcile_release_notes(
         updated = body.rstrip("\r\n") + nl + nl + managed + nl
 
     if gate_doc.get("ready"):
-        ver = str(gate_doc.get("version") or "").strip()
+        ver = expected_ver.strip() or str(gate_doc.get("version") or "").strip()
         if not ver:
             m_tag = re.search(
                 r"v(\d+\.\d+\.\d+)\.json$", str(gate_doc.get("receipt_manifest") or "")
@@ -619,9 +735,7 @@ def reconcile_release_notes(
             ver = m_tag.group(1) if m_tag else ""
         if ver:
             gates = gate_doc.get("gates") or {}
-            req_paths = [
-                str(gate_doc.get("receipt_manifest") or f"eval/published/release_gates/v{ver}.json")
-            ]
+            req_paths = [f"eval/published/release_gates/v{ver}.json"]
             for k in ("cuda", "metal"):
                 ref = (gates.get(k) or {}).get("receipt_ref")
                 if isinstance(ref, str) and ref:

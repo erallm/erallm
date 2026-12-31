@@ -38,13 +38,14 @@ from _release_notes_gates import (
     RECEIPT_REL_RE as _RECEIPT_REL_RE,
 )
 from _release_notes_gates import (
+    check_receipt_path_pins,
+    validate_release_notes_receipt_links,
+)
+from _release_notes_gates import (
     reconcile_release_notes as reconcile_release_notes,
 )
 from _release_notes_gates import (
     render_device_gate_block as render_device_gate_block,
-)
-from _release_notes_gates import (
-    validate_release_notes_receipt_links,
 )
 
 MSL_MANIFEST_REL = "runtime/crates/erallm-metal/shaders/MSL_MANIFEST.sha256"
@@ -646,15 +647,9 @@ def verify_live_release_device_receipts(
         clean, path_err = _validate_receipt_rel_path(ref, label)
         if path_err:
             return "", None, path_err
-        pins = linked.get(clean)
-        if not pins:
-            return (
-                "",
-                None,
-                f"release notes missing pinned link to `{clean}` at `{receipt_sha[:12]}`",
-            )
-        if pins != {receipt_sha}:
-            return "", None, f"release receipt `{clean}` must pin only `{receipt_sha[:12]}`"
+        pin_err = check_receipt_path_pins(linked, clean, receipt_sha)
+        if pin_err:
+            return "", None, pin_err
         payload, fetch_err = _fetch_json_obj(
             _get, f"{raw_base}/{receipt_sha}/{clean}", raw_acc, f"{clean}@{receipt_sha[:12]}"
         )
@@ -676,6 +671,39 @@ def verify_live_release_device_receipts(
     )
 
 
+def validate_gate_doc_binding(
+    gate_doc: dict[str, Any] | None,
+    *,
+    ver: str = "",
+    commit_sha: str = "",
+) -> None:
+    """Verify a ready device-gate document is strictly bound to the target release and commit."""
+    if not isinstance(gate_doc, dict) or gate_doc.get("ready") is not True:
+        errs = (
+            "; ".join(gate_doc.get("errors", [])[:3])
+            if isinstance(gate_doc, dict) and gate_doc.get("errors")
+            else "device gate receipts not verified"
+        )
+        raise ValueError(f"refusing promotion without verified ADR-0005/0007 receipts: {errs}")
+    if ver:
+        tag = f"v{ver}"
+        expected_manifest = f"eval/published/release_gates/{tag}.json"
+        if gate_doc.get("version") != ver or gate_doc.get("tag") != tag:
+            raise ValueError(
+                f"device gate receipt version/tag mismatch "
+                f"(got {gate_doc.get('version')!r}/{gate_doc.get('tag')!r}, expected {ver}/{tag})"
+            )
+        if gate_doc.get("receipt_manifest") != expected_manifest:
+            raise ValueError(
+                f"device gate receipt manifest `{gate_doc.get('receipt_manifest')!r}` "
+                f"!= expected `{expected_manifest}`"
+            )
+    if commit_sha and gate_doc.get("commit_sha") != commit_sha:
+        raise ValueError(
+            f"device gate receipt commit_sha `{gate_doc.get('commit_sha')!r}` != `{commit_sha}`"
+        )
+
+
 def verify_existing_release_for_promotion(
     release_payload: dict[str, Any],
     ver: str,
@@ -690,9 +718,7 @@ def verify_existing_release_for_promotion(
     fetch_bytes: FetchBytesFn | None = None,
 ) -> dict[str, Any]:
     """Verify an existing GitHub Release for promotion/notes refresh without rebuilding archives."""
-    if not gate_doc.get("ready"):
-        errs = "; ".join(gate_doc.get("errors", [])[:3]) or "device gate receipts not verified"
-        raise ValueError(f"refusing promotion without verified ADR-0005/0007 receipts: {errs}")
+    validate_gate_doc_binding(gate_doc, ver=ver, commit_sha=commit_sha)
 
     ok, detail, verified_shas = verify_release_sums_and_assets(
         release_payload,
@@ -714,6 +740,7 @@ def verify_existing_release_for_promotion(
         repo=repo,
         commit_sha=commit_sha,
         receipt_sha=receipt_sha,
+        expected_ver=ver,
     )
     return {
         "mode": "promote",

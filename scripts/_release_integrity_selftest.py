@@ -227,24 +227,90 @@ def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_
 
     assert verify_live_release("0.4.0", fetch_fn=_bare_comma)["ok"] is True
 
-    # Duplicate device-gate sections MUST fail live verification.
-    def _dup_gates(url: str, timeout: float) -> tuple[int, str]:
-        st, body = ok_040(url, timeout)
-        if "/releases/tags/" in url:
-            payload = json.loads(body)
-            payload["body"] = (
-                "<!-- erallm-device-gates:start -->\n"
-                + payload["body"]
-                + "\n<!-- erallm-device-gates:end -->\n\n"
-                "### Device gate receipts (ADR-0005 / ADR-0007)\n\nPENDING\n"
-            )
-            return st, json.dumps(payload)
-        return st, body
+    # Duplicate device-gate sections (including ATX closing hashes & extra spaces) MUST fail live verification.
+    for dup_suffix in (
+        "### Device gate receipts (ADR-0005 / ADR-0007)\n\nPENDING\n",
+        "### Device gate receipts (ADR-0005 / ADR-0007) ###\n\nPENDING\n",
+        "###   Device gate receipts (ADR-0005 / ADR-0007)  \n\nPENDING\n",
+    ):
 
-    dup_res = verify_live_release("0.4.0", fetch_fn=_dup_gates)
-    assert dup_res["ok"] is False and any(
-        c["surface"] == "github-release-receipts" and not c["ok"] for c in dup_res["checks"]
-    ), dup_res["checks"]
+        def _dup_gates(url: str, timeout: float, suf: str = dup_suffix) -> tuple[int, str]:
+            st, body = ok_040(url, timeout)
+            if "/releases/tags/" in url:
+                payload = json.loads(body)
+                payload["body"] = (
+                    "<!-- erallm-device-gates:start -->\n"
+                    + payload["body"]
+                    + "\n<!-- erallm-device-gates:end -->\n\n"
+                    + suf
+                )
+                return st, json.dumps(payload)
+            return st, body
+
+        dup_res = verify_live_release("0.4.0", fetch_fn=_dup_gates)
+        assert dup_res["ok"] is False and any(
+            c["surface"] == "github-release-receipts" and not c["ok"] for c in dup_res["checks"]
+        ), (dup_suffix, dup_res["checks"])
+
+    # Autolinks, HTML <a> anchors, multiline reference definitions, and table cells MUST work
+    # both as sole valid receipt links and as conflicting pins at nonzero offsets.
+    for fmt_name, valid_seg, conflict_seg in (
+        ("autolink", f"Intro <{cuda_url}>.", f"Earlier <{conflict_cuda_url}>."),
+        ("html-a", f'Intro <a href="{cuda_url}">ok</a>', f'<a href="{conflict_cuda_url}">old</a>'),
+        (
+            "multiline-ref",
+            f"See [GPU][r]\n\n[r]:\n  <{cuda_url}>",
+            f"See [GPU][r]\n\n[r]:\n  <{conflict_cuda_url}>",
+        ),
+        (
+            "table-cell",
+            f"A | B\n---|---\nGPU|{cuda_url}|",
+            f"A | B\n---|---\nGPU|{conflict_cuda_url}|",
+        ),
+    ):
+
+        def _sole_valid(url: str, timeout: float, seg: str = valid_seg) -> tuple[int, str]:
+            st, body = ok_040(url, timeout)
+            if "/releases/tags/" in url:
+                payload = json.loads(body)
+                payload["body"] = payload["body"].replace(cuda_url, seg)
+                return st, json.dumps(payload)
+            return st, body
+
+        assert verify_live_release("0.4.0", fetch_fn=_sole_valid)["ok"] is True, fmt_name
+
+        def _extra_conflict(url: str, timeout: float, seg: str = conflict_seg) -> tuple[int, str]:
+            st, body = ok_040(url, timeout)
+            if "/releases/tags/" in url:
+                payload = json.loads(body)
+                payload["body"] = payload["body"] + "\n\n" + seg
+                return st, json.dumps(payload)
+            return st, body
+
+        c_res = verify_live_release("0.4.0", fetch_fn=_extra_conflict)
+        assert c_res["ok"] is False and any(
+            c["surface"] == "github-release-receipts" and not c["ok"] for c in c_res["checks"]
+        ), (fmt_name, c_res["checks"])
+
+    # Indented code blocks, blockquote fences, and <pre> raw blocks MUST NOT satisfy live links.
+    for code_name, code_seg in (
+        ("indented-code", f"    {cuda_url}"),
+        ("quoted-fence", f"> ~~~\n> {cuda_url}\n> ~~~"),
+        ("html-pre", f"<pre>\n{cuda_url}\n</pre>"),
+    ):
+
+        def _code_only(url: str, timeout: float, seg: str = code_seg) -> tuple[int, str]:
+            st, body = ok_040(url, timeout)
+            if "/releases/tags/" in url:
+                payload = json.loads(body)
+                payload["body"] = payload["body"].replace(cuda_url, "\n\n" + seg + "\n\n")
+                return st, json.dumps(payload)
+            return st, body
+
+        cd_res = verify_live_release("0.4.0", fetch_fn=_code_only)
+        assert cd_res["ok"] is False and any(
+            c["surface"] == "github-release-receipts" and not c["ok"] for c in cd_res["checks"]
+        ), (code_name, cd_res["checks"])
 
     def _mixed_cuda_pin(url: str, timeout: float) -> tuple[int, str]:
         st, body = ok_040(url, timeout)
