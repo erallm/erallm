@@ -80,7 +80,7 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
         surface_muts = (
             ("README.md", "<sub>v0.1.0", "<sub>v0.0.9"),
             ("website/src/data/metrics.ts", 'VERSION = "v0.1.0"', 'VERSION = "v0.0.9"'),
-            ("website/public/llms.txt", "## What's new in v0.1.0", "## What's new in v0.0.9"),
+            ("website/public/llms.txt", "Install v0.1.0", "Install v0.0.9"),
             ("docs/quickstart.md", "erallm 0.1.0", "erallm 0.0.9"),
             ("RELEASES.md", "### Active `0.1.x` Deprecations", "### Planned `v0.1.0` Deprecations"),
             ("CONTRIBUTING.md", "/releases)", "/releases/tag/v0.1.0)"),
@@ -396,11 +396,63 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
         sums_body = "\n".join(f"{digests[n]}  {n}" for n in sorted(digests)) + "\n"
         sums_sha = hashlib.sha256(sums_body.encode("utf-8")).hexdigest()
         sums_url = f"https://github.com/erallm/erallm/releases/download/{tag}/SHA256SUMS.txt"
+        tag_sha = "a" * 40
+        receipt_sha = "b" * 40
+        msl_raw = "deadbeef  main.metal\n"
+        msl_sha = hashlib.sha256(msl_raw.encode("utf-8")).hexdigest()
+        man_rel = f"eval/published/release_gates/{tag}.json"
+        cuda_rel = f"eval/published/results/{tag}-cuda.json"
+        metal_rel = f"eval/published/results/{tag}-metal.json"
+        cuda_doc = {"status": "pass", "device": "NVIDIA GeForce RTX 4090", "commit_sha": tag_sha}
+        metal_doc = {
+            "status": "pass",
+            "device": "Apple M4 Max",
+            "commit_sha": tag_sha,
+            "shader_manifest_zero_ulp": True,
+            "shader_manifest_sha256": msl_sha,
+        }
+        man_doc = {
+            "version": ver,
+            "tag": tag,
+            "commit_sha": tag_sha,
+            "gates": {
+                "cuda": {
+                    "status": "pass",
+                    "device": "NVIDIA GeForce RTX 4090",
+                    "receipt_ref": cuda_rel,
+                },
+                "metal": {
+                    "status": "pass",
+                    "device": "Apple M4 Max",
+                    "shader_manifest_zero_ulp": True,
+                    "shader_manifest_sha256": msl_sha,
+                    "receipt_ref": metal_rel,
+                },
+            },
+        }
+        release_body = (
+            f"VERIFIED: https://github.com/erallm/erallm/blob/{receipt_sha}/{man_rel} "
+            f"https://github.com/erallm/erallm/blob/{receipt_sha}/{cuda_rel} "
+            f"https://github.com/erallm/erallm/blob/{receipt_sha}/{metal_rel}"
+        )
 
         def _fetch(url: str, _timeout: float) -> tuple[int, str]:
             if url == sums_url:
                 return 200, sums_body
-            if "api.github.com" in url:
+            if url == f"https://api.github.com/repos/erallm/erallm/git/ref/tags/{tag}":
+                return 200, json.dumps({"object": {"type": "commit", "sha": tag_sha}})
+            if (
+                url
+                == f"https://raw.githubusercontent.com/erallm/erallm/{tag_sha}/runtime/crates/erallm-metal/shaders/MSL_MANIFEST.sha256"
+            ):
+                return 200, msl_raw
+            if url == f"https://raw.githubusercontent.com/erallm/erallm/{receipt_sha}/{man_rel}":
+                return 200, json.dumps(man_doc)
+            if url == f"https://raw.githubusercontent.com/erallm/erallm/{receipt_sha}/{cuda_rel}":
+                return 200, json.dumps(cuda_doc)
+            if url == f"https://raw.githubusercontent.com/erallm/erallm/{receipt_sha}/{metal_rel}":
+                return 200, json.dumps(metal_doc)
+            if f"/releases/tags/{tag}" in url:
                 assets = []
                 for name in expected:
                     entry: dict[str, Any] = {
@@ -417,7 +469,13 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
                         entry["digest"] = f"sha256:{digests[name]}"
                     assets.append(entry)
                 return 200, json.dumps(
-                    {"tag_name": tag, "draft": False, "prerelease": False, "assets": assets}
+                    {
+                        "tag_name": tag,
+                        "draft": False,
+                        "prerelease": False,
+                        "body": release_body,
+                        "assets": assets,
+                    }
                 )
             if "crates.io" in url:
                 return 200, json.dumps({"version": {"num": ver, "yanked": False}})
@@ -444,14 +502,14 @@ def test_surface_and_atomic_and_pr_prep(rel_mod: Any, base_seed: dict[str, str])
     ok_rec = verify_live_release("0.3.0", fetch_fn=ok_f)
     assert (
         ok_rec["ok"] is True
-        and len(ok_rec["checks"]) == 1 + len(LIVE_CRATES) + len(LIVE_PYPI_PACKAGES) + 4
+        and len(ok_rec["checks"]) == 2 + len(LIVE_CRATES) + len(LIVE_PYPI_PACKAGES) + 4
     )
 
     # Draft, prerelease, 0-byte starter asset, or corrupt SHA256SUMS.txt MUST fail github-release.
     def _mutate_gh(fn: Any, base_fn: Any = ok_f) -> Any:
         def _wrapped(url: str, timeout: float) -> tuple[int, str]:
             st, body = base_fn(url, timeout)
-            if "api.github.com" in url:
+            if "/releases/tags/" in url:
                 payload = json.loads(body)
                 fn(payload)
                 return st, json.dumps(payload)

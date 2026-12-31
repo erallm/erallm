@@ -120,12 +120,23 @@ $BaseUrl = $BaseUrl.TrimEnd("/")
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $AbsInstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
-$StageDir = Join-Path $AbsInstallDir ".erallm-stage-$PID"
-if (Test-Path -LiteralPath $StageDir) {
-    Remove-Item -LiteralPath $StageDir -Recurse -Force
+$RunId = ""
+$StageDir = ""
+for ($attempt = 0; $attempt -lt 64; $attempt++) {
+    $candId = "$([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $candStage = Join-Path $AbsInstallDir ".erallm-stage-$candId"
+    if (-not (Test-Path -LiteralPath $candStage)) {
+        New-Item -ItemType Directory -Path $candStage | Out-Null
+        $RunId = $candId
+        $StageDir = $candStage
+        break
+    }
 }
-New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+if (-not $StageDir) {
+    throw "Failed to allocate exclusive staging directory under $AbsInstallDir"
+}
 
+$BackupDir = ""
 $stagedNew = [System.Collections.Generic.List[string]]::new()
 $records = [System.Collections.Generic.List[hashtable]]::new()
 $commitDone = $false
@@ -163,16 +174,16 @@ try {
             $installPlan.Add(@{
                 Src  = $src
                 Dest = (Join-Path $AbsInstallDir $req)
-                New  = (Join-Path $AbsInstallDir ".$req.new.$PID")
-                Bak  = (Join-Path $AbsInstallDir ".$req.bak.$PID")
+                New  = (Join-Path $AbsInstallDir ".$req.new.$RunId")
+                Leaf = $req
             })
         }
     }
     $installPlan.Add(@{
         Src  = $exeSrc
         Dest = (Join-Path $AbsInstallDir "erallm.exe")
-        New  = (Join-Path $AbsInstallDir ".erallm.exe.new.$PID")
-        Bak  = (Join-Path $AbsInstallDir ".erallm.exe.bak.$PID")
+        New  = (Join-Path $AbsInstallDir ".erallm.exe.new.$RunId")
+        Leaf = "erallm.exe"
     })
 
     # Phase 0: verify startup in isolated staged layout (exe + sibling DLLs) BEFORE touching live files.
@@ -218,20 +229,33 @@ try {
         Copy-Item -LiteralPath $item.Src -Destination $item.New -Force
     }
 
-    # Phase 2a: register recovery entries and snapshot existing live files BEFORE any mutation.
-    foreach ($item in $installPlan) {
+    # Phase 2a: allocate an exclusive recovery directory and snapshot existing live files BEFORE mutation.
+    for ($attempt = 0; $attempt -lt 64; $attempt++) {
+        $candBakDir = Join-Path $AbsInstallDir (".erallm-backup-$RunId-$attempt")
+        if (-not (Test-Path -LiteralPath $candBakDir)) {
+            New-Item -ItemType Directory -Path $candBakDir | Out-Null
+            $BackupDir = $candBakDir
+            break
+        }
+    }
+    if (-not $BackupDir) {
+        throw "Failed to allocate exclusive backup directory under $AbsInstallDir"
+    }
+    for ($idx = 0; $idx -lt $installPlan.Count; $idx++) {
+        $item = $installPlan[$idx]
         $hadExisting = Test-Path -LiteralPath $item.Dest
+        $bakPath = Join-Path $BackupDir ("{0}-{1}" -f $idx, $item.Leaf)
         $rec = @{
             Dest        = $item.Dest
             New         = $item.New
-            Bak         = $item.Bak
+            Bak         = $bakPath
             HadExisting = $hadExisting
             Mutated     = $false
             Restored    = $false
         }
         $records.Add($rec)
         if ($hadExisting) {
-            Copy-Item -LiteralPath $item.Dest -Destination $item.Bak -Force
+            Copy-Item -LiteralPath $item.Dest -Destination $bakPath
         }
     }
 
@@ -245,10 +269,8 @@ try {
         }
     }
     $commitDone = $true
-    foreach ($rec in $records) {
-        if ($rec.HadExisting -and (Test-Path -LiteralPath $rec.Bak)) {
-            Remove-Item -LiteralPath $rec.Bak -Force -ErrorAction SilentlyContinue
-        }
+    if ($BackupDir -and (Test-Path -LiteralPath $BackupDir)) {
+        Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     if (-not $NoModifyPath) {
@@ -309,13 +331,15 @@ try {
         }
     }
     if ($commitDone) {
-        foreach ($rec in $records) {
-            if ($rec.HadExisting -and (Test-Path -LiteralPath $rec.Bak)) {
-                Remove-Item -LiteralPath $rec.Bak -Force -ErrorAction SilentlyContinue
-            }
+        if ($BackupDir -and (Test-Path -LiteralPath $BackupDir)) {
+            Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } elseif ($BackupDir -and (Test-Path -LiteralPath $BackupDir)) {
+        if (@(Get-ChildItem -LiteralPath $BackupDir -Force).Count -eq 0) {
+            Remove-Item -LiteralPath $BackupDir -Force -ErrorAction SilentlyContinue
         }
     }
-    if (Test-Path -LiteralPath $StageDir) {
+    if ($StageDir -and (Test-Path -LiteralPath $StageDir)) {
         Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

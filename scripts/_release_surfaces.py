@@ -28,6 +28,7 @@ from release_integrity import (
     release_asset_names as release_asset_names,
 )
 from release_integrity import (
+    verify_live_release_device_receipts,
     verify_release_sums_and_assets,
 )
 
@@ -191,12 +192,6 @@ SURFACE_RULES: tuple[SurfaceRule, ...] = (
         "lead summary version and platform matrix",
         r"(^> .*?\. v)\d+\.\d+\.\d+( is live on GitHub Releases \()[^)]+(\), crates\.io)",
         lambda v: rf"\g<1>{v}\g<2>{_llms_lead_platforms(v)}\g<3>",
-    ),
-    SurfaceRule(
-        "website/public/llms.txt",
-        "What's new heading",
-        r"^(## What's new in v)\d+\.\d+\.\d+$",
-        lambda v: rf"\g<1>{v}",
     ),
     SurfaceRule(
         "website/public/llms.txt",
@@ -459,8 +454,17 @@ def verify_live_release(
                 fetch_bytes=fetch_bytes,
             )
             _rec("github-release", gh_url, ok, detail)
+            r_ok, r_detail = verify_live_release_device_receipts(
+                payload,
+                ver,
+                allow_prerelease=allow_prerelease,
+                timeout=timeout,
+                fetch_bytes=fetch_bytes,
+            )
+            _rec("github-release-receipts", gh_url, r_ok, r_detail)
         except json.JSONDecodeError as exc:
             _rec("github-release", gh_url, False, f"invalid JSON: {exc}")
+            _rec("github-release-receipts", gh_url, False, f"invalid JSON: {exc}")
 
     # 2. crates.io (all 8 workspace crates)
     for crate in LIVE_CRATES:

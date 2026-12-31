@@ -88,6 +88,16 @@ def parse_checksum_manifest(text: str) -> tuple[dict[str, str], list[str]]:
     return sums, errors
 
 
+_USER_AGENT = "erallm-release-integrity/1.0 (+https://github.com/erallm/erallm)"
+
+
+def _gh_headers(url: str, accept: str, token: str = "") -> dict[str, str]:
+    headers = {"User-Agent": _USER_AGENT, "Accept": accept}
+    if token and "api.github.com" in url:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 def _default_fetch_bytes(url: str, headers: dict[str, str], timeout: float) -> tuple[int, bytes]:
     req = urllib.request.Request(url, headers=headers)
     try:
@@ -151,29 +161,16 @@ def resolve_remote_asset_sha256(
 
     dl_url = str(meta.get("url") or meta.get("browser_download_url") or fallback_url or "").strip()
     if not dl_url:
-        raise ValueError(
-            f"remote asset `{name}` lacks API digest and download URL; refusing unverified pass"
-        )
-    headers = {
-        "User-Agent": "erallm-release-integrity/1.0 (+https://github.com/erallm/erallm)",
-        "Accept": "application/octet-stream",
-    }
-    if token and "api.github.com" in dl_url:
-        headers["Authorization"] = f"Bearer {token}"
-
+        raise ValueError(f"remote asset `{name}` lacks API digest and download URL")
+    headers = _gh_headers(dl_url, "application/octet-stream", token)
     if fetch_bytes is not None:
         st, data = fetch_bytes(dl_url, headers, timeout)
         if st != 200 or not data:
-            raise ValueError(
-                f"failed to fetch remote asset `{name}` for SHA-256 verification (HTTP {st})"
-            )
+            raise ValueError(f"failed to fetch remote asset `{name}` (HTTP {st})")
         return hashlib.sha256(data).hexdigest(), "downloaded-bytes"
-
     st, digest, nbytes = _stream_url_sha256(dl_url, headers, timeout)
     if st != 200 or nbytes <= 0:
-        raise ValueError(
-            f"failed to stream remote asset `{name}` for SHA-256 verification (HTTP {st})"
-        )
+        raise ValueError(f"failed to stream remote asset `{name}` (HTTP {st})")
     return digest, "downloaded-bytes"
 
 
@@ -227,30 +224,32 @@ def verify_release_sums_and_assets(
         or sums_meta.get("url")
         or f"https://github.com/erallm/erallm/releases/download/{tag}/SHA256SUMS.txt"
     )
-    headers = {
-        "User-Agent": "erallm-release-integrity/1.0 (+https://github.com/erallm/erallm)",
-        "Accept": "application/octet-stream" if "api.github.com" in sums_url else "text/plain, */*",
-    }
-    if token and "api.github.com" in sums_url:
-        headers["Authorization"] = f"Bearer {token}"
-    fetcher = fetch_bytes or _default_fetch_bytes
-    s_st, s_bytes = fetcher(sums_url, headers, timeout)
+    accept = "application/octet-stream" if "api.github.com" in sums_url else "text/plain, */*"
+    s_st, s_bytes = (fetch_bytes or _default_fetch_bytes)(
+        sums_url, _gh_headers(sums_url, accept, token), timeout
+    )
     if s_st != 200 or not s_bytes:
         return False, f"SHA256SUMS.txt HTTP {s_st}", {}
 
     actual_sums_sha = hashlib.sha256(s_bytes).hexdigest()
     trusted_sums_sha = parse_api_sha256_digest(sums_meta)
-    if trusted_sums_sha is None:
-        exp_clean = expected_sums_sha256.strip().lower()
-        if exp_clean and _SHA64_RE.fullmatch(exp_clean):
-            trusted_sums_sha = exp_clean
-        else:
-            return (
-                False,
-                "SHA256SUMS.txt lacks a trusted GitHub API digest (incomplete verification)",
-                {},
-            )
-    if actual_sums_sha != trusted_sums_sha:
+    exp_clean = expected_sums_sha256.strip().lower()
+    if exp_clean:
+        if not _SHA64_RE.fullmatch(exp_clean):
+            return False, f"invalid expected_sums_sha256 `{expected_sums_sha256}`", {}
+        if actual_sums_sha != exp_clean:
+            msg = f"SHA256SUMS.txt raw bytes ({actual_sums_sha[:12]}) != attested expected_sums_sha256 ({exp_clean[:12]})"
+            return False, msg, {}
+        if trusted_sums_sha is not None and trusted_sums_sha != exp_clean:
+            msg = f"SHA256SUMS.txt GitHub API digest ({trusted_sums_sha[:12]}) != attested expected_sums_sha256 ({exp_clean[:12]})"
+            return False, msg, {}
+    elif trusted_sums_sha is None:
+        return (
+            False,
+            "SHA256SUMS.txt lacks a trusted GitHub API digest (incomplete verification)",
+            {},
+        )
+    if trusted_sums_sha is not None and actual_sums_sha != trusted_sums_sha:
         return False, "SHA256SUMS.txt raw bytes vs trusted digest mismatch", {}
 
     sums_map, sums_errs = parse_checksum_manifest(s_bytes.decode("utf-8", errors="replace"))
@@ -313,27 +312,29 @@ def _git_head_sha(repo_root: Path) -> str:
     return sha if proc.returncode == 0 and _SHA40_RE.fullmatch(sha) else ""
 
 
-def _load_archived_receipt(
-    root: Path, ref: Any, label: str
-) -> tuple[str, dict[str, Any] | None, str | None]:
+def _validate_receipt_rel_path(ref: Any, label: str) -> tuple[str, str | None]:
     if not isinstance(ref, str) or not ref.strip():
-        return "", None, f"receipt missing `{label}.receipt_ref`"
+        return "", f"receipt missing `{label}.receipt_ref`"
     clean = ref.strip()
     p = Path(clean)
     if p.is_absolute() or "\\" in clean or ".." in p.parts:
         return (
             "",
-            None,
             f"receipt `{label}.receipt_ref` must be a relative path under eval/published/: `{clean}`",
         )
     if not p.parts or p.parts[:2] != ("eval", "published"):
-        return (
-            "",
-            None,
-            f"receipt `{label}.receipt_ref` must live under `eval/published/`: `{clean}`",
-        )
+        return "", f"receipt `{label}.receipt_ref` must live under `eval/published/`: `{clean}`"
+    return clean, None
+
+
+def _load_archived_receipt(
+    root: Path, ref: Any, label: str
+) -> tuple[str, dict[str, Any] | None, str | None]:
+    clean, err = _validate_receipt_rel_path(ref, label)
+    if err:
+        return "", None, err
     resolved_root = root.resolve()
-    target = (resolved_root / p).resolve()
+    target = (resolved_root / clean).resolve()
     try:
         target.relative_to(resolved_root / "eval" / "published")
     except ValueError:
@@ -347,6 +348,143 @@ def _load_archived_receipt(
     if not isinstance(payload, dict):
         return "", None, f"receipt `{label}.receipt_ref` must be a JSON object: `{clean}`"
     return clean, payload, None
+
+
+def _validate_device_gate_doc(
+    doc: dict[str, Any],
+    ver: str,
+    *,
+    expected_sha: str,
+    expected_msl_sha: str,
+    load_archived: Callable[[Any, str], tuple[str, dict[str, Any] | None, str | None]],
+) -> tuple[list[str], str, dict[str, dict[str, str]]]:
+    errs: list[str] = []
+    if doc.get("version") != ver or doc.get("tag") != f"v{ver}":
+        errs.append(f"receipt version/tag mismatch (expected {ver}/v{ver})")
+    sha = doc.get("commit_sha")
+    if not isinstance(sha, str) or not _SHA40_RE.fullmatch(sha):
+        errs.append("receipt commit_sha must be a 40-char lowercase git SHA")
+        sha = ""
+    elif expected_sha and sha != expected_sha:
+        errs.append(f"receipt commit_sha `{sha}` != expected `{expected_sha}`")
+
+    gates = doc.get("gates")
+    if not isinstance(gates, dict):
+        errs.append("receipt missing `gates` object")
+        return errs, sha, {}
+
+    cuda = gates.get("cuda")
+    cuda_info: dict[str, str] = {}
+    if not isinstance(cuda, dict):
+        errs.append("receipt missing `gates.cuda` object")
+    else:
+        if cuda.get("status") != "pass":
+            errs.append("receipt `gates.cuda.status` must be `pass`")
+        c_dev = cuda.get("device")
+        if (
+            not isinstance(c_dev, str)
+            or not _RTX4090_DEVICE_RE.search(c_dev)
+            or _FAKE_DEVICE_RE.search(c_dev)
+        ):
+            errs.append(
+                f"receipt `gates.cuda.device` must identify an NVIDIA RTX 4090 (ADR-0005), got `{c_dev!r}`"
+            )
+        else:
+            cuda_info["device"] = c_dev.strip()
+        c_ref, c_arch, c_ref_err = load_archived(cuda.get("receipt_ref"), "gates.cuda")
+        if c_ref_err:
+            errs.append(c_ref_err)
+        elif c_arch is not None:
+            cuda_info["receipt_ref"] = c_ref
+            if c_arch.get("status") != "pass":
+                errs.append(
+                    f"archived CUDA receipt `{c_ref}` status must be `pass`, got `{c_arch.get('status')!r}`"
+                )
+            if sha and c_arch.get("commit_sha") != sha:
+                errs.append(
+                    f"archived CUDA receipt `{c_ref}` commit_sha `{c_arch.get('commit_sha')!r}` != `{sha}`"
+                )
+            arch_dev = c_arch.get("device")
+            if (
+                not isinstance(arch_dev, str)
+                or not _RTX4090_DEVICE_RE.search(arch_dev)
+                or _FAKE_DEVICE_RE.search(arch_dev)
+            ):
+                errs.append(
+                    f"archived CUDA receipt `{c_ref}` device must be RTX 4090, got `{arch_dev!r}`"
+                )
+            elif "device" in cuda_info and _norm_ws(arch_dev) != _norm_ws(cuda_info["device"]):
+                errs.append(
+                    f"archived CUDA receipt `{c_ref}` device `{arch_dev}` != summary `{cuda_info['device']}`"
+                )
+
+    metal = gates.get("metal")
+    metal_info: dict[str, str] = {}
+    if not isinstance(metal, dict):
+        errs.append("receipt missing `gates.metal` object")
+    else:
+        if metal.get("status") != "pass":
+            errs.append("receipt `gates.metal.status` must be `pass`")
+        m_dev = metal.get("device")
+        if (
+            not isinstance(m_dev, str)
+            or not _APPLE_SILICON_RE.search(m_dev)
+            or _FAKE_DEVICE_RE.search(m_dev)
+        ):
+            errs.append(
+                f"receipt `gates.metal.device` must identify Apple Silicon (ADR-0005), got `{m_dev!r}`"
+            )
+        else:
+            metal_info["device"] = m_dev.strip()
+        if metal.get("shader_manifest_zero_ulp") is not True:
+            errs.append("receipt `gates.metal.shader_manifest_zero_ulp` must be true")
+        m_sha = metal.get("shader_manifest_sha256")
+        if not isinstance(m_sha, str) or not _SHA64_RE.fullmatch(m_sha):
+            errs.append(
+                "receipt `gates.metal.shader_manifest_sha256` must be a 64-char lowercase SHA-256"
+            )
+        elif expected_msl_sha and m_sha != expected_msl_sha:
+            errs.append(
+                f"receipt `gates.metal.shader_manifest_sha256` `{m_sha}` != frozen tag `{expected_msl_sha}`"
+            )
+        else:
+            metal_info["shader_manifest_sha256"] = m_sha
+        m_ref, m_arch, m_ref_err = load_archived(metal.get("receipt_ref"), "gates.metal")
+        if m_ref_err:
+            errs.append(m_ref_err)
+        elif m_arch is not None:
+            metal_info["receipt_ref"] = m_ref
+            if m_arch.get("status") != "pass":
+                errs.append(
+                    f"archived Metal receipt `{m_ref}` status must be `pass`, got `{m_arch.get('status')!r}`"
+                )
+            if sha and m_arch.get("commit_sha") != sha:
+                errs.append(
+                    f"archived Metal receipt `{m_ref}` commit_sha `{m_arch.get('commit_sha')!r}` != `{sha}`"
+                )
+            arch_dev = m_arch.get("device")
+            if (
+                not isinstance(arch_dev, str)
+                or not _APPLE_SILICON_RE.search(arch_dev)
+                or _FAKE_DEVICE_RE.search(arch_dev)
+            ):
+                errs.append(
+                    f"archived Metal receipt `{m_ref}` device must be Apple Silicon, got `{arch_dev!r}`"
+                )
+            elif "device" in metal_info and _norm_ws(arch_dev) != _norm_ws(metal_info["device"]):
+                errs.append(
+                    f"archived Metal receipt `{m_ref}` device `{arch_dev}` != summary `{metal_info['device']}`"
+                )
+            if m_arch.get("shader_manifest_zero_ulp") is not True:
+                errs.append(
+                    f"archived Metal receipt `{m_ref}` shader_manifest_zero_ulp must be true"
+                )
+            arch_msl = m_arch.get("shader_manifest_sha256")
+            if not isinstance(arch_msl, str) or (expected_msl_sha and arch_msl != expected_msl_sha):
+                errs.append(
+                    f"archived Metal receipt `{m_ref}` shader_manifest_sha256 `{arch_msl!r}` != frozen tag `{expected_msl_sha}`"
+                )
+    return errs, sha, {"cuda": cuda_info, "metal": metal_info}
 
 
 def inspect_device_gate_receipts(
@@ -382,157 +520,170 @@ def inspect_device_gate_receipts(
         result["errors"].append("device gate receipt must be a JSON object")
         return result
 
-    errs: list[str] = []
-    if doc.get("version") != ver or doc.get("tag") != f"v{ver}":
-        errs.append(f"receipt version/tag mismatch (expected {ver}/v{ver})")
-    sha = doc.get("commit_sha")
-    if not isinstance(sha, str) or not _SHA40_RE.fullmatch(sha):
-        errs.append("receipt commit_sha must be a 40-char lowercase git SHA")
-        sha = ""
-    elif expected_sha and sha != expected_sha:
-        errs.append(f"receipt commit_sha `{sha}` != expected `{expected_sha}`")
-
     shader_base = (tag_root if tag_root is not None else root).resolve()
     msl_path = shader_base / MSL_MANIFEST_REL
+    pre_errs: list[str] = []
     expected_msl_sha = ""
     if not msl_path.is_file() or msl_path.stat().st_size <= 0:
-        errs.append(
+        pre_errs.append(
             f"missing frozen tag shader manifest `{MSL_MANIFEST_REL}` under `{shader_base}`"
         )
     else:
         expected_msl_sha = hashlib.sha256(msl_path.read_bytes()).hexdigest()
         result["expected_shader_manifest_sha256"] = expected_msl_sha
 
-    gates = doc.get("gates")
-    if not isinstance(gates, dict):
-        errs.append("receipt missing `gates` object")
-        result["errors"] = errs
-        return result
-
-    # CUDA gate: ADR-0005 requires RTX 4090 receipt with passing archived JSON bound to commit_sha.
-    cuda = gates.get("cuda")
-    cuda_info: dict[str, str] = {}
-    if not isinstance(cuda, dict):
-        errs.append("receipt missing `gates.cuda` object")
-    else:
-        if cuda.get("status") != "pass":
-            errs.append("receipt `gates.cuda.status` must be `pass`")
-        c_dev = cuda.get("device")
-        if (
-            not isinstance(c_dev, str)
-            or not _RTX4090_DEVICE_RE.search(c_dev)
-            or _FAKE_DEVICE_RE.search(c_dev)
-        ):
-            errs.append(
-                f"receipt `gates.cuda.device` must identify an NVIDIA RTX 4090 (ADR-0005), got `{c_dev!r}`"
-            )
-        else:
-            cuda_info["device"] = c_dev.strip()
-        c_ref, c_arch, c_ref_err = _load_archived_receipt(
-            root, cuda.get("receipt_ref"), "gates.cuda"
-        )
-        if c_ref_err:
-            errs.append(c_ref_err)
-        elif c_arch is not None:
-            cuda_info["receipt_ref"] = c_ref
-            if c_arch.get("status") != "pass":
-                errs.append(
-                    f"archived CUDA receipt `{c_ref}` status must be `pass`, got `{c_arch.get('status')!r}`"
-                )
-            if sha and c_arch.get("commit_sha") != sha:
-                errs.append(
-                    f"archived CUDA receipt `{c_ref}` commit_sha `{c_arch.get('commit_sha')!r}` != `{sha}`"
-                )
-            arch_dev = c_arch.get("device")
-            if (
-                not isinstance(arch_dev, str)
-                or not _RTX4090_DEVICE_RE.search(arch_dev)
-                or _FAKE_DEVICE_RE.search(arch_dev)
-            ):
-                errs.append(
-                    f"archived CUDA receipt `{c_ref}` device must be RTX 4090, got `{arch_dev!r}`"
-                )
-            elif "device" in cuda_info and _norm_ws(arch_dev) != _norm_ws(cuda_info["device"]):
-                errs.append(
-                    f"archived CUDA receipt `{c_ref}` device `{arch_dev}` != summary `{cuda_info['device']}`"
-                )
-
-    # Metal gate: ADR-0005/0007 requires Apple Silicon + 0-ULP + frozen tag MSL_MANIFEST.sha256.
-    metal = gates.get("metal")
-    metal_info: dict[str, str] = {}
-    if not isinstance(metal, dict):
-        errs.append("receipt missing `gates.metal` object")
-    else:
-        if metal.get("status") != "pass":
-            errs.append("receipt `gates.metal.status` must be `pass`")
-        m_dev = metal.get("device")
-        if (
-            not isinstance(m_dev, str)
-            or not _APPLE_SILICON_RE.search(m_dev)
-            or _FAKE_DEVICE_RE.search(m_dev)
-        ):
-            errs.append(
-                f"receipt `gates.metal.device` must identify Apple Silicon (ADR-0005), got `{m_dev!r}`"
-            )
-        else:
-            metal_info["device"] = m_dev.strip()
-        if metal.get("shader_manifest_zero_ulp") is not True:
-            errs.append("receipt `gates.metal.shader_manifest_zero_ulp` must be true")
-        m_sha = metal.get("shader_manifest_sha256")
-        if not isinstance(m_sha, str) or not _SHA64_RE.fullmatch(m_sha):
-            errs.append(
-                "receipt `gates.metal.shader_manifest_sha256` must be a 64-char lowercase SHA-256"
-            )
-        elif expected_msl_sha and m_sha != expected_msl_sha:
-            errs.append(
-                f"receipt `gates.metal.shader_manifest_sha256` `{m_sha}` != frozen tag `{expected_msl_sha}`"
-            )
-        else:
-            metal_info["shader_manifest_sha256"] = m_sha
-        m_ref, m_arch, m_ref_err = _load_archived_receipt(
-            root, metal.get("receipt_ref"), "gates.metal"
-        )
-        if m_ref_err:
-            errs.append(m_ref_err)
-        elif m_arch is not None:
-            metal_info["receipt_ref"] = m_ref
-            if m_arch.get("status") != "pass":
-                errs.append(
-                    f"archived Metal receipt `{m_ref}` status must be `pass`, got `{m_arch.get('status')!r}`"
-                )
-            if sha and m_arch.get("commit_sha") != sha:
-                errs.append(
-                    f"archived Metal receipt `{m_ref}` commit_sha `{m_arch.get('commit_sha')!r}` != `{sha}`"
-                )
-            arch_dev = m_arch.get("device")
-            if (
-                not isinstance(arch_dev, str)
-                or not _APPLE_SILICON_RE.search(arch_dev)
-                or _FAKE_DEVICE_RE.search(arch_dev)
-            ):
-                errs.append(
-                    f"archived Metal receipt `{m_ref}` device must be Apple Silicon, got `{arch_dev!r}`"
-                )
-            elif "device" in metal_info and _norm_ws(arch_dev) != _norm_ws(metal_info["device"]):
-                errs.append(
-                    f"archived Metal receipt `{m_ref}` device `{arch_dev}` != summary `{metal_info['device']}`"
-                )
-            if m_arch.get("shader_manifest_zero_ulp") is not True:
-                errs.append(
-                    f"archived Metal receipt `{m_ref}` shader_manifest_zero_ulp must be true"
-                )
-            arch_msl = m_arch.get("shader_manifest_sha256")
-            if not isinstance(arch_msl, str) or (expected_msl_sha and arch_msl != expected_msl_sha):
-                errs.append(
-                    f"archived Metal receipt `{m_ref}` shader_manifest_sha256 `{arch_msl!r}` != frozen tag `{expected_msl_sha}`"
-                )
-
+    val_errs, sha, gates_out = _validate_device_gate_doc(
+        doc,
+        ver,
+        expected_sha=expected_sha,
+        expected_msl_sha=expected_msl_sha,
+        load_archived=lambda ref, lbl: _load_archived_receipt(root, ref, lbl),
+    )
+    errs = pre_errs + val_errs
     result["errors"] = errs
     result["ready"] = len(errs) == 0
     if result["ready"]:
         result["commit_sha"] = sha
-        result["gates"] = {"cuda": cuda_info, "metal": metal_info}
+        result["gates"] = gates_out
     return result
+
+
+def _fetch_json_obj(
+    get_fn: Callable[[str, str], tuple[int, bytes]], url: str, accept: str, label: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    st, raw = get_fn(url, accept)
+    if st != 200 or not raw:
+        return None, f"failed to fetch `{label}` (HTTP {st})"
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, f"invalid JSON in `{label}`: {exc}"
+    return (obj, None) if isinstance(obj, dict) else (None, f"`{label}` must be a JSON object")
+
+
+def verify_live_release_device_receipts(
+    release_payload: dict[str, Any],
+    ver: str,
+    *,
+    repo: str = "erallm/erallm",
+    allow_prerelease: bool = False,
+    token: str = "",
+    timeout: float = 15.0,
+    fetch_bytes: FetchBytesFn | None = None,
+) -> tuple[bool, str]:
+    """Verify stable GitHub Release notes link pinned ADR-0005/0007 receipts bound to tag SHA + MSL."""
+    tag = f"v{ver}"
+    if release_payload.get("prerelease") is True:
+        if allow_prerelease:
+            return True, f"{tag} prerelease (device gate receipts pending promotion)"
+        return False, f"{tag} prerelease=True (not promoted)"
+
+    body = str(release_payload.get("body") or "")
+    if re.search(r"\bPENDING\b", body):
+        return False, f"{tag} stable release notes still mark device gates PENDING"
+    if parse_ver_tuple(ver) <= (0, 3, 0):
+        return True, f"{tag} pre-v0.4.0 release notes verified (no PENDING marker)"
+
+    manifest_rel = f"eval/published/release_gates/{tag}.json"
+    link_re = re.compile(
+        rf"https://github\.com/{re.escape(repo)}/blob/([0-9a-f]{{40}})/(eval/published/[A-Za-z0-9._/-]+\.json)"
+    )
+    linked: dict[str, set[str]] = {}
+    for m in link_re.finditer(body):
+        linked.setdefault(m.group(2), set()).add(m.group(1))
+    if manifest_rel not in linked:
+        return False, f"{tag} stable release notes missing pinned link to `{manifest_rel}`"
+    all_shas = {sha for shas in linked.values() for sha in shas}
+    if len(all_shas) != 1:
+        return (
+            False,
+            f"{tag} release receipt links must pin a single 40-char commit SHA (found {len(all_shas)})",
+        )
+    receipt_sha = next(iter(all_shas))
+    if len({p for p in linked if p != manifest_rel}) < 2:
+        return (
+            False,
+            f"{tag} stable release notes must link both archived CUDA and Metal receipts at `{receipt_sha[:12]}`",
+        )
+
+    fetcher = fetch_bytes or _default_fetch_bytes
+    _get = lambda url, accept: fetcher(url, _gh_headers(url, accept, token), timeout)  # noqa: E731
+
+    ref_doc, err = _fetch_json_obj(
+        _get,
+        f"https://api.github.com/repos/{repo}/git/ref/tags/{tag}",
+        "application/vnd.github+json",
+        f"tag ref {tag}",
+    )
+    if err or ref_doc is None:
+        return False, err or f"missing tag ref `{tag}`"
+    raw_ref_obj = ref_doc.get("object")
+    ref_obj: dict[str, Any] = raw_ref_obj if isinstance(raw_ref_obj, dict) else {}
+    tag_sha = str(ref_obj.get("sha") or "")
+    if ref_obj.get("type") == "tag" and _SHA40_RE.fullmatch(tag_sha):
+        tag_doc, err_t = _fetch_json_obj(
+            _get,
+            f"https://api.github.com/repos/{repo}/git/tags/{tag_sha}",
+            "application/vnd.github+json",
+            f"annotated tag {tag}",
+        )
+        if err_t or tag_doc is None:
+            return False, err_t or f"missing annotated tag `{tag}`"
+        raw_inner = tag_doc.get("object")
+        inner: dict[str, Any] = raw_inner if isinstance(raw_inner, dict) else {}
+        tag_sha = str(inner.get("sha") or "")
+    if not _SHA40_RE.fullmatch(tag_sha):
+        return False, f"tag `{tag}` did not resolve to a 40-char commit SHA (`{tag_sha!r}`)"
+
+    st_m, raw_msl = _get(
+        f"https://raw.githubusercontent.com/{repo}/{tag_sha}/{MSL_MANIFEST_REL}",
+        "text/plain, */*",
+    )
+    if st_m != 200 or not raw_msl:
+        return False, f"failed to fetch `{MSL_MANIFEST_REL}` at `{tag_sha[:12]}` (HTTP {st_m})"
+    expected_msl_sha = hashlib.sha256(raw_msl).hexdigest()
+
+    manifest_doc, err_m = _fetch_json_obj(
+        _get,
+        f"https://raw.githubusercontent.com/{repo}/{receipt_sha}/{manifest_rel}",
+        "application/json, text/plain, */*",
+        f"{manifest_rel}@{receipt_sha[:12]}",
+    )
+    if err_m or manifest_doc is None:
+        return False, err_m or f"invalid `{manifest_rel}`"
+
+    def _remote_archived(ref: Any, label: str) -> tuple[str, dict[str, Any] | None, str | None]:
+        clean, path_err = _validate_receipt_rel_path(ref, label)
+        if path_err:
+            return "", None, path_err
+        if clean not in linked:
+            return (
+                "",
+                None,
+                f"release notes missing pinned link to `{clean}` at `{receipt_sha[:12]}`",
+            )
+        payload, fetch_err = _fetch_json_obj(
+            _get,
+            f"https://raw.githubusercontent.com/{repo}/{receipt_sha}/{clean}",
+            "application/json, text/plain, */*",
+            f"{clean}@{receipt_sha[:12]}",
+        )
+        return (clean, payload, None) if not fetch_err else ("", None, fetch_err)
+
+    errs, _sha, gates_out = _validate_device_gate_doc(
+        manifest_doc,
+        ver,
+        expected_sha=tag_sha,
+        expected_msl_sha=expected_msl_sha,
+        load_archived=_remote_archived,
+    )
+    if errs:
+        return False, "; ".join(errs[:3])
+    return (
+        True,
+        f"{tag} verified pinned receipts at {receipt_sha[:12]} "
+        f"(CUDA: {gates_out['cuda']['device']}; Metal: {gates_out['metal']['device']})",
+    )
 
 
 def render_device_gate_block(

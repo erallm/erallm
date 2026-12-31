@@ -773,6 +773,7 @@ jobs:
       - name: Verify post-tag receipts, original release assets, SLSA provenance, and promote
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.tag.outputs.tag }}
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
@@ -787,7 +788,7 @@ jobs:
             --receipt-sha "${RECEIPT_SHA}" \
             --json > dist/device-gate.json
           gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > dist/existing-release.json
-          gh release download "$TAG" --pattern "SHA256SUMS.txt" --dir dist --clobber
+          gh release download "$TAG" --repo "${GITHUB_REPOSITORY}" --pattern "SHA256SUMS.txt" --dir dist --clobber
           gh attestation verify dist/SHA256SUMS.txt \
             --repo "${GITHUB_REPOSITORY}" \
             --source-ref "refs/tags/${TAG}" \
@@ -815,7 +816,7 @@ jobs:
             edit_args+=(--notes-file dist/UPDATED_NOTES.md)
           fi
           if [[ "${#edit_args[@]}" -gt 0 ]]; then
-            gh release edit "$TAG" "${edit_args[@]}"
+            gh release edit "$TAG" --repo "${GITHUB_REPOSITORY}" "${edit_args[@]}"
           else
             echo "[promote-release] ${TAG} is already promoted with up-to-date verified receipt notes."
           fi

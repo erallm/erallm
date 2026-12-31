@@ -1,4 +1,4 @@
-"""R2 regression tests: unconditional Safetensors validation regardless of shard extension."""
+"""Regression tests: unconditional Safetensors validation regardless of shard extension."""
 
 from __future__ import annotations
 

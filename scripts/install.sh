@@ -261,10 +261,24 @@ fi
 
 mkdir -p "$INSTALL_DIR"
 abs_install_dir="$(cd "$INSTALL_DIR" && pwd -P)"
-stage_dir="${abs_install_dir}/.erallm-stage-$$"
-rm -rf "$stage_dir"
-mkdir -p "$stage_dir"
+run_ts="$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null || printf '0')"
+stage_seq=0
+stage_dir=""
+while :; do
+  cand="${abs_install_dir}/.erallm-stage-${run_ts}-$$-${stage_seq}"
+  if mkdir "$cand" 2>/dev/null; then
+    stage_dir="$cand"
+    break
+  fi
+  stage_seq=$((stage_seq + 1))
+  if [[ "$stage_seq" -gt 1000 ]]; then
+    echo "error: failed to allocate exclusive staging directory under ${abs_install_dir}" >&2
+    exit 1
+  fi
+done
 
+backup_dir=""
+install_news=()
 staged_new=()
 backup_dests=()
 backup_paths=()
@@ -306,10 +320,12 @@ cleanup() {
       rm -f "$p" 2>/dev/null || true
     done
   fi
-  if [[ "$commit_done" -eq 1 && "${#backup_paths[@]}" -gt 0 ]]; then
-    for p in "${backup_paths[@]}"; do
-      [[ -n "$p" ]] && rm -f "$p" 2>/dev/null || true
-    done
+  if [[ "$commit_done" -eq 1 ]]; then
+    if [[ -n "$backup_dir" && -d "$backup_dir" ]]; then
+      rm -rf "$backup_dir" 2>/dev/null || true
+    fi
+  elif [[ -n "$backup_dir" && -d "$backup_dir" ]]; then
+    rmdir "$backup_dir" 2>/dev/null || true
   fi
   rm -rf "$stage_dir" 2>/dev/null || true
   return "$rc"
@@ -397,19 +413,33 @@ fi
 # Phase 1: stage ALL replacement files onto the destination filesystem before touching any live file.
 for i in "${!install_srcs[@]}"; do
   dest="${install_dests[$i]}"
-  new_path="${dest}.new.$$"
+  new_path="${dest}.new.${run_ts}.$$.${stage_seq}"
+  install_news+=("$new_path")
   staged_new+=("$new_path")
   cp -f "${install_srcs[$i]}" "$new_path"
   chmod "${install_modes[$i]}" "$new_path"
 done
 
-# Phase 2a: register recovery records and create same-filesystem backups WITHOUT removing live files.
+# Phase 2a: allocate an exclusive recovery directory and create same-FS backups WITHOUT overwriting prior backups.
+bak_seq=0
+while :; do
+  cand="${abs_install_dir}/.erallm-backup-${run_ts}-$$-${bak_seq}"
+  if mkdir "$cand" 2>/dev/null; then
+    backup_dir="$cand"
+    break
+  fi
+  bak_seq=$((bak_seq + 1))
+  if [[ "$bak_seq" -gt 1000 ]]; then
+    echo "error: failed to allocate exclusive backup directory under ${abs_install_dir}" >&2
+    exit 1
+  fi
+done
 for i in "${!install_dests[@]}"; do
   dest="${install_dests[$i]}"
   bak_path=""
   if [[ -e "$dest" ]]; then
-    bak_path="${dest}.bak.$$"
-    ln -f "$dest" "$bak_path" 2>/dev/null || cp -pf "$dest" "$bak_path"
+    bak_path="${backup_dir}/${i}-$(basename "$dest")"
+    ln "$dest" "$bak_path" 2>/dev/null || cp -p "$dest" "$bak_path"
   fi
   backup_dests+=("$dest")
   backup_paths+=("$bak_path")
@@ -419,14 +449,14 @@ done
 # Phase 2b: atomic same-filesystem rename replacement (live target is never absent on disk).
 for i in "${!install_dests[@]}"; do
   dest="${install_dests[$i]}"
-  new_path="${dest}.new.$$"
+  new_path="${install_news[$i]}"
   item_mutated[i]=1
   mv -f "$new_path" "$dest"
 done
 commit_done=1
-for bak_path in "${backup_paths[@]}"; do
-  [[ -n "$bak_path" ]] && rm -f "$bak_path"
-done
+if [[ -n "$backup_dir" && -d "$backup_dir" ]]; then
+  rm -rf "$backup_dir"
+fi
 
 if [[ "$MODIFY_PATH" -eq 1 ]]; then
   case ":${PATH}:" in

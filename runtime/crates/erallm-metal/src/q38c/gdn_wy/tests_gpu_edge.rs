@@ -370,7 +370,7 @@ kernel void k_f16_chk(device const float* inp [[buffer(0)]], device ushort* out_
         }
         eprintln!("W6L-1 Minor8 Metal binary16 parity OK (65504=finite, 65520/65536=+inf)");
     }
-    run_gpu_r2_regressions(dev, q);
+    run_gpu_edge_regressions(dev, q);
 }
 
 type GdnOut = (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>);
@@ -415,7 +415,7 @@ fn gpu_exp_probe(dev: &Device, q: &CommandQueue, xs: &[f32]) -> Vec<f32> {
 }
 
 /// Live Metal GPU numerical edge regressions vs `k_gdn_prefill_pf_fp32_r4`.
-fn run_gpu_r2_regressions(dev: &Device, q: &CommandQueue) {
+fn run_gpu_edge_regressions(dev: &Device, q: &CommandQueue) {
     let cfg = ModelCfg::qwen4_35b();
     let (hk, hv, dk, dv) = (cfg.gdn_kh, cfg.gdn_vh, cfg.gdn_kd, cfg.gdn_vd_head);
     let (key, ch, gy, gproj) = (hk * dk, cfg.gdn_ch(), cfg.gdn_vd(), cfg.gdn_proj());

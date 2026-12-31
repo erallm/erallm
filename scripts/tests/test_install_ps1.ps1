@@ -266,11 +266,29 @@ try {
         }
     }
     if (@(Get-ChildItem -LiteralPath $destPreserve -Force -Filter ".*.new.*").Count -ne 0 -or
-        @(Get-ChildItem -LiteralPath $destPreserve -Force -Filter ".*.bak.*").Count -ne 0 -or
+        @(Get-ChildItem -LiteralPath $destPreserve -Force -Filter ".erallm-backup-*").Count -ne 0 -or
         @(Get-ChildItem -LiteralPath $destPreserve -Force -Filter ".erallm-*").Count -ne 0) {
         throw "leftover staging/backup files after rollback in $destPreserve"
     }
-    Write-Host "[test-install-ps1] PASS: all 9 Windows offline installer, startup verification & atomic rollback checks passed"
+
+    # 10. Pre-existing un-restored backup dir from an earlier failed attempt in the same session
+    # MUST NOT be overwritten or deleted by a subsequent retry.
+    $priorBakDir = Join-Path $destPreserve ".erallm-backup-prior-$PID"
+    New-Item -ItemType Directory -Force -Path $priorBakDir | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $priorBakDir "0-cublas64_12.dll"), "ORIGINAL_UNRESTORED_CUBLAS", [System.Text.UTF8Encoding]::new($false))
+    $lockStream2 = [System.IO.File]::Open((Join-Path $destPreserve "erallm.exe"), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    try {
+        Assert-Fails -Label "same-session-backup-isolation" -ExpectedPattern "." -Action {
+            & $Installer -Version "v0.4.0" -LocalDir $relOk -InstallDir $destPreserve -Cuda -NoModifyPath
+        }
+    } finally {
+        $lockStream2.Dispose()
+    }
+    $keptPrior = Get-Content -LiteralPath (Join-Path $priorBakDir "0-cublas64_12.dll") -Raw
+    if ($keptPrior -ne "ORIGINAL_UNRESTORED_CUBLAS") {
+        throw "retry modified or deleted prior un-restored backup: got '$keptPrior'"
+    }
+    Write-Host "[test-install-ps1] PASS: all 10 Windows offline installer, startup verification & atomic rollback checks passed"
 } finally {
     if (Test-Path -LiteralPath $WorkBase) {
         Remove-Item -LiteralPath $WorkBase -Recurse -Force -ErrorAction SilentlyContinue

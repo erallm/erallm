@@ -79,9 +79,9 @@ esac
     assert (dest_sig / "lib/libcublas.so.12").read_bytes() == b"PRIOR_CUBLAS\n"
     assert (dest_sig / "lib/libcublasLt.so.12").read_bytes() == b"PRIOR_CUBLASLT\n"
 
-    # Case 2: Persistent restore failure on an already-mutated file (libcublas.so.12 replaced,
-    # erallm move fails, and restoring libcublas.so.12 from .bak fails) -> live erallm stays intact
-    # AND the un-restorable libcublas.so.12.bak.<pid> backup is preserved (never deleted) and reported.
+    # Case 2: Persistent restore failure on an already-mutated file AND same-PID retry ->
+    # live erallm stays intact, AND two consecutive failures sharing `$$` preserve PRIOR_CUBLAS
+    # in an exclusive backup directory without overwriting it.
     dest_fail = tmp_path / "restore-fail-dest"
     _seed_prior_cuda_install(dest_fail)
     shim_fail = tmp_path / "shim-fail"
@@ -91,37 +91,38 @@ esac
         f"""#!/usr/bin/env bash
 case "$*" in
   *"erallm.new."*) exit 73 ;;
-  *"libcublas.so.12.bak."*) exit 75 ;;
+  *".erallm-backup-"*"-libcublas.so.12 "*) exit 75 ;;
 esac
 exec "{real_mv}" "$@"
 """,
         encoding="utf-8",
     )
     mv_fail.chmod(0o755)
-    r_fail = dist_tests._run_install_sh(
-        [
-            "--os",
-            "Linux",
-            "--arch",
-            "x86_64",
-            "--version",
-            "0.4.0",
-            "--cuda",
-            "--local-dir",
-            str(rel),
-            "--install-dir",
-            str(dest_fail),
-            "--no-modify-path",
-        ],
-        home=home,
-        extra_env={"PATH": f"{shim_fail}:{os.environ.get('PATH', '/usr/bin:/bin')}"},
+    retry_cmd = (
+        f'set -- --os Linux --arch x86_64 --version 0.4.0 --cuda --local-dir "{rel}" '
+        f'--install-dir "{dest_fail}" --no-modify-path; '
+        f'rc1=0; (source "{REPO_ROOT / "scripts/install.sh"}") || rc1=$?; '
+        f'rc2=0; (source "{REPO_ROOT / "scripts/install.sh"}") || rc2=$?; '
+        f'printf "rc1=%s rc2=%s\\n" "$rc1" "$rc2"'
     )
-    assert r_fail.returncode == 73
+    r_fail = subprocess.run(
+        ["bash", "-c", retry_cmd],
+        env={
+            **os.environ,
+            "HOME": str(home),
+            "PATH": f"{shim_fail}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "rc1=73 rc2=73" in r_fail.stdout, (r_fail.stdout, r_fail.stderr)
     assert (dest_fail / "erallm").is_file()
     assert "prior" in subprocess.check_output([str(dest_fail / "erallm"), "--version"], text=True)
     assert (dest_fail / "lib/libcublasLt.so.12").read_bytes() == b"PRIOR_CUBLASLT\n"
-    baks = list((dest_fail / "lib").glob("libcublas.so.12.bak.*"))
-    assert len(baks) == 1 and baks[0].read_bytes() == b"PRIOR_CUBLAS\n"
+    baks = sorted(dest_fail.glob(".erallm-backup-*/*-libcublas.so.12"))
+    assert len(baks) == 2, baks
+    assert any(p.read_bytes() == b"PRIOR_CUBLAS\n" for p in baks)
     assert "original backup preserved at" in r_fail.stderr
 
 
@@ -306,6 +307,17 @@ def test_website_separates_benchmark_revision_from_release_version_and_platforms
     assert 'RTX4090_MEASURED = { version: "v0.3.0", git: "93ac691" }' in metrics_040
     assert "Linux x86_64 CUDA 12/nocuda" in metrics_040
     assert "Linux x86_64 CUDA 12/nocuda" not in metrics_030
+    llms_040 = ed_040[REPO_ROOT / "website/public/llms.txt"]
+    assert "## v0.3.0 release highlights (measured baseline)" in llms_040
+    assert "What's new in v0.4.0" not in llms_040
+
+    # promote-release workflow MUST set GH_REPO and pass --repo to gh release download/edit
+    # because both checkouts live in subdirectories without a root .git directory.
+    wf_text = (REPO_ROOT / ".github/workflows/release-binaries.yml").read_text(encoding="utf-8")
+    promo_section = wf_text.split("  promote-release:", 1)[1]
+    assert "GH_REPO: ${{ github.repository }}" in promo_section
+    assert 'gh release download "$TAG" --repo "${GITHUB_REPOSITORY}"' in promo_section
+    assert 'gh release edit "$TAG" --repo "${GITHUB_REPOSITORY}"' in promo_section
 
     # If bun + website/node_modules exist locally, render real React components for both 0.3.0 & 0.4.0.
     bun = shutil.which("bun")

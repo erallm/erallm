@@ -107,7 +107,7 @@ fn session_engine_failure_invalidates_until_reset_and_quarantine_is_permanent() 
 }
 
 #[test]
-fn r1_regressions_cold_miss_reset_capture_err_capacity_unwind_and_gate_off() {
+fn cold_miss_reset_capture_err_capacity_unwind_and_gate_off() {
     // 1. BLOCKER-1: Back-to-back prefill A -> unrelated B without reset must reset native state.
     let mut hw = FakeSpecHardware::new(32, 64, false);
     hw.hash_native_history = true;
@@ -336,8 +336,8 @@ fn session_engine_sampled_early_reject_and_full_accept_with_bonus() {
 }
 
 #[test]
-fn r4_regressions_optional_snapshot_oom_and_cuda_gate_preserved_across_prefill() {
-    // 1. R4-M1: Recoverable host allocation failure (`Ok(None)` from capture) skips cache store
+fn optional_snapshot_oom_and_cuda_gate_preserved_across_prefill() {
+    // 1. Recoverable host allocation failure (`Ok(None)` from capture) skips cache store
     //    without failing prefill or invalidating the live session.
     let mut hw = FakeSpecHardware::new(32, 64, false);
     hw.skip_next_capture = true;
@@ -351,7 +351,7 @@ fn r4_regressions_optional_snapshot_oom_and_cuda_gate_preserved_across_prefill()
     assert!(!eng.prefix_cache().is_corrupted());
     assert!(eng.decode_step(5, StepMode::Greedy).is_ok());
 
-    // 2. R4-M2: Back-to-back CUDA prefill preserves SpecCostGate SerialProbe state; explicit
+    // 2. Back-to-back CUDA prefill preserves SpecCostGate SerialProbe state; explicit
     //    reset() clears it back to Spec.
     let hw_cuda = FakeSpecHardware::new(32, 64, false); // reset_gate_on_prefill == false
     let mut ctrl_cuda = make_cuda_ctrl(true, 64);

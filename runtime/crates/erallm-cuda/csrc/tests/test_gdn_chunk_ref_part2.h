@@ -116,7 +116,7 @@ inline bool run_exact_regression(const Inputs& in, const char* name) {
   return exact && zero && unguarded_fails && fb > 0u;
 }
 
-inline bool r1_r2_r3_regressions() {
+inline bool gdn_chunk_edge_regressions() {
   SplitMix64 rng(9001ULL);
   bool ok = true;
   {  // R1-B1: S=0, K=0, beta=0.5, V=131072 on the last token -> FP16 U overflow (inf * 0 = NaN) unguarded
@@ -539,6 +539,6 @@ inline bool run_all_gdn_chunk_tests() {
       "      chunk-64 WY vs sequential (Y & S_final, S0 != 0): max_abs FP32=%.3e Ozaki2=%.3e "
       "RawFP16=%.3e BF16=%.3e | Ozaki2 fallback tiles %u/%u\n",
       worst[0], worst[1], worst[2], worst[3], fb, tiles);
-  return r1_r2_r3_regressions() && ok && check_arena_chunk_scratch();
+  return gdn_chunk_edge_regressions() && ok && check_arena_chunk_scratch();
 }
 }  // namespace gdn_chunk_test

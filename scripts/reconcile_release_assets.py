@@ -324,6 +324,22 @@ def run_self_test() -> int:
         assert "Release notes header." in promo["updated_body"]
         assert f"/blob/{receipt_pin}/eval/published/v0.4.0-cuda.json" in promo["updated_body"]
 
+        # Promotion MUST fail closed when attested expected_sums_sha256 conflicts with API/actual digest.
+        try:
+            verify_existing_release_for_promotion(
+                release_040,
+                "0.4.0",
+                valid_gate,
+                repo="erallm/erallm",
+                commit_sha="a" * 40,
+                receipt_sha=receipt_pin,
+                expected_sums_sha256="0" * 64,
+                fetch_bytes=_promo_fetch,
+            )
+            raise AssertionError("expected promotion failure on conflicting expected_sums_sha256")
+        except ValueError as exc:
+            assert "expected_sums_sha256" in str(exc)
+
         # Promotion fails closed when null-digest archive download fails (404).
         try:
             verify_existing_release_for_promotion(
@@ -341,7 +357,7 @@ def run_self_test() -> int:
         except ValueError as exc:
             assert "failed to fetch remote asset" in str(exc)
 
-    print("[reconcile-release-assets] ok: 7/7 synthetic reconciliation & promotion cases passed")
+    print("[reconcile-release-assets] ok: 8/8 synthetic reconciliation & promotion cases passed")
     return 0
 
 

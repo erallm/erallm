@@ -35,7 +35,8 @@ def _seed_surface_files(
         "website/public/llms.txt": (
             f"> EraLLM runtime. v{ver} is live on GitHub Releases "
             "(prebuilt macOS Metal, Linux nocuda, and Windows x64 CUDA/nocuda archives), crates.io.\n"
-            f"## What's new in v{ver}\n"
+            "## v0.3.0 release highlights (measured baseline)\n"
+            "- CUDA MoE slab coalescing reduces RTX 4090 peak VRAM by 0.93 to 1.11 GiB.\n"
             f"Install v{ver} (prebuilt binaries and SHA256SUMS.txt: "
             f"https://github.com/erallm/erallm/releases/tag/v{ver}):\n"
             f"- [Releases (v{ver})](https://github.com/erallm/erallm/releases/tag/v{ver}): "

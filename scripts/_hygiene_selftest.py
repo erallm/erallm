@@ -263,7 +263,15 @@ def run_hygiene_self_test(root: Path) -> int:
     if not check_privacy_and_policy(rev_py_doc).errors:
         failures.append("rev_py_doc_bad: expected review-round docstring violation in Python")
 
-    total = 27 + len(line_cases) + len(fs_cases)
+    rev_rs_abbr = pad_py(base / "rev_rs_abbr_bad")
+    w(
+        rev_rs_abbr / "runtime/crates/erallm/src/t.rs",
+        "fn " + "r4_" + "regressions_example() {}\n",
+    )
+    if not check_privacy_and_policy(rev_rs_abbr).errors:
+        failures.append("rev_rs_abbr_bad: expected abbreviated rN_regressions violation in Rust")
+
+    total = 28 + len(line_cases) + len(fs_cases)
     shutil.rmtree(base)
     for f in failures:
         print(f"  FAIL: {f}")

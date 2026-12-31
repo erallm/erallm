@@ -647,8 +647,10 @@ def test_install_ps1_contract_and_optional_pwsh_parse() -> None:
     assert "SHA256SUMS.txt" in text
     assert "cublas64_12.dll" in text and "cublasLt64_12.dll" in text
     assert "NVIDIA_CUDA_EULA.txt" in text
-    assert ".erallm.exe.new.$PID" in text
+    assert ".erallm.exe.new.$RunId" in text
+    assert ".erallm-backup-$RunId" in text
     assert "[System.IO.File]::Replace(" in text
+    assert "[System.Management.Automation.Language.NullString]::Value" in text
     assert "$verifyExe" in text
     assert "original backup preserved" in text
     assert (REPO_ROOT / "scripts/tests/test_install_ps1.ps1").is_file()

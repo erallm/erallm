@@ -25,7 +25,7 @@ def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_
     # Null archive digest MUST trigger download fallback (404 -> FAIL; matching bytes -> PASS).
     def _null_cuda_404(url: str, timeout: float) -> tuple[int, str]:
         st, body = ok_040(url, timeout)
-        if "api.github.com" in url:
+        if "/releases/tags/" in url:
             payload = json.loads(body)
             for a in payload["assets"]:
                 if a["name"].endswith("gnu-cuda12.tar.gz"):
@@ -43,7 +43,7 @@ def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_
     # Null SHA256SUMS.txt digest MUST fail closed unless an independent digest is supplied.
     def _null_sums_digest(url: str, timeout: float) -> tuple[int, str]:
         st, body = ok_040(url, timeout)
-        if "api.github.com" in url:
+        if "/releases/tags/" in url:
             payload = json.loads(body)
             for a in payload["assets"]:
                 if a["name"] == "SHA256SUMS.txt":
@@ -56,6 +56,46 @@ def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_
         c["surface"] == "github-release" and "lacks a trusted" in c["detail"]
         for c in null_sums_rec["checks"]
     ), null_sums_rec["checks"]
+
+    # Stable 0.4.0 release with PENDING body or unpinned/failing receipts MUST fail verify-live.
+    def _stable_pending(url: str, timeout: float) -> tuple[int, str]:
+        st, body = ok_040(url, timeout)
+        if "/releases/tags/" in url:
+            payload = json.loads(body)
+            payload["body"] = "PENDING"
+            return st, json.dumps(payload)
+        return st, body
+
+    pend_rec = verify_live_release("0.4.0", fetch_fn=_stable_pending)
+    assert pend_rec["ok"] is False and any(
+        c["surface"] == "github-release-receipts" and not c["ok"] for c in pend_rec["checks"]
+    ), pend_rec["checks"]
+
+    # Prerelease 0.4.0 with PENDING body IS permitted when allow_prerelease=True.
+    def _pre_pending(url: str, timeout: float) -> tuple[int, str]:
+        st, body = ok_040(url, timeout)
+        if "/releases/tags/" in url:
+            payload = json.loads(body)
+            payload["prerelease"] = True
+            payload["body"] = "PENDING"
+            return st, json.dumps(payload)
+        return st, body
+
+    assert verify_live_release("0.4.0", fetch_fn=_pre_pending, allow_prerelease=True)["ok"] is True
+
+    # Stable 0.4.0 release with failing archived receipt JSON MUST fail github-release-receipts.
+    def _failed_live_cuda_receipt(url: str, timeout: float) -> tuple[int, str]:
+        st, body = ok_040(url, timeout)
+        if url.endswith("v0.4.0-cuda.json"):
+            payload = json.loads(body)
+            payload["status"] = "fail"
+            return st, json.dumps(payload)
+        return st, body
+
+    fail_arch_rec = verify_live_release("0.4.0", fetch_fn=_failed_live_cuda_receipt)
+    assert fail_arch_rec["ok"] is False and any(
+        c["surface"] == "github-release-receipts" and not c["ok"] for c in fail_arch_rec["checks"]
+    ), fail_arch_rec["checks"]
 
     # ADR-0005 / ADR-0007 device gate receipt verifier & version-derived surface matrix.
     with tempfile.TemporaryDirectory() as td:
@@ -208,6 +248,11 @@ def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_
         assert "land in the next release" not in ed_040[sroot / "README.md"]
         assert "Linux x86_64 CUDA 12/nocuda" in ed_040[sroot / "website/public/llms.txt"]
         assert "CycloneDX SBOM" in ed_040[sroot / "website/public/llms.txt"]
+        assert (
+            "## v0.3.0 release highlights (measured baseline)"
+            in ed_040[sroot / "website/public/llms.txt"]
+        )
+        assert "What's new in v0.4.0" not in ed_040[sroot / "website/public/llms.txt"]
         assert "Linux x86_64 CUDA 12/nocuda" in ed_040[sroot / "website/src/data/metrics.ts"]
         assert (
             'RTX4090_MEASURED = { version: "v0.3.0", git: "93ac691" }'
