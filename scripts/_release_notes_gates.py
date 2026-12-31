@@ -326,9 +326,17 @@ def find_gate_section_spans(body: str) -> tuple[list[tuple[int, int, str]], str 
                             ):
                                 break
                             para -= 1
-                        if para < j and para > idx + 1 and not lines[para - 1].strip():
-                            stop_j = para
-                            break
+                        if para < j and para > idx + 1:
+                            prev_bound = lines[para - 1].rstrip("\r\n")
+                            if (
+                                not prev_bound.strip()
+                                or masked[para - 1]
+                                or _in_comment(starts[para - 1])
+                                or _THEMATIC_BREAK_RE.match(prev_bound)
+                                or _ATX_ANY_RE.match(prev_bound)
+                            ):
+                                stop_j = para
+                                break
                 j += 1
             last_nb = idx
             for k in range(stop_j - 1, idx - 1, -1):

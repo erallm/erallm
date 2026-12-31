@@ -676,8 +676,9 @@ def validate_gate_doc_binding(
     *,
     ver: str = "",
     commit_sha: str = "",
-) -> None:
-    """Verify a ready device-gate document is strictly bound to the target release and commit."""
+    receipt_sha: str = "",
+) -> str:
+    """Verify a ready device-gate document is bound to target release, commit, and receipt SHA."""
     if not isinstance(gate_doc, dict) or gate_doc.get("ready") is not True:
         errs = (
             "; ".join(gate_doc.get("errors", [])[:3])
@@ -702,6 +703,22 @@ def validate_gate_doc_binding(
         raise ValueError(
             f"device gate receipt commit_sha `{gate_doc.get('commit_sha')!r}` != `{commit_sha}`"
         )
+    doc_pin = str(gate_doc.get("receipt_commit_sha") or "").strip()
+    arg_pin = receipt_sha.strip()
+    if doc_pin and not _SHA40_RE.fullmatch(doc_pin):
+        raise ValueError(f"invalid gate_doc receipt_commit_sha `{doc_pin}` (expected 40-char SHA)")
+    if arg_pin and not _SHA40_RE.fullmatch(arg_pin):
+        raise ValueError(f"invalid receipt_sha `{arg_pin}` (expected 40-char SHA)")
+    if doc_pin and arg_pin and doc_pin != arg_pin:
+        raise ValueError(
+            f"receipt_sha `{arg_pin}` conflicts with verified gate_doc receipt_commit_sha `{doc_pin}`"
+        )
+    resolved_pin = doc_pin or arg_pin
+    if ver and parse_ver_tuple(ver) > (0, 3, 0) and not resolved_pin:
+        raise ValueError(
+            f"v{ver} promotion requires a 40-char receipt_commit_sha / receipt_sha pin"
+        )
+    return resolved_pin
 
 
 def verify_existing_release_for_promotion(
@@ -718,7 +735,9 @@ def verify_existing_release_for_promotion(
     fetch_bytes: FetchBytesFn | None = None,
 ) -> dict[str, Any]:
     """Verify an existing GitHub Release for promotion/notes refresh without rebuilding archives."""
-    validate_gate_doc_binding(gate_doc, ver=ver, commit_sha=commit_sha)
+    resolved_receipt_sha = validate_gate_doc_binding(
+        gate_doc, ver=ver, commit_sha=commit_sha, receipt_sha=receipt_sha
+    )
 
     ok, detail, verified_shas = verify_release_sums_and_assets(
         release_payload,
@@ -739,7 +758,7 @@ def verify_existing_release_for_promotion(
         gate_doc,
         repo=repo,
         commit_sha=commit_sha,
-        receipt_sha=receipt_sha,
+        receipt_sha=resolved_receipt_sha,
         expected_ver=ver,
     )
     return {

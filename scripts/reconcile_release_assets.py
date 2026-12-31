@@ -25,6 +25,7 @@ from typing import Any
 
 from release_integrity import (
     FetchBytesFn,
+    parse_ver_tuple,
     reconcile_release_notes,
     release_asset_names,
     resolve_remote_asset_sha256,
@@ -33,11 +34,24 @@ from release_integrity import (
 )
 
 
-def _target_ver_from_payload(release_payload: dict[str, Any], ver: str = "") -> str:
-    if ver.strip():
-        return ver.strip().lstrip("v")
+def _target_ver_from_payload(
+    release_payload: dict[str, Any], ver: str = "", *, require_tag: bool = False
+) -> str:
     raw_tag = str(release_payload.get("tag_name") or "").strip()
-    return raw_tag[1:] if raw_tag.startswith("v") and len(raw_tag) > 1 else ""
+    tag_ver = ""
+    if raw_tag:
+        if not raw_tag.startswith("v"):
+            raise ValueError(f"release payload tag_name `{raw_tag}` must start with `v`")
+        tag_ver = raw_tag[1:]
+        parse_ver_tuple(tag_ver)
+    exp_ver = ver.strip().lstrip("v")
+    if exp_ver:
+        parse_ver_tuple(exp_ver)
+    if require_tag and not tag_ver:
+        raise ValueError("release payload missing valid `tag_name` for verified promotion")
+    if tag_ver and exp_ver and tag_ver != exp_ver:
+        raise ValueError(f"release payload tag_name `{raw_tag}` != expected version `v{exp_ver}`")
+    return tag_ver or exp_ver
 
 
 def reconcile_existing_release(
@@ -56,9 +70,12 @@ def reconcile_existing_release(
 ) -> dict[str, Any]:
     """Compare local assets against an existing GitHub Release without blind overwrites."""
     existing_prerelease = release_payload.get("prerelease")
-    target_ver = _target_ver_from_payload(release_payload, ver)
+    target_ver = _target_ver_from_payload(release_payload, ver, require_tag=gate_ready)
+    resolved_receipt_sha = ""
     if gate_ready:
-        validate_gate_doc_binding(gate_doc, ver=target_ver, commit_sha=commit_sha)
+        resolved_receipt_sha = validate_gate_doc_binding(
+            gate_doc, ver=target_ver, commit_sha=commit_sha, receipt_sha=receipt_sha
+        )
     if existing_prerelease is False and not gate_ready:
         raise ValueError(
             "refusing to modify promoted non-prerelease without verified CUDA + Metal device gate receipts"
@@ -104,7 +121,7 @@ def reconcile_existing_release(
             gate_doc,
             repo=repo,
             commit_sha=commit_sha or str(gate_doc.get("commit_sha") or ""),
-            receipt_sha=receipt_sha,
+            receipt_sha=resolved_receipt_sha,
             expected_ver=target_ver,
         )
 
@@ -391,6 +408,9 @@ def run_self_test() -> int:
         for sample_tail in (
             "Release\nMigration\n---------\n\nKEEP\n",
             "Use `<!--`\n\n## Migration\n\nKEEP\n",
+            "---\nMigration\n---------\n\nKEEP\n",
+            "<!-- upgrade guide -->\nMigration\n---------\n\nKEEP\n",
+            "~~~\ncmd\n~~~\nMigration\n---------\n\nKEEP\n",
         ):
             mig_body = "### Device gate receipts (ADR-0005 / ADR-0007)\n\nPENDING\n\n" + sample_tail
             mig_plan = verify_existing_release_for_promotion(
@@ -404,6 +424,17 @@ def run_self_test() -> int:
             )
             assert "KEEP" in mig_plan["updated_body"] and "Migration" in mig_plan["updated_body"]
             assert "PENDING" not in mig_plan["updated_body"]
+            mig_repeat = verify_existing_release_for_promotion(
+                {**release_040, "prerelease": False, "body": mig_plan["updated_body"]},
+                "0.4.0",
+                valid_gate,
+                repo="erallm/erallm",
+                commit_sha="a" * 40,
+                receipt_sha=receipt_pin,
+                fetch_bytes=_promo_fetch,
+            )
+            assert mig_repeat["should_update_notes"] is False
+            assert mig_repeat["updated_body"] == mig_plan["updated_body"]
         indented_example = (
             "Notes\n\n"
             "    <!-- erallm-device-gates:start -->\n"
@@ -527,7 +558,54 @@ def run_self_test() -> int:
         except ValueError as exc:
             assert "version/tag mismatch" in str(exc), exc
 
-    print("[reconcile-release-assets] ok: 11/11 synthetic reconciliation & promotion cases passed")
+        # 10. Conflicting receipt_sha override and mismatched payload tag_name MUST fail closed.
+        pinned_gate = {**valid_gate, "receipt_commit_sha": receipt_pin}
+        conflict_pin = "e" * 40
+        try:
+            verify_existing_release_for_promotion(
+                release_040,
+                "0.4.0",
+                pinned_gate,
+                repo="erallm/erallm",
+                commit_sha="a" * 40,
+                receipt_sha=conflict_pin,
+                fetch_bytes=_promo_fetch,
+            )
+            raise AssertionError("expected promotion failure for conflicting receipt_sha")
+        except ValueError as exc:
+            assert "conflicts with verified gate_doc receipt_commit_sha" in str(exc), exc
+        try:
+            reconcile_existing_release(
+                {"tag_name": "v0.4.0", "prerelease": True, "body": "PENDING", "assets": []},
+                [],
+                gate_ready=True,
+                gate_doc=pinned_gate,
+                ver="0.4.0",
+                commit_sha="a" * 40,
+                receipt_sha=conflict_pin,
+            )
+            raise AssertionError("expected reconcile failure for conflicting receipt_sha")
+        except ValueError as exc:
+            assert "conflicts with verified gate_doc receipt_commit_sha" in str(exc), exc
+        for bad_tag_payload in (
+            {"tag_name": "v0.5.0", "prerelease": True, "body": "PENDING", "assets": []},
+            {"prerelease": True, "body": "PENDING", "assets": []},
+        ):
+            try:
+                reconcile_existing_release(
+                    bad_tag_payload,
+                    [],
+                    gate_ready=True,
+                    gate_doc=pinned_gate,
+                    ver="0.4.0",
+                    commit_sha="a" * 40,
+                    receipt_sha=receipt_pin,
+                )
+                raise AssertionError(f"expected reconcile failure for payload {bad_tag_payload}")
+            except ValueError as exc:
+                assert "tag_name" in str(exc), exc
+
+    print("[reconcile-release-assets] ok: 12/12 synthetic reconciliation & promotion cases passed")
     return 0
 
 
