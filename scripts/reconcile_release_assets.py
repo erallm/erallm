@@ -357,7 +357,90 @@ def run_self_test() -> int:
         except ValueError as exc:
             assert "failed to fetch remote asset" in str(exc)
 
-    print("[reconcile-release-assets] ok: 8/8 synthetic reconciliation & promotion cases passed")
+        # 7. Legacy H1 preservation + byte-stable idempotent refreshes (LF & CRLF).
+        legacy_h1_body = (
+            "### Device gate receipts (ADR-0005 / ADR-0007)\n\n"
+            "#### Subnote\nPENDING\n\n# Upgrade\nKEEP\n"
+        )
+        promo_h1 = verify_existing_release_for_promotion(
+            {**release_040, "body": legacy_h1_body},
+            "0.4.0",
+            valid_gate,
+            repo="erallm/erallm",
+            commit_sha="a" * 40,
+            receipt_sha=receipt_pin,
+            fetch_bytes=_promo_fetch,
+        )
+        assert "# Upgrade\nKEEP\n" in promo_h1["updated_body"]
+        assert "PENDING" not in promo_h1["updated_body"]
+        for sample in (
+            promo_h1["updated_body"],
+            promo_h1["updated_body"].replace("\n", "\r\n"),
+        ):
+            again = verify_existing_release_for_promotion(
+                {**release_040, "prerelease": False, "body": sample},
+                "0.4.0",
+                valid_gate,
+                repo="erallm/erallm",
+                commit_sha="a" * 40,
+                receipt_sha=receipt_pin,
+                fetch_bytes=_promo_fetch,
+            )
+            assert again["should_update_notes"] is False and again["updated_body"] == sample
+
+        # 8. Duplicate gate sections & conflicting historical receipt pins fail closed in BOTH
+        # promotion and tag-reconciliation paths.
+        dup_body = (
+            "### Device gate receipts (ADR-0005 / ADR-0007)\n\nPENDING\n\n"
+            "### Device gate receipts (ADR-0005 / ADR-0007)\n\nPENDING\n"
+        )
+        stale_pin_body = (
+            "### Device gate receipts (ADR-0005 / ADR-0007)\n\nPENDING\n\n"
+            "## Details\n"
+            f"https://github.com/erallm/erallm/blob/{'c' * 40}/eval/published/v0.4.0-cuda.json\n"
+        )
+        for bad_body, needle in (
+            (dup_body, "duplicate device-gate sections"),
+            (stale_pin_body, "must pin only"),
+        ):
+            try:
+                verify_existing_release_for_promotion(
+                    {**release_040, "body": bad_body},
+                    "0.4.0",
+                    valid_gate,
+                    repo="erallm/erallm",
+                    commit_sha="a" * 40,
+                    receipt_sha=receipt_pin,
+                    fetch_bytes=_promo_fetch,
+                )
+                raise AssertionError(f"expected promotion failure for {needle}")
+            except ValueError as exc:
+                assert needle in str(exc), exc
+            try:
+                reconcile_existing_release(
+                    {
+                        "prerelease": True,
+                        "body": bad_body,
+                        "assets": [
+                            {
+                                "name": "a.tar.gz",
+                                "state": "uploaded",
+                                "size": len(a_bytes),
+                                "digest": f"sha256:{a_sha}",
+                            }
+                        ],
+                    },
+                    [a_file],
+                    gate_ready=True,
+                    gate_doc=valid_gate,
+                    commit_sha="a" * 40,
+                    receipt_sha=receipt_pin,
+                )
+                raise AssertionError(f"expected reconcile failure for {needle}")
+            except ValueError as exc:
+                assert needle in str(exc), exc
+
+    print("[reconcile-release-assets] ok: 10/10 synthetic reconciliation & promotion cases passed")
     return 0
 
 

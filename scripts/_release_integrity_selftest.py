@@ -159,6 +159,93 @@ def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_
         c["surface"] == "github-release-receipts" and not c["ok"] for c in pend_fail["checks"]
     ), pend_fail["checks"]
 
+    # Non-visible URLs (HTML comments, code spans/fences, link labels, images, unused ref defs)
+    # MUST NOT satisfy live verification; bare GFM trailing punctuation MUST normalize for both
+    # valid links and conflicting pins.
+    cuda_url = (
+        f"https://github.com/erallm/erallm/blob/{'b' * 40}/eval/published/results/v0.4.0-cuda.json"
+    )
+    conflict_cuda_url = (
+        f"https://github.com/erallm/erallm/blob/{'c' * 40}/eval/published/results/v0.4.0-cuda.json"
+    )
+    for label, mutate in (
+        (
+            "comment-hidden",
+            lambda b: b.replace(cuda_url, f"{cuda_url}.gz") + f"\n<!-- {cuda_url} -->",
+        ),
+        (
+            "label-spoof",
+            lambda b: b.replace(cuda_url, f"[{cuda_url}](missing.json)"),
+        ),
+        (
+            "inline-code",
+            lambda b: b.replace(cuda_url, f"`{cuda_url}`"),
+        ),
+        (
+            "image-only",
+            lambda b: b.replace(cuda_url, f"![alt]({cuda_url})"),
+        ),
+        (
+            "unused-ref",
+            lambda b: b.replace(cuda_url, "[cuda](missing.json)") + f"\n\n[r1]: {cuda_url}\n",
+        ),
+        (
+            "conflict-comma",
+            lambda b: b + f"\nEarlier {conflict_cuda_url}, see above.\n",
+        ),
+        (
+            "conflict-period",
+            lambda b: b + f"\nEarlier {conflict_cuda_url}.\n",
+        ),
+        (
+            "conflict-semi",
+            lambda b: b + f"\nEarlier {conflict_cuda_url}; details.\n",
+        ),
+    ):
+
+        def _mut_fn(url: str, timeout: float, fn: Any = mutate) -> tuple[int, str]:
+            st, body = ok_040(url, timeout)
+            if "/releases/tags/" in url:
+                payload = json.loads(body)
+                payload["body"] = fn(payload["body"])
+                return st, json.dumps(payload)
+            return st, body
+
+        res = verify_live_release("0.4.0", fetch_fn=_mut_fn)
+        assert res["ok"] is False and any(
+            c["surface"] == "github-release-receipts" and not c["ok"] for c in res["checks"]
+        ), (label, res["checks"])
+
+    # Bare URL followed by GFM terminal punctuation (comma) MUST pass live verification.
+    def _bare_comma(url: str, timeout: float) -> tuple[int, str]:
+        st, body = ok_040(url, timeout)
+        if "/releases/tags/" in url:
+            payload = json.loads(body)
+            payload["body"] = payload["body"].replace(cuda_url, f"{cuda_url},")
+            return st, json.dumps(payload)
+        return st, body
+
+    assert verify_live_release("0.4.0", fetch_fn=_bare_comma)["ok"] is True
+
+    # Duplicate device-gate sections MUST fail live verification.
+    def _dup_gates(url: str, timeout: float) -> tuple[int, str]:
+        st, body = ok_040(url, timeout)
+        if "/releases/tags/" in url:
+            payload = json.loads(body)
+            payload["body"] = (
+                "<!-- erallm-device-gates:start -->\n"
+                + payload["body"]
+                + "\n<!-- erallm-device-gates:end -->\n\n"
+                "### Device gate receipts (ADR-0005 / ADR-0007)\n\nPENDING\n"
+            )
+            return st, json.dumps(payload)
+        return st, body
+
+    dup_res = verify_live_release("0.4.0", fetch_fn=_dup_gates)
+    assert dup_res["ok"] is False and any(
+        c["surface"] == "github-release-receipts" and not c["ok"] for c in dup_res["checks"]
+    ), dup_res["checks"]
+
     def _mixed_cuda_pin(url: str, timeout: float) -> tuple[int, str]:
         st, body = ok_040(url, timeout)
         if "/releases/tags/" in url:

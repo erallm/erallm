@@ -22,10 +22,32 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from _release_notes_gates import (
+    GATE_HEADING as GATE_HEADING,
+)
+from _release_notes_gates import (
+    GATE_NOTES_END as GATE_NOTES_END,
+)
+from _release_notes_gates import (
+    GATE_NOTES_START as GATE_NOTES_START,
+)
+from _release_notes_gates import (
+    RECEIPT_REL_PATTERN as _RECEIPT_REL_PATTERN,
+)
+from _release_notes_gates import (
+    RECEIPT_REL_RE as _RECEIPT_REL_RE,
+)
+from _release_notes_gates import (
+    reconcile_release_notes as reconcile_release_notes,
+)
+from _release_notes_gates import (
+    render_device_gate_block as render_device_gate_block,
+)
+from _release_notes_gates import (
+    validate_release_notes_receipt_links,
+)
+
 MSL_MANIFEST_REL = "runtime/crates/erallm-metal/shaders/MSL_MANIFEST.sha256"
-GATE_NOTES_START = "<!-- erallm-device-gates:start -->"
-GATE_NOTES_END = "<!-- erallm-device-gates:end -->"
-GATE_HEADING = "### Device gate receipts (ADR-0005 / ADR-0007)"
 
 _SEMVER_PARTS_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _SHA256_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})[ ][ \*](.+)$")
@@ -312,10 +334,6 @@ def _git_head_sha(repo_root: Path) -> str:
     return sha if proc.returncode == 0 and _SHA40_RE.fullmatch(sha) else ""
 
 
-_RECEIPT_REL_PATTERN = r"eval/published/[A-Za-z0-9._/-]+\.json"
-_RECEIPT_REL_RE = re.compile(rf"^{_RECEIPT_REL_PATTERN}$")
-
-
 def _check_local_path_exact(root: Path, rel: str) -> str | None:
     cur = root
     for part in Path(rel).parts:
@@ -579,27 +597,12 @@ def verify_live_release_device_receipts(
         return False, f"{tag} prerelease=True (not promoted)"
 
     body = str(release_payload.get("body") or "")
-    span = _find_gate_section_span(body)
-    gate_text = body[span[0] : span[1]] if span is not None else body
-    if re.search(r"\bPENDING\b", gate_text):
-        return False, f"{tag} stable release notes still mark device gates PENDING"
+    receipt_sha, linked, notes_err = validate_release_notes_receipt_links(body, ver=ver, repo=repo)
+    if notes_err:
+        return False, notes_err
     if parse_ver_tuple(ver) <= (0, 3, 0):
         return True, f"{tag} pre-v0.4.0 release notes verified (no PENDING marker)"
-
     manifest_rel = f"eval/published/release_gates/{tag}.json"
-    link_re = re.compile(
-        rf"https://github\.com/{re.escape(repo)}/blob/([0-9a-f]{{40}})/([^\s)\]>\"'`]+)"
-    )
-    linked: dict[str, set[str]] = {}
-    for m in link_re.finditer(body):
-        if _RECEIPT_REL_RE.fullmatch(m.group(2)):
-            linked.setdefault(m.group(2), set()).add(m.group(1))
-    if manifest_rel not in linked:
-        return False, f"{tag} stable release notes missing pinned link to `{manifest_rel}`"
-    if len(linked[manifest_rel]) != 1:
-        n = len(linked[manifest_rel])
-        return False, f"{tag} release manifest `{manifest_rel}` must pin 1 SHA (found {n})"
-    receipt_sha = next(iter(linked[manifest_rel]))
 
     fetcher = fetch_bytes or _default_fetch_bytes
     _get = lambda url, accept: fetcher(url, _gh_headers(url, accept, token), timeout)  # noqa: E731
@@ -671,74 +674,6 @@ def verify_live_release_device_receipts(
         f"{tag} verified pinned receipts at {receipt_sha[:12]} "
         f"(CUDA: {gates_out['cuda']['device']}; Metal: {gates_out['metal']['device']})",
     )
-
-
-def render_device_gate_block(
-    gate_doc: dict[str, Any], *, repo: str, commit_sha: str, receipt_sha: str = ""
-) -> str:
-    """Render the managed ADR-0005 / ADR-0007 release notes section pinned to receipt_sha."""
-    ref_pin = receipt_sha.strip() or str(gate_doc.get("receipt_commit_sha") or "").strip() or "main"
-    if gate_doc.get("ready"):
-        c = gate_doc["gates"]["cuda"]
-        m = gate_doc["gates"]["metal"]
-        c_url = f"https://github.com/{repo}/blob/{ref_pin}/{c['receipt_ref']}"
-        m_url = f"https://github.com/{repo}/blob/{ref_pin}/{m['receipt_ref']}"
-        manifest_url = f"https://github.com/{repo}/blob/{ref_pin}/{gate_doc['receipt_manifest']}"
-        body = (
-            f"VERIFIED for `{commit_sha}` "
-            f"(manifest [`{gate_doc['receipt_manifest']}`]({manifest_url}) at `{ref_pin[:12]}`): "
-            f"CUDA ({c['device']}): [`{c['receipt_ref']}`]({c_url}); "
-            f"Metal ({m['device']}, 0-ULP shader manifest `{m['shader_manifest_sha256'][:12]}`): "
-            f"[`{m['receipt_ref']}`]({m_url})."
-        )
-    else:
-        reasons = "; ".join(gate_doc.get("errors", [])[:3]) or "receipt manifest missing"
-        ver = gate_doc.get("version", "unknown")
-        body = (
-            f"PENDING: Published as a GitHub pre-release because verified RTX 4090 (CUDA) + "
-            f"Apple Silicon (Metal) device gate receipts (`eval/published/release_gates/v{ver}.json` "
-            f"on `main`) are not yet verified for `{commit_sha}` ({reasons}; ADR-0005 / ADR-0007)."
-        )
-    return f"{GATE_NOTES_START}\n{GATE_HEADING}\n\n{body}\n{GATE_NOTES_END}"
-
-
-def _find_gate_section_span(body: str) -> tuple[int, int] | None:
-    s_idx = body.find(GATE_NOTES_START)
-    if s_idx != -1:
-        e_idx = body.find(GATE_NOTES_END, s_idx)
-        if e_idx != -1:
-            return s_idx, e_idx + len(GATE_NOTES_END)
-    m = re.search(rf"^{re.escape(GATE_HEADING)}\s*$", body, flags=re.MULTILINE)
-    if m is not None:
-        nxt = re.search(r"^#{2,3}\s+", body[m.end() :], flags=re.MULTILINE)
-        return m.start(), (m.end() + nxt.start() if nxt else len(body))
-    return None
-
-
-def reconcile_release_notes(
-    existing_body: str,
-    gate_doc: dict[str, Any],
-    *,
-    repo: str,
-    commit_sha: str,
-    receipt_sha: str = "",
-) -> tuple[str, bool]:
-    """Update only the managed device-gate section while preserving unrelated release notes."""
-    managed = render_device_gate_block(
-        gate_doc, repo=repo, commit_sha=commit_sha, receipt_sha=receipt_sha
-    )
-    body = existing_body or ""
-    span = _find_gate_section_span(body)
-    if span is not None:
-        prefix = body[: span[0]].rstrip("\n")
-        suffix = body[span[1] :].lstrip("\n")
-        parts = [p for p in (prefix, managed, suffix) if p]
-        updated = "\n\n".join(parts) + "\n"
-    elif body.strip() in ("", "PENDING"):
-        updated = managed + "\n"
-    else:
-        updated = body.rstrip() + "\n\n" + managed + "\n"
-    return updated, updated != body
 
 
 def verify_existing_release_for_promotion(
