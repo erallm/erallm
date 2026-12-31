@@ -324,7 +324,7 @@ def _validate_receipt_rel_path(ref: Any, label: str) -> tuple[str, str | None]:
         )
     if not p.parts or p.parts[:2] != ("eval", "published"):
         return "", f"receipt `{label}.receipt_ref` must live under `eval/published/`: `{clean}`"
-    return clean, None
+    return p.as_posix(), None
 
 
 def _load_archived_receipt(
@@ -368,10 +368,37 @@ def _validate_device_gate_doc(
     elif expected_sha and sha != expected_sha:
         errs.append(f"receipt commit_sha `{sha}` != expected `{expected_sha}`")
 
+    manifest_rel = f"eval/published/release_gates/v{ver}.json"
+
+    def _load_gate_archive(ref: Any, label: str) -> tuple[str, dict[str, Any] | None, str | None]:
+        clean, path_err = _validate_receipt_rel_path(ref, label)
+        if path_err:
+            return "", None, path_err
+        if clean == manifest_rel:
+            return "", None, f"{label} receipt_ref must not point to manifest `{manifest_rel}`"
+        return load_archived(clean, label)
+
     gates = doc.get("gates")
     if not isinstance(gates, dict):
         errs.append("receipt missing `gates` object")
         return errs, sha, {}
+
+    def _check_archive(
+        arch: dict[str, Any], ref: str, kind: str, dev_re: re.Pattern[str], sum_dev: str
+    ) -> None:
+        if arch.get("status") != "pass":
+            errs.append(
+                f"archived {kind} receipt `{ref}` status must be `pass`, got `{arch.get('status')!r}`"
+            )
+        if sha and arch.get("commit_sha") != sha:
+            errs.append(
+                f"archived {kind} receipt `{ref}` commit_sha `{arch.get('commit_sha')!r}` != `{sha}`"
+            )
+        adev = arch.get("device")
+        if not isinstance(adev, str) or not dev_re.search(adev) or _FAKE_DEVICE_RE.search(adev):
+            errs.append(f"archived {kind} receipt `{ref}` invalid device `{adev!r}`")
+        elif sum_dev and _norm_ws(adev) != _norm_ws(sum_dev):
+            errs.append(f"archived {kind} receipt `{ref}` device `{adev}` != summary `{sum_dev}`")
 
     cuda = gates.get("cuda")
     cuda_info: dict[str, str] = {}
@@ -391,32 +418,12 @@ def _validate_device_gate_doc(
             )
         else:
             cuda_info["device"] = c_dev.strip()
-        c_ref, c_arch, c_ref_err = load_archived(cuda.get("receipt_ref"), "gates.cuda")
+        c_ref, c_arch, c_ref_err = _load_gate_archive(cuda.get("receipt_ref"), "gates.cuda")
         if c_ref_err:
             errs.append(c_ref_err)
         elif c_arch is not None:
             cuda_info["receipt_ref"] = c_ref
-            if c_arch.get("status") != "pass":
-                errs.append(
-                    f"archived CUDA receipt `{c_ref}` status must be `pass`, got `{c_arch.get('status')!r}`"
-                )
-            if sha and c_arch.get("commit_sha") != sha:
-                errs.append(
-                    f"archived CUDA receipt `{c_ref}` commit_sha `{c_arch.get('commit_sha')!r}` != `{sha}`"
-                )
-            arch_dev = c_arch.get("device")
-            if (
-                not isinstance(arch_dev, str)
-                or not _RTX4090_DEVICE_RE.search(arch_dev)
-                or _FAKE_DEVICE_RE.search(arch_dev)
-            ):
-                errs.append(
-                    f"archived CUDA receipt `{c_ref}` device must be RTX 4090, got `{arch_dev!r}`"
-                )
-            elif "device" in cuda_info and _norm_ws(arch_dev) != _norm_ws(cuda_info["device"]):
-                errs.append(
-                    f"archived CUDA receipt `{c_ref}` device `{arch_dev}` != summary `{cuda_info['device']}`"
-                )
+            _check_archive(c_arch, c_ref, "CUDA", _RTX4090_DEVICE_RE, cuda_info.get("device", ""))
 
     metal = gates.get("metal")
     metal_info: dict[str, str] = {}
@@ -449,32 +456,12 @@ def _validate_device_gate_doc(
             )
         else:
             metal_info["shader_manifest_sha256"] = m_sha
-        m_ref, m_arch, m_ref_err = load_archived(metal.get("receipt_ref"), "gates.metal")
+        m_ref, m_arch, m_ref_err = _load_gate_archive(metal.get("receipt_ref"), "gates.metal")
         if m_ref_err:
             errs.append(m_ref_err)
         elif m_arch is not None:
             metal_info["receipt_ref"] = m_ref
-            if m_arch.get("status") != "pass":
-                errs.append(
-                    f"archived Metal receipt `{m_ref}` status must be `pass`, got `{m_arch.get('status')!r}`"
-                )
-            if sha and m_arch.get("commit_sha") != sha:
-                errs.append(
-                    f"archived Metal receipt `{m_ref}` commit_sha `{m_arch.get('commit_sha')!r}` != `{sha}`"
-                )
-            arch_dev = m_arch.get("device")
-            if (
-                not isinstance(arch_dev, str)
-                or not _APPLE_SILICON_RE.search(arch_dev)
-                or _FAKE_DEVICE_RE.search(arch_dev)
-            ):
-                errs.append(
-                    f"archived Metal receipt `{m_ref}` device must be Apple Silicon, got `{arch_dev!r}`"
-                )
-            elif "device" in metal_info and _norm_ws(arch_dev) != _norm_ws(metal_info["device"]):
-                errs.append(
-                    f"archived Metal receipt `{m_ref}` device `{arch_dev}` != summary `{metal_info['device']}`"
-                )
+            _check_archive(m_arch, m_ref, "Metal", _APPLE_SILICON_RE, metal_info.get("device", ""))
             if m_arch.get("shader_manifest_zero_ulp") is not True:
                 errs.append(
                     f"archived Metal receipt `{m_ref}` shader_manifest_zero_ulp must be true"
@@ -484,6 +471,9 @@ def _validate_device_gate_doc(
                 errs.append(
                     f"archived Metal receipt `{m_ref}` shader_manifest_sha256 `{arch_msl!r}` != frozen tag `{expected_msl_sha}`"
                 )
+    c_seen, m_seen = cuda_info.get("receipt_ref", ""), metal_info.get("receipt_ref", "")
+    if c_seen and m_seen and c_seen == m_seen:
+        errs.append(f"CUDA and Metal receipts must reference distinct archive files (`{c_seen}`)")
     return errs, sha, {"cuda": cuda_info, "metal": metal_info}
 
 
@@ -648,8 +638,6 @@ def verify_live_release_device_receipts(
         clean, path_err = _validate_receipt_rel_path(ref, label)
         if path_err:
             return "", None, path_err
-        if clean == manifest_rel:
-            return "", None, f"{label} receipt_ref must not point to manifest `{manifest_rel}`"
         pins = linked.get(clean)
         if not pins:
             return (
@@ -676,8 +664,6 @@ def verify_live_release_device_receipts(
     )
     if errs:
         return False, "; ".join(errs[:3])
-    if gates_out["cuda"]["receipt_ref"] == gates_out["metal"]["receipt_ref"]:
-        return False, f"{tag} CUDA and Metal receipts must reference distinct archive files"
     return (
         True,
         f"{tag} verified pinned receipts at {receipt_sha[:12]} "

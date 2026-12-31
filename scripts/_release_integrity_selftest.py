@@ -266,6 +266,56 @@ def test_integrity_and_device_gates(rel_mod: Any, base_seed: dict[str, str], ok_
         assert not verify_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)[0]
         _write_text(groot / metal_ref, json.dumps(metal_arch))
 
+        # Local promotion gate MUST reject manifest self-reference and shared CUDA/Metal archives
+        # (including `./` path aliases) using the same shared validator as live verification.
+        manifest_rel = "eval/published/release_gates/v0.4.0.json"
+        self_ref_doc = {
+            **valid_receipt,
+            "status": "pass",
+            "device": "NVIDIA GeForce RTX 4090",
+            "gates": {
+                **valid_receipt["gates"],
+                "cuda": {**valid_receipt["gates"]["cuda"], "receipt_ref": f"./{manifest_rel}"},
+            },
+        }
+        _write_text(receipt_file, json.dumps(self_ref_doc))
+        g_self = inspect_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
+        assert g_self["ready"] is False and any("manifest" in e for e in g_self["errors"]), g_self
+
+        comb_ref = "eval/published/results/v0.4.0-combined.json"
+        comb_dev = "NVIDIA GeForce RTX 4090 + Apple M4 Max"
+        _write_text(
+            groot / comb_ref,
+            json.dumps(
+                {
+                    "status": "pass",
+                    "device": comb_dev,
+                    "commit_sha": sha_ok,
+                    "shader_manifest_zero_ulp": True,
+                    "shader_manifest_sha256": msl_sha,
+                }
+            ),
+        )
+        dup_ref_doc = {
+            **valid_receipt,
+            "gates": {
+                "cuda": {
+                    **valid_receipt["gates"]["cuda"],
+                    "device": comb_dev,
+                    "receipt_ref": comb_ref,
+                },
+                "metal": {
+                    **valid_receipt["gates"]["metal"],
+                    "device": comb_dev,
+                    "receipt_ref": f"./{comb_ref}",
+                },
+            },
+        }
+        _write_text(receipt_file, json.dumps(dup_ref_doc))
+        g_dup = inspect_device_gate_receipts(groot, "0.4.0", expected_sha=sha_ok)
+        assert g_dup["ready"] is False and any("distinct" in e for e in g_dup["errors"]), g_dup
+        _write_text(receipt_file, json.dumps(valid_receipt))
+
         # Surface rules derive Linux CUDA platform claims across README, llms.txt, AND metrics.ts.
         sroot = groot / "surf"
         for rel, body in base_seed.items():
