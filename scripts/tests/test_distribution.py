@@ -173,6 +173,76 @@ def test_install_sh_safe_path_quoting_special_chars(tmp_path: Path) -> None:
         assert "erallm 0.4.0 (aarch64-apple-darwin)" in probe.stdout
 
 
+def test_install_sh_bash_login_and_non_login_path(tmp_path: Path) -> None:
+    bash_bin = shutil.which("bash")
+    if bash_bin is None:
+        pytest.skip("bash not available")
+        return
+    rel = tmp_path / "release"
+    _seed_release_dir(rel)
+
+    def _run_bash(home: Path, flags: list[str], cmd: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [bash_bin, *flags, cmd],
+            capture_output=True,
+            text=True,
+            env={"HOME": str(home), "SHELL": bash_bin, "PATH": "/usr/bin:/bin", "TERM": "xterm"},
+            check=False,
+        )
+
+    # 1. Clean HOME: creates .bash_profile + .bashrc, works in both -ic and -ilc, reinstall idempotent.
+    home_clean = tmp_path / "home_clean"
+    home_clean.mkdir()
+    dest = home_clean / ".local" / "bin"
+    args = ["--version", "v0.4.0", "--local-dir", str(rel), "--os", "Darwin", "--arch", "arm64"]
+    for _ in range(2):
+        res = _run_install_sh(args, home=home_clean, extra_env={"SHELL": bash_bin})
+        assert res.returncode == 0, res.stderr
+        assert f"export PATH='{dest.resolve()}':\"$PATH\"" in res.stdout
+    for rc in (".bash_profile", ".bashrc"):
+        txt = (home_clean / rc).read_text(encoding="utf-8")
+        assert txt.count(f"export PATH='{dest.resolve()}':\"$PATH\"") == 1
+    for mode in (["-ic"], ["-ilc"]):
+        p = _run_bash(home_clean, mode, "erallm --version")
+        assert p.returncode == 0, f"{mode}: {p.stderr}"
+        assert "erallm 0.4.0 (aarch64-apple-darwin)" in p.stdout
+
+    # 2. Existing .profile (no .bash_profile/.bash_login): updates .profile without shadowing it.
+    home_prof = tmp_path / "home_prof"
+    home_prof.mkdir()
+    (home_prof / ".profile").write_text("export EXISTING_PROFILE_MARKER=ok\n", encoding="utf-8")
+    res = _run_install_sh(args, home=home_prof, extra_env={"SHELL": bash_bin})
+    assert res.returncode == 0, res.stderr
+    assert not (home_prof / ".bash_profile").exists()
+    assert not (home_prof / ".bash_login").exists()
+    p_login = _run_bash(home_prof, ["-ilc"], 'printf "%s|" "$EXISTING_PROFILE_MARKER"; erallm')
+    assert p_login.returncode == 0, p_login.stderr
+    assert "ok|erallm 0.4.0 (aarch64-apple-darwin)" in p_login.stdout
+    assert _run_bash(home_prof, ["-ic"], "erallm").returncode == 0
+
+    # 3. Existing .bash_login (no .bash_profile): updates .bash_login without shadowing it.
+    home_bl = tmp_path / "home_bl"
+    home_bl.mkdir()
+    (home_bl / ".bash_login").write_text("export BL_MARKER=yes\n", encoding="utf-8")
+    res = _run_install_sh(args, home=home_bl, extra_env={"SHELL": bash_bin})
+    assert res.returncode == 0, res.stderr
+    assert not (home_bl / ".bash_profile").exists()
+    p_bl = _run_bash(home_bl, ["-ilc"], 'printf "%s|" "$BL_MARKER"; erallm')
+    assert p_bl.returncode == 0, p_bl.stderr
+    assert "yes|erallm 0.4.0 (aarch64-apple-darwin)" in p_bl.stdout
+
+    # 4. --no-modify-path: writes no rc files, still prints quoted current-session PATH command.
+    home_nomod = tmp_path / "home_nomod"
+    home_nomod.mkdir()
+    res = _run_install_sh(
+        [*args, "--no-modify-path"], home=home_nomod, extra_env={"SHELL": bash_bin}
+    )
+    assert res.returncode == 0, res.stderr
+    for rc in (".bashrc", ".bash_profile", ".bash_login", ".profile"):
+        assert not (home_nomod / rc).exists()
+    assert f"export PATH='{(home_nomod / '.local' / 'bin').resolve()}':\"$PATH\"" in res.stdout
+
+
 def test_install_sh_linux_v030_nvidia_fallback_and_flag_conflicts(tmp_path: Path) -> None:
     rel_030 = tmp_path / "release-030"
     home = tmp_path / "home"

@@ -34,7 +34,7 @@ Prerequisites (pinned in repository manifests; zero GPU required):
 
 - Rust `1.98.1`, pinned in `rust-toolchain.toml` (`rustup` installs it automatically on first `cargo` command).
 - Python `>= 3.11` and [uv](https://docs.astral.sh/uv/) (`uv.lock` pins exact workspace dependencies).
-- PyYAML or Ruby (used by `scripts/hygiene_checks.py config` to parse YAML workflows).
+- PyYAML (installed into `.venv` by `uv sync --frozen --dev`; `scripts/hygiene_checks.py config` falls back to Ruby when run outside `.venv` without PyYAML).
 - `clang-format==19.1.7` (invoked automatically via `uvx` if not on `PATH`).
 - Optional local parity with CI: `cargo-deny` (`cargo deny check` runs automatically in `check.sh full` when installed).
 

@@ -245,6 +245,13 @@ jobs:
         run: |
           uv lock --check
           uv sync --frozen --dev
+      - name: Verify hygiene config works from synced .venv without Ruby
+        run: |
+          no_ruby="${PWD}/target/ref_audit/no-ruby-bin"
+          rm -rf "$no_ruby"
+          mkdir -p "$no_ruby"
+          env PATH="$no_ruby" "${PWD}/.venv/bin/python" scripts/hygiene_checks.py config "$PWD"
+          rm -rf "$no_ruby"
       - name: ruff format and lint
         run: |
           uv run ruff format --check

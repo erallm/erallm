@@ -163,4 +163,10 @@ def verify_vectors(vectors_dir: Path) -> None:
         got = _sha256_file(path)
         if got != expected_sha:
             raise ValueError(f"vector SHA-256 mismatch for {rel}: {got} != {expected_sha}")
-    open_checkpoint(vectors_dir / "minimal_checkpoint")
+    checkpoint_dirs = sorted(
+        {Path(rel).parent for rel in index["files"] if Path(rel).name == "manifest.json"}
+    )
+    if not checkpoint_dirs:
+        raise ValueError("vector MANIFEST contains no checkpoint manifest.json entries")
+    for ckpt_rel in checkpoint_dirs:
+        open_checkpoint(vectors_dir / ckpt_rel)

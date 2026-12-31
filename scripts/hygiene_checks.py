@@ -233,6 +233,15 @@ def check_workflow(rep: Report, rel: str, doc: object) -> None:
             uses = step.get("uses", "") if isinstance(step, dict) else ""
             if uses_prt and uses.startswith("actions/checkout"):
                 rep.fail(f"{rel}:{jid}: `pull_request_target` workflow must not run `{uses}`")
+            if allow_release and uses.startswith("actions/cache"):
+                rep.fail(f"{rel}:{jid}: release workflow must not use `{uses}`")
+            with_cfg = step.get("with") if isinstance(step, dict) else None
+            if (
+                allow_release
+                and isinstance(with_cfg, dict)
+                and "type=gha" in str(with_cfg.get("cache-from", ""))
+            ):
+                rep.fail(f"{rel}:{jid}: release workflow must not restore GHA BuildKit cache")
             if (
                 uses
                 and not uses.startswith("./")

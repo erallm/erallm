@@ -473,31 +473,46 @@ if [[ -n "$backup_dir" && -d "$backup_dir" ]]; then
   rm -rf "$backup_dir"
 fi
 
-if [[ "$MODIFY_PATH" -eq 1 ]]; then
-  case ":${PATH}:" in
-    *":${abs_install_dir}:"*) ;;
-    *)
-      shell_name="$(basename "${SHELL:-sh}")"
-      rc_file=""
-      case "$shell_name" in
-        zsh) rc_file="${HOME}/.zshrc" ;;
-        bash) rc_file="${HOME}/.bashrc" ;;
-        *) rc_file="${HOME}/.profile" ;;
-      esac
-      escaped_dir="$(printf '%s' "$abs_install_dir" | sed "s/'/'\\\\''/g")"
-      path_line="export PATH='${escaped_dir}':\"\$PATH\""
-      if [[ -n "$rc_file" ]]; then
-        touch "$rc_file"
-        if ! grep -Fq "$path_line" "$rc_file"; then
-          printf '\n# Added by EraLLM installer\n%s\n' "$path_line" >> "$rc_file"
-          echo "[erallm-install] Added ${abs_install_dir} to ${rc_file}"
-        fi
+escaped_dir="$(printf '%s' "$abs_install_dir" | sed "s/'/'\\\\''/g")"
+path_line="export PATH='${escaped_dir}':\"\$PATH\""
+in_path=0
+case ":${PATH}:" in
+  *":${abs_install_dir}:"*) in_path=1 ;;
+esac
+
+if [[ "$MODIFY_PATH" -eq 1 && "$in_path" -eq 0 ]]; then
+  shell_name="$(basename "${SHELL:-sh}")"
+  rc_files=()
+  case "$shell_name" in
+    zsh) rc_files=("${HOME}/.zshrc") ;;
+    bash)
+      if [[ -f "${HOME}/.bash_profile" ]]; then
+        bash_login_rc="${HOME}/.bash_profile"
+      elif [[ -f "${HOME}/.bash_login" ]]; then
+        bash_login_rc="${HOME}/.bash_login"
+      elif [[ -f "${HOME}/.profile" ]]; then
+        bash_login_rc="${HOME}/.profile"
+      else
+        bash_login_rc="${HOME}/.bash_profile"
       fi
+      rc_files=("$bash_login_rc" "${HOME}/.bashrc")
       ;;
+    *) rc_files=("${HOME}/.profile") ;;
   esac
+  for rc_file in "${rc_files[@]}"; do
+    [[ -n "$rc_file" ]] || continue
+    touch "$rc_file"
+    if ! grep -Fq "$path_line" "$rc_file"; then
+      printf '\n# Added by EraLLM installer\n%s\n' "$path_line" >> "$rc_file"
+      echo "[erallm-install] Added ${abs_install_dir} to ${rc_file}"
+    fi
+  done
 fi
 
 echo "[erallm-install] Installed ${abs_install_dir}/erallm (${TAG}, ${target})"
+if [[ "$in_path" -eq 0 ]]; then
+  echo "[erallm-install] To use erallm in this shell, run: ${path_line}"
+fi
 if [[ "$is_nocuda" -eq 1 ]]; then
   echo "[erallm-install] Note: '-nocuda' builds support 'erallm check' and '--backend mock' only (no GPU inference)."
 fi

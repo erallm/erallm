@@ -95,16 +95,18 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
               echo "::error::Cloudflare secrets (CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID) missing on main production deploy"
               exit 1
             fi
             echo "::notice::Cloudflare secrets not set on non-production run; skipping deploy"
             exit 0
           fi
-          if [ -n "$PR_NUMBER" ]; then branch="pr-$PR_NUMBER"; else branch=main; fi
+          if [ -n "${PR_NUMBER:-}" ]; then branch="pr-$PR_NUMBER"; else branch=main; fi
           npx --yes "wrangler@$WRANGLER_VERSION" pages deploy dist/client \
             --project-name "$PAGES_PROJECT" --branch "$branch" --commit-dirty=true | tee deploy.log
           url=$(grep -oE 'https://[a-z0-9.-]+\.pages\.dev' deploy.log | tail -1 || true)

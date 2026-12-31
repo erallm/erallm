@@ -10,7 +10,10 @@ Before editing, run `./scripts/check.sh fast` (or `just check`) so you have a cl
 
 1. **Declare the architecture schema in `format/` (L0 leaf):**
    - Update checkpoint manifest validation in `format/rust/src/validate.rs` (schema types in `format/rust/src/lib.rs`) and `format/python/src/erallm_format/manifest.py` so both languages agree on required tensor names, norms (`norm_convention`), and hyperparameters.
-   - Add a tiny synthetic fixture directory under `format/vectors/` (keeping total weight bytes small enough for fast 0-GPU CI) and register it in `format/vectors/MANIFEST.json`.
+   - Extend `generate_vectors()` in `format/python/src/erallm_format/vectors.py` to emit a tiny synthetic fixture directory under `format/vectors/` (keeping total weight bytes small enough for fast 0-GPU CI) and include its files in `format/vectors/MANIFEST.json`. Do not hand-edit `MANIFEST.json` (`test_checked_in_vectors_match_deterministic_regeneration` asserts it matches `generate_vectors()`); regenerate it with:
+     ```bash
+     uv run python -c "from pathlib import Path; from erallm_format.vectors import generate_vectors; generate_vectors(Path('format/vectors'))"
+     ```
 2. **Add quantizer adapter in `quant/`:**
    - Map Hugging Face module paths to canonical checkpoint tensor keys without importing `runtime/` or `eval/`.
    - Add a CPU unit test under `quant/tests/` verifying manifest emission and round-trip validation via `erallm_format`.

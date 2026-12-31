@@ -279,7 +279,35 @@ def run_hygiene_self_test(root: Path) -> int:
     if not check_privacy_and_policy(rev_rs_sev).errors:
         failures.append("rev_rs_sev_bad: expected explicit review severity label violation in Rust")
 
-    total = 29 + len(line_cases) + len(fs_cases)
+    for tag, wf_rel, step in (
+        (
+            "rel_cache_step",
+            ".github/workflows/release-binaries.yml",
+            {"uses": "actions/cache@" + "a" * 40},
+        ),
+        (
+            "rel_gha_buildkit",
+            ".github/workflows/release-containers.yml",
+            {"uses": "docker/build-push-action@" + "a" * 40, "with": {"cache-from": "type=gha"}},
+        ),
+    ):
+        rep_rc = Report("config")
+        check_workflow(
+            rep_rc,
+            wf_rel,
+            {
+                "on": {"push": {"tags": ["v*"]}},
+                "permissions": {"contents": "read"},
+                "concurrency": {"cancel-in-progress": False},
+                "jobs": {
+                    "build": {"runs-on": "ubuntu-24.04", "timeout-minutes": 10, "steps": [step]}
+                },
+            },
+        )
+        if not rep_rc.errors:
+            failures.append(f"{tag}: expected release cache violation")
+
+    total = 31 + len(line_cases) + len(fs_cases)
     shutil.rmtree(base)
     for f in failures:
         print(f"  FAIL: {f}")

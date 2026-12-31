@@ -158,12 +158,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.98.1"
-      - name: Cache minimal CUDA 12.8.1 Linux x86_64 redist toolkit
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/erallm-cuda-v12.8
-          key: linux-cuda-12.8.1-redist-v1
-      - name: Provision CUDA 12.8.1 Linux redist toolkit
+      - name: Provision CUDA 12.8.1 Linux redist toolkit (fresh SHA-256 verified, no cache)
         run: bash scripts/setup_linux_cuda.sh "${RUNNER_TEMP}/erallm-cuda-v12.8"
       - name: Build multi-arch CUDA 12.8 erallm and verify ELF linkage
         env:
@@ -294,12 +289,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.98.1"
-      - name: Cache minimal CUDA 12.8.1 Windows redist toolkit
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: C:\cuda\v12.8
-          key: win-cuda-12.8.1-redist-v2
-      - name: Provision CUDA 12.8.1 redist toolkit and MSVC x64 environment
+      - name: Provision CUDA 12.8.1 redist toolkit and MSVC x64 environment (fresh SHA-256 verified, no cache)
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_cuda.ps1 -InstallDir C:\cuda\v12.8
       - name: Build multi-arch CUDA 12.8 erallm.exe and run stripped-PATH smoke test
