@@ -701,9 +701,10 @@ def check_privacy_and_policy(root: Path) -> Report:
         )
         for fname in sorted(filenames):
             p = cur / fname
-            if p.suffix in (".bin", ".png", ".jpg", ".pdf", ".lock"):
-                continue
             rel = str(p.relative_to(root))
+            # In a linked worktree `.git` is a file that holds an absolute path.
+            if rel == ".git" or p.suffix in (".bin", ".png", ".jpg", ".pdf", ".lock"):
+                continue
             scanned += 1
             txt = p.read_text(errors="ignore")
             # Skip policy documentation mentioning pattern classes in prose.
