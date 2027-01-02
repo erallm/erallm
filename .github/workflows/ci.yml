@@ -259,7 +259,7 @@ jobs:
       - name: pyright static type check
         run: uv run pyright
       - name: pytest 0-GPU core suite (no torch, no rust_cli)
-        run: uv run pytest -m "not gpu and not torch and not rust_cli"
+        run: uv run pytest -n auto --dist worksteal -m "not gpu and not torch and not rust_cli"
 
   python-torch:
     name: python-torch (CPU torch wheel · py3.12)
@@ -304,7 +304,9 @@ jobs:
           uv run --no-sync ruff --version
           uv run --no-sync pyright --version
       - name: pytest CPU torch suite
-        run: uv run --no-sync pytest -m "torch and not gpu and not rust_cli"
+        env:
+          OMP_NUM_THREADS: "1" # one core per pytest worker
+        run: uv run --no-sync pytest -n auto --dist worksteal -m "torch and not gpu and not rust_cli"
 
   cxx-format:
     name: cxx-format (clang-format 19.1.7)
