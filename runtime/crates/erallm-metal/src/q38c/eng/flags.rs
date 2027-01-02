@@ -381,12 +381,6 @@ pub fn eos_ids() -> Vec<u32> {
         .unwrap_or_else(|e| e.into_inner())
         .clone()
 }
-/// the model's EOS ids: native v1 `manifest.json` `eos_token_ids` (empty when `dir` is not a valid checkpoint)
-pub fn read_eos(dir: &std::path::Path) -> Vec<u32> {
-    erallm_runtime::checkpoint::open_manifest(dir)
-        .map(|m| m.eos_token_ids.clone())
-        .unwrap_or_default()
-}
 /// the first generated position (>= from) holding an EOS id: the plain and the MTP decode truncate after it (pure, so the
 /// two paths stop at the same index by construction)
 pub fn first_eos(toks: &[u32], from: usize, eos: &[u32]) -> Option<usize> {
@@ -423,19 +417,4 @@ impl EosStop {
         self.done.load(std::sync::atomic::Ordering::Acquire)
             && self.encd.load(std::sync::atomic::Ordering::Acquire) < i
     }
-}
-/// MTP reader: scan the newly verified tokens toks[*scanned ..= pos] (drafts past pos are never looked at, so a rejected
-/// draft that equals EOS cannot stop the decode); `*scanned` starts at the prompt length
-pub fn eos_scan_verified(
-    toks: &[u32],
-    scanned: &mut usize,
-    pos: usize,
-    eos: &[u32],
-) -> Option<usize> {
-    if pos + 1 <= *scanned {
-        return None;
-    }
-    let r = first_eos(&toks[..pos + 1], *scanned, eos);
-    *scanned = pos + 1;
-    r
 }

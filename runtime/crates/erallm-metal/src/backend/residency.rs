@@ -142,11 +142,4 @@ mod tests {
         assert!(!should_attach(true, false, 1));
         assert!(!should_attach(true, true, 0));
     }
-
-    #[test]
-    fn rank2_residency_descriptor_class_probe_is_crash_free() {
-        // 0-GPU: only probes the Objective-C class table (no device, no command queue).
-        let present = Class::get("MTLResidencySetDescriptor").is_some();
-        let _ = present;
-    }
 }

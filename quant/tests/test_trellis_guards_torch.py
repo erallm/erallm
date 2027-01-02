@@ -108,7 +108,7 @@ def test_pack_words_gpu_rejects_nonpositive_or_nonint_sub_tiles() -> None:
     torch = require_torch()
     st = torch.zeros((2, trellis.TW), dtype=torch.int64)
     for bad_st in (-1, 0, False, True, 2.5):
-        with pytest.raises(ValueError, match="sub_tiles"):
+        with pytest.raises(ValueError, match=r"sub_tiles.*positive int"):
             trellis.pack_words_gpu(st, 32, sub_tiles=bad_st)  # type: ignore[arg-type]
 
 
@@ -185,6 +185,8 @@ def test_zero_and_nonfinite_scale_lut_rejected_eager_and_accelerated() -> None:
             trellis.FastViterbi(
                 valid_lut_n, 15, 2, "cpu", backend="oracle", lut_raw=valid_lut15, c=bad_c
             )
+        with pytest.raises(ValueError, match="finite and > 0"):
+            trellis.FastViterbi(valid_lut_n, 15, 2, "cpu", backend="oracle", c=bad_c)
     with pytest.raises(ValueError, match="finite and > 0"):
         trellis.FastViterbi(valid_lut_n, 15, 2, "cpu", backend="oracle", lut_raw=zero_lut15, c=None)
 

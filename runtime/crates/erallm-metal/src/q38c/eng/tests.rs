@@ -88,59 +88,6 @@ mod eos_tests {
         assert_eq!(first_eos(&t[..5], 4, &E), None);
         assert_eq!(first_eos(&t, 4, &[]), None); // --ignore-eos
     }
-    /// simulated MTP verify steps over a greedy stream: each step verifies k tokens (1 ..= 6: the accepted drafts + the
-    /// bonus token) and leaves drafts after them; the reader must stop at plain's EOS index whatever the step boundaries
-    #[test]
-    fn mtp_stops_at_plain_index() {
-        let p = 5;
-        let mut z = 0x2545F4914F6CDD1Du64;
-        let mut rnd = move || {
-            z ^= z << 13;
-            z ^= z >> 7;
-            z ^= z << 17;
-            z
-        };
-        for case in 0..2000 {
-            let n = 40;
-            let e = p + (rnd() % 30) as usize; // plain's first generated EOS
-            let mut greedy: Vec<u32> = (0..p + n).map(|i| 10 + (i as u32 * 7) % 1000).collect();
-            greedy[e] = E[case % 2];
-            if case % 3 == 0 {
-                greedy[e + 2] = E[0];
-            } // a later EOS must not matter
-            if case % 5 == 0 {
-                greedy[1] = E[1];
-            } // EOS inside the prompt
-            let plain_len = first_eos(&greedy, p, &E)
-                .map(|i| i + 1)
-                .unwrap_or(greedy.len());
-            assert_eq!(plain_len, e + 1);
-            // MTP: toks buffer = verified prefix + drafts (a rejected draft may be an EOS id)
-            let mut toks = greedy[..p + 1].to_vec();
-            toks.resize(p + n + 8, 0);
-            let (mut pos, mut scanned, mut hit) = (p, p, None);
-            while hit.is_none() && pos + 6 < p + n {
-                hit = eos_scan_verified(&toks, &mut scanned, pos, &E);
-                if hit.is_some() {
-                    break;
-                }
-                let k = 1 + (rnd() % 6) as usize; // tokens verified by this step (bonus included)
-                for j in 1..=k {
-                    toks[pos + j] = greedy[pos + j];
-                }
-                for j in k + 1..=k + 3 {
-                    toks[pos + j] = if rnd() % 4 == 0 { E[0] } else { 5 };
-                } // drafts past pos
-                pos += k;
-            }
-            if hit.is_none() {
-                hit = eos_scan_verified(&toks, &mut scanned, pos, &E);
-            }
-            let i = hit.expect("EOS before the end");
-            assert_eq!(i, e, "case {case}: MTP stop {i} vs plain {e}");
-            assert_eq!(&toks[..i + 1], &greedy[..plain_len]);
-        }
-    }
     #[test]
     fn stop_protocol_never() {
         let s = EosStop::default();
@@ -152,24 +99,6 @@ mod eos_tests {
         assert!(s.never(8)); // step 7 was never encoded
         s.raise();
         assert!(s.stopped());
-    }
-    #[test]
-    fn read_eos_from_native_manifest() {
-        let d = erallm_runtime::fixtures::qwen4_checkpoint("q38c_eos_manifest");
-        assert_eq!(read_eos(&d), vec![248046, 248044]);
-        std::fs::write(
-            d.join("generation_config.json"),
-            r#"{"eos_token_id": [248046, 248044]}"#,
-        )
-        .unwrap();
-        assert_eq!(read_eos(&d), vec![248046, 248044]);
-        // Conflicting generation_config.json EOS fails closed in erallm-format (F02).
-        std::fs::write(d.join("generation_config.json"), r#"{"eos_token_id": 1}"#).unwrap();
-        assert!(read_eos(&d).is_empty());
-        std::fs::remove_file(d.join("generation_config.json")).unwrap();
-        std::fs::write(d.join("config.json"), "{}").unwrap();
-        assert!(read_eos(&d).is_empty());
-        erallm_runtime::fixtures::cleanup(&d);
     }
 }
 
