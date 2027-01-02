@@ -10,7 +10,7 @@ import struct
 import sys
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import numpy as np
 
@@ -40,8 +40,10 @@ _ST_DTYPES: dict[str, tuple[np.dtype, int]] = {
 
 def read_safetensors_header_with_metadata(
     path: Path,
+    *,
+    source: BinaryIO | None = None,
 ) -> tuple[dict[str, Any], Any, int]:
-    with open(path, "rb") as fh:
+    with open(path, "rb") if source is None else contextlib.nullcontext(source) as fh:
         file_len = os.fstat(fh.fileno()).st_size
         raw_len = fh.read(8)
         if len(raw_len) != 8:
