@@ -560,10 +560,9 @@ inline bool test_linked_reset_latch() {
 #endif
 
 inline bool run_all_wave6_r3_tests() {
-  return test_commit_profiler_failure_propagates() &&
-         test_nested_device_and_profiler_scopes() && test_mtp_graph_one_draft_rejected() &&
-         test_kernel_env_sequential_engines() && test_accumulate_strong_guarantee() &&
-         test_linked_reset_latch();
+  return test_commit_profiler_failure_propagates() && test_nested_device_and_profiler_scopes() &&
+         test_mtp_graph_one_draft_rejected() && test_kernel_env_sequential_engines() &&
+         test_accumulate_strong_guarantee() && test_linked_reset_latch();
 }
 
 #undef W6R3_REQUIRE
