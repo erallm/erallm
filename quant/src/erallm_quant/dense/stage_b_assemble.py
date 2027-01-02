@@ -18,7 +18,6 @@ from erallm_quant.export import (
     TRELLIS_W15_DIGEST,
     atomic_write_json,
     ensure_tokenizer_and_aux_files,
-    read_all_tensors_raw,
 )
 
 from .policy import DEFAULT_LEGACY_POLICY, DenseExportPolicy
@@ -265,29 +264,16 @@ def _assemble_stage_b_shards(
         allowed_write_roots=allowed_write_roots,
     )
     try:
-        writer.add_group(
-            read_all_tensors_raw(
-                stage_b_dir / "root.safetensors", allowed_read_roots=stage_read_roots
-            )
-        )
+        roots = tuple(stage_read_roots)
+        writer.add_file_group(stage_b_dir / "root.safetensors", allowed_read_roots=roots)
         for l_idx in range(n_layers):
-            writer.add_group(
-                read_all_tensors_raw(
-                    stage_b_dir / f"dense_L{l_idx:02d}.safetensors",
-                    allowed_read_roots=stage_read_roots,
-                )
+            writer.add_file_group(
+                stage_b_dir / f"dense_L{l_idx:02d}.safetensors", allowed_read_roots=roots
             )
-            writer.add_group(
-                read_all_tensors_raw(
-                    sa_dir / f"experts_L{l_idx:02d}.safetensors",
-                    allowed_read_roots=stage_read_roots,
-                )
+            writer.add_file_group(
+                sa_dir / f"experts_L{l_idx:02d}.safetensors", allowed_read_roots=roots
             )
-        writer.add_group(
-            read_all_tensors_raw(
-                stage_b_dir / "mtp.safetensors", allowed_read_roots=stage_read_roots
-            )
-        )
+        writer.add_file_group(stage_b_dir / "mtp.safetensors", allowed_read_roots=roots)
         shard_info = writer.finalize()
     except BaseException:
         cleanup = getattr(writer, "cleanup", None)

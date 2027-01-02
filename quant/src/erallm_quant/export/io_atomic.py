@@ -11,9 +11,11 @@ import shutil
 import struct
 import sys
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from io import BufferedReader
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import numpy as np
 
@@ -29,6 +31,7 @@ from erallm_format import (
 from erallm_quant import capture, seq, trellis
 from erallm_quant._io import atomic_write_text as _atomic_write_text
 from erallm_quant._io import file_sha256 as file_sha256
+from erallm_quant.capture.io import read_safetensors_header_with_metadata
 from erallm_quant.config import check_not_tmp, check_read_path, check_write_path_strict
 
 GB_1E9 = 1_000_000_000.0
@@ -351,9 +354,32 @@ def tensor_entry(arr: np.ndarray, st_dtype: str) -> tuple[str, list[int], bytes]
     return (st_dtype, [int(x) for x in a.shape], raw)
 
 
+@dataclass(frozen=True)
+class _FileSlice:
+    source: BufferedReader
+    offset: int
+    size: int
+
+    def __len__(self) -> int:
+        return self.size
+
+    def copy_to(self, dest: BinaryIO, scratch: memoryview) -> None:
+        self.source.seek(self.offset)
+        remaining = self.size
+        while remaining:
+            chunk = scratch[:remaining]
+            if self.source.readinto(chunk) != len(chunk):
+                raise EOFError(f"Short safetensors payload read in {self.source.name}")
+            dest.write(chunk)
+            remaining -= len(chunk)
+
+
+_TensorEntry = tuple[str, list[int], bytes | _FileSlice]
+
+
 def write_safetensors_atomic(
     path: str | Path,
-    tensors: dict[str, tuple[str, list[int], bytes]],
+    tensors: Mapping[str, _TensorEntry],
     metadata: dict[str, str] | None = None,
     *,
     allowed_write_roots: Iterable[str | Path] = (),
@@ -366,7 +392,8 @@ def write_safetensors_atomic(
     if metadata:
         header["__metadata__"] = {str(k): str(v) for k, v in metadata.items()}
     offset = 0
-    chunks: list[bytes] = []
+    chunks: list[bytes | _FileSlice] = []
+    scratch_size = 0
     for k in sorted(tensors.keys()):
         dt, shape, raw = tensors[k]
         if dt not in _ST_DTYPES_EXACT:
@@ -380,6 +407,8 @@ def write_safetensors_atomic(
             )
         header[k] = {"dtype": dt, "shape": shape_list, "data_offsets": [offset, offset + nbytes]}
         chunks.append(raw)
+        if isinstance(raw, _FileSlice):
+            scratch_size = max(scratch_size, min(nbytes, 8 << 20))
         offset += nbytes
     hdr_bytes = json.dumps(header, separators=(",", ":"), allow_nan=False).encode("utf-8")
     pad = (-len(hdr_bytes)) % 8
@@ -391,8 +420,12 @@ def write_safetensors_atomic(
         with os.fdopen(fd, "wb") as fh:
             fh.write(struct.pack("<Q", len(hdr_bytes)))
             fh.write(hdr_bytes)
+            scratch = memoryview(bytearray(scratch_size))
             for ch in chunks:
-                fh.write(ch)
+                if isinstance(ch, _FileSlice):
+                    ch.copy_to(fh, scratch)
+                else:
+                    fh.write(ch)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, p)
@@ -426,6 +459,10 @@ def read_all_tensors_raw(
     return out
 
 
+def _source_stamp(st: os.stat_result) -> tuple[int, ...]:
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 class ShardedSafetensorsWriter:
     """Streaming safetensors shard packer (`~max_shard_gb` GB per shard) with exclusive-temp atomic finalize."""
 
@@ -442,7 +479,9 @@ class ShardedSafetensorsWriter:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.max_shard_bytes = max(int(float(max_shard_gb) * GB_1E9), 1 << 20)
         self.metadata = dict(metadata or {"format": "pt"})
-        self._buf: dict[str, tuple[str, list[int], bytes]] = {}
+        self._buf: dict[str, _TensorEntry] = {}
+        self._sources = contextlib.ExitStack()
+        self._stamps: list[tuple[Path, tuple[int, ...]]] = []
         self._buf_bytes = 0
         self._staged_shards: list[tuple[Path, list[str], int]] = []
         self._seen_keys: set[str] = set()
@@ -450,6 +489,8 @@ class ShardedSafetensorsWriter:
 
     def cleanup(self) -> None:
         """Remove any unfinalized `.staged_shard_*.safetensors` files without touching finalized shards."""
+        self._sources.close()
+        self._stamps.clear()
         for staged, _, _ in self._staged_shards:
             with contextlib.suppress(OSError):
                 staged.unlink(missing_ok=True)
@@ -463,7 +504,31 @@ class ShardedSafetensorsWriter:
     def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
         self.cleanup()
 
-    def add_group(self, tensors: dict[str, tuple[str, list[int], bytes]]) -> None:
+    def add_file_group(
+        self, st_path: str | Path, *, allowed_read_roots: Iterable[str | Path] = ()
+    ) -> None:
+        """Pin the same input for header parsing and copying until its shard is staged."""
+        rp = check_read_path(
+            check_not_tmp(st_path), allowed_read_roots, f"safetensors({Path(st_path).name})"
+        )
+        with contextlib.ExitStack() as group:
+            source = group.enter_context(open(rp, "rb"))
+            st = os.fstat(source.fileno())
+            hdr, _, base = read_safetensors_header_with_metadata(rp, source=source)
+            tensors: dict[str, _TensorEntry] = {}
+            for key, meta in hdr.items():
+                _, _, shape, start, end = capture.ShardedSafetensorsReader._validate_tensor_meta(
+                    key, meta, base, st.st_size
+                )
+                payload = _FileSlice(source, base + start, end - start)
+                tensors[key] = (meta["dtype"], list(shape), payload)
+            # add_group may first flush the preceding shard and close its sources.
+            self.add_group(tensors)
+            if tensors:
+                self._sources.enter_context(group.pop_all())
+                self._stamps.append((rp, _source_stamp(st)))
+
+    def add_group(self, tensors: Mapping[str, _TensorEntry]) -> None:
         grp_bytes = sum(len(v[2]) for v in tensors.values())
         if self._buf and (self._buf_bytes + grp_bytes > self.max_shard_bytes):
             self._flush_shard()
@@ -478,6 +543,10 @@ class ShardedSafetensorsWriter:
     def _flush_shard(self) -> None:
         if not self._buf:
             return
+        with self._sources:
+            self._stage_shard()
+
+    def _stage_shard(self) -> None:
         idx = len(self._staged_shards) + 1
         fd, tmp_name = tempfile.mkstemp(
             prefix=f".staged_shard_{idx:05d}_", suffix=".safetensors", dir=str(self.out_dir)
@@ -501,7 +570,16 @@ class ShardedSafetensorsWriter:
         self._buf_bytes = 0
 
     def finalize(self) -> dict[str, Any]:
-        self._flush_shard()
+        try:
+            self._flush_shard()
+            # Check identity as well as size and timestamps before publishing any shard.
+            for path, stamp in self._stamps:
+                if _source_stamp(path.stat()) != stamp:
+                    raise ValueError(f"Safetensors input changed during assembly: {path}")
+        except BaseException:
+            self.cleanup()
+            raise
+        self._stamps.clear()
         n_shards = len(self._staged_shards)
         if n_shards == 0:
             raise RuntimeError("ShardedSafetensorsWriter finalized with 0 tensors")
