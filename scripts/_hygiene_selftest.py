@@ -109,6 +109,11 @@ def run_hygiene_self_test(root: Path) -> int:
     if not check_privacy_and_policy(pr_ws).errors:
         failures.append("priv_leak: expected violation")
 
+    wt_ws = pad_py(base / "linked_worktree_ok")
+    w(wt_ws / ".git", "gitdir: /" + "Users/someone/repo/.git/worktrees/x\n")
+    if check_privacy_and_policy(wt_ws).errors:
+        failures.append("linked_worktree_ok: unexpected violation on the worktree .git file")
+
     # 20-21. Synthetic private quant import violations (direct + relative `from . import`).
     priv_py = base / "py_priv_mod"
     w(priv_py / "format/python/src/ok.py", "x = 1\n")
