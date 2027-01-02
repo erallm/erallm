@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{Result, TokenizerError};
+use crate::tool_call_scan::CloseScanState;
 use serde_json::{Map, Value};
 
 const OPEN_TAG: &str = "<tool_call>";
@@ -452,7 +453,7 @@ fn parse_qwen3_json_call(inner: &str, index: usize) -> Option<ParsedToolCall> {
     })
 }
 
-fn parse_tool_call_inner(
+pub(crate) fn parse_tool_call_inner(
     inner: &str,
     index: usize,
     hints: &ToolSchemaHints,
@@ -462,63 +463,14 @@ fn parse_tool_call_inner(
     hints.allows_function(&tc.name).then_some(tc)
 }
 
-/// Locate the closing `</tool_call>` delimiter in `buf` (content after `<tool_call>`).
-///
-/// For JSON payloads (`{...}`), literal `</tool_call>` substrings inside quoted JSON strings are
-/// ignored until the root JSON object closes (or an illegal `<` closes a malformed non-string gap).
-fn find_tool_call_close_tag(buf: &str) -> Option<usize> {
-    let trimmed = buf.trim_start();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let trimmed_off = buf.len() - trimmed.len();
-    if !trimmed.starts_with('{') {
-        return buf.find(CLOSE_TAG);
-    }
-    let bytes = trimmed.as_bytes();
-    let close_bytes = CLOSE_TAG.as_bytes();
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escape = false;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if escape {
-                escape = false;
-            } else if b == b'\\' {
-                escape = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    let after = trimmed_off + i + 1;
-                    return buf[after..].find(CLOSE_TAG).map(|rel| after + rel);
-                }
-            }
-            b'<' if bytes[i..].starts_with(close_bytes) => {
-                return Some(trimmed_off + i);
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
 /// Incremental streaming parser extracting `<tool_call>...</tool_call>` blocks from assistant
 /// `content` (applied strictly AFTER `ThinkingStreamSplitter` so `<think>` content is untouched).
 pub struct ToolCallStreamParser {
     enabled: bool,
     in_tool_call: bool,
+    close_scan: CloseScanState,
+    #[cfg(test)]
+    close_scan_bytes: usize,
     buf: String,
     buf_start: usize,
     open_start: usize,
@@ -534,6 +486,9 @@ impl ToolCallStreamParser {
         Self {
             enabled,
             in_tool_call: false,
+            close_scan: CloseScanState::new(),
+            #[cfg(test)]
+            close_scan_bytes: 0,
             buf: String::new(),
             buf_start: 0,
             open_start: 0,
@@ -542,6 +497,11 @@ impl ToolCallStreamParser {
             deferred_ws: Vec::new(),
             hints,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_scan_bytes(&self) -> usize {
+        self.close_scan_bytes
     }
 
     /// Number of finalized tool calls emitted so far.
@@ -613,6 +573,7 @@ impl ToolCallStreamParser {
                     self.buf.drain(..drain);
                     self.buf_start += drain;
                     self.in_tool_call = true;
+                    self.close_scan = CloseScanState::new();
                     continue;
                 }
                 let hold = trailing_tag_prefix_len(&self.buf, OPEN_TAG);
@@ -628,13 +589,21 @@ impl ToolCallStreamParser {
                 break;
             }
 
-            if let Some(pos) = find_tool_call_close_tag(&self.buf) {
+            #[cfg(test)]
+            let found_close =
+                self.close_scan
+                    .advance(&self.buf, CLOSE_TAG, &mut self.close_scan_bytes);
+            #[cfg(not(test))]
+            let found_close = self.close_scan.advance(&self.buf, CLOSE_TAG);
+
+            if let Some(pos) = found_close {
                 let inner = self.buf[..pos].to_string();
                 let drain = pos + CLOSE_TAG.len();
                 let close_end = self.buf_start + drain;
                 self.buf.drain(..drain);
                 self.buf_start = close_end;
                 self.in_tool_call = false;
+                self.close_scan = CloseScanState::new();
                 if let Some(tc) = parse_tool_call_inner(&inner, self.next_index, &self.hints) {
                     self.next_index += 1;
                     events.push(SpannedToolCallEvent {
@@ -666,6 +635,7 @@ impl ToolCallStreamParser {
         let mut events = Vec::new();
         if self.in_tool_call {
             self.in_tool_call = false;
+            self.close_scan = CloseScanState::new();
             let tail = std::mem::take(&mut self.buf);
             let end = self.buf_start + tail.len();
             self.buf_start = end;
