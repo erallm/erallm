@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import os
 import stat
@@ -23,6 +24,8 @@ from _synth_experts_world import (
 from erallm_quant import capture, driver, kernels, seq, trellis
 from erallm_quant._deps import require_torch
 from erallm_quant.driver import experts_run as driver_experts_run
+from erallm_quant.seq import decoders
+from erallm_quant.seq import state as seq_state
 
 pytestmark = pytest.mark.torch
 
@@ -276,6 +279,90 @@ def test_bf16_experts_resume_binds_model_ood_max_groups_and_costs_digest(tmp_pat
             run_cuda_gate0=False,
         )
         assert r_bf["layers"]["L00"]["resumed"] is False
+
+
+def test_driver_capture_skips_base_experts_and_duplicate_override_hash(tmp_path: Path) -> None:
+    world = build_experts_2layer_world(tmp_path)
+    cfg = make_experts_recipe(world, tmp_path, name="capture", sequential_quant_path=True)
+    decode = decoders.decode_stq_u16_batch_bf16_u16_torch
+    capture_layer = seq.capture_and_advance_layer
+    expert_decodes: list[int] = []
+
+    def count_decode(words: np.ndarray, *args: Any, **kwargs: Any) -> np.ndarray:
+        if words.ndim == 4:  # Batched experts, unlike the 3-D dense projections.
+            expert_decodes.append(words.shape[0])
+        return decode(words, *args, **kwargs)
+
+    def capture_only(*args: Any, **kwargs: Any) -> Any:
+        # Propagation still needs to decode the newly quantized experts.
+        with mock.patch.object(decoders, "decode_stq_u16_batch_bf16_u16_torch", count_decode):
+            return capture_layer(*args, **kwargs)
+
+    with (
+        mock.patch.object(seq, "capture_and_advance_layer", side_effect=capture_only) as cap,
+        mock.patch.object(seq_state, "_sha256_file", wraps=seq_state._sha256_file) as sha,
+        mock.patch.object(
+            driver_experts_run, "_sha256_file", wraps=driver_experts_run._sha256_file
+        ) as driver_sha,
+        mock.patch.object(trellis, "build_quants_w15_wave1", side_effect=build_fast_w15_quants),
+    ):
+        driver.run_experts(
+            cfg,
+            out_dir=tmp_path / "cand_root" / "capture",
+            layers=(0, 1),
+            force=True,
+            calib_override=(world["seqs"], world["offs"], world["cal_audit"]),
+            validate_35b_geometry=False,
+            viterbi_backend="oracle",
+            run_cuda_gate0=False,
+        )
+    assert cap.call_count == 2
+    assert expert_decodes == []
+    assert not any(call.args[0].name.startswith("dense_L") for call in sha.call_args_list)
+    for layer in (0, 1):
+        shard = world["ov_dir"] / f"dense_L{layer:02d}.safetensors"
+        assert driver_sha.call_args_list.count(mock.call(shard)) == 1
+
+    # Independent advancement still binds the override digest and the saved codes.
+    torch = require_torch()
+    st = seq.init_seq_state(world["base_ckpt"], world["seqs"], allowed_read_roots=(tmp_path,))
+    try:
+        codes = tmp_path / "cand_root" / "capture" / "arms" / "capture" / "codes" / "codes_L00.npz"
+        router = torch.zeros((8, 128), dtype=torch.bfloat16)
+        seq.capture_and_advance_layer(
+            st,
+            0,
+            codes,
+            w_rtr_bf16_dev=router,
+            model_cfg=world["tc"],
+            override_stage_b_dir=world["ov_dir"],
+            capture_moe=False,
+            advance_hidden=True,
+            use_triton=False,
+            allowed_read_roots=(tmp_path,),
+        )
+        digest = seq._sha256_file(world["ov_dir"] / "dense_L00.safetensors")[:16]
+        expected = f"root:{digest}:{seq._sha256_file(codes)}"
+        assert st.upstream_sig == hashlib.sha256(expected.encode()).hexdigest()[:20]
+    finally:
+        st.close()
+
+
+def test_capture_still_validates_base_expert_groups(tmp_path: Path) -> None:
+    world = build_experts_2layer_world(tmp_path)
+    st = seq.init_seq_state(world["base_ckpt"], world["seqs"], allowed_read_roots=(tmp_path,))
+    try:
+        reader = st.q_reader
+        assert reader is not None
+        sw = "language_model.model.layers.0.mlp.switch_mlp."
+        del reader.weight_map[f"{sw}up_proj.g0.suh"]
+        with pytest.raises(KeyError, match=r"up_proj\.g0\.suh"):
+            seq.load_exported_layer_host(reader, 0, st.q_cfg, st.q_quant, load_experts=False)
+        del reader.weight_map[f"{sw}gate_proj.g0.trellis"]
+        with pytest.raises(AssertionError, match="0 != 8 experts"):
+            seq.load_exported_layer_host(reader, 0, st.q_cfg, st.q_quant, load_experts=False)
+    finally:
+        st.close()
 
 
 def test_layer_moe_inputs_released_immediately_between_layers(tmp_path: Path) -> None:

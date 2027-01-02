@@ -326,6 +326,15 @@ class ShardedSafetensorsReader:
         m["shard"] = shard
         return m
 
+    def validated_shape(self, key: str, expected_dtype: str, rank: int) -> tuple[int, ...]:
+        """Check a tensor's shard, dtype and byte range without loading its payload."""
+        shard = self.weight_map[key]
+        hdr, base, fd = self._get_shard(shard)
+        _, _, shape, _, _ = self._validate_tensor_meta(
+            key, hdr[key], base, os.fstat(fd).st_size, expected_dtype, rank
+        )
+        return shape
+
     def read_tensor(self, key: str, expected_dtype: str | None = None) -> np.ndarray:
         shard = self.weight_map[key]
         hdr, base, fd = self._get_shard(shard)
