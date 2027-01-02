@@ -656,3 +656,23 @@ fn hc_generic_chunked_prefill_matches_per_token_on_metal_gpu() {
         }
     }
 }
+
+/// The legacy expert partials (`fp`) hold verify / batch rows only: a wide prefill chunk must not grow them.
+#[test]
+#[ignore = "requires Apple Silicon Metal GPU"]
+fn legacy_expert_partials_ignore_prefill_rows_on_metal_gpu() {
+    let Some(dev) = Device::system_default() else {
+        eprintln!("no Metal device; skipping");
+        return;
+    };
+    let _pin = crate::prefill::PrefillMGuard::pin(1024);
+    let w6cfg = crate::wave2::Wave6aCfg {
+        bmax_raw: Some(0),
+        ..crate::wave2::WAVE6A_OFF
+    };
+    let scr = super::Scr::with_wave2_w6(&dev, crate::wave2::WAVE2_OFF, w6cfg);
+    assert_eq!(scr.prefill_rows, 1024);
+    let mix = 4 * crate::model_cfg::global_cfg().mix_proj_max();
+    let want = mix.max(super::MMAX * crate::moe_bpu::EGU_PART);
+    assert_eq!(scr.fp.length(), 4 * want as u64);
+}
