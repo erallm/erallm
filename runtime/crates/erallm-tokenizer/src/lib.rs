@@ -6,6 +6,9 @@ pub mod bpe;
 pub mod error;
 pub mod json_mask;
 pub mod template;
+mod tool_call_scan;
+#[cfg(test)]
+mod tool_call_scan_tests;
 pub mod tool_calls;
 #[cfg(test)]
 mod tool_calls_tests;
