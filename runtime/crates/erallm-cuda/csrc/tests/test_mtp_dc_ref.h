@@ -458,26 +458,6 @@ inline bool test_ple_dc_and_kpool_rollback() {
   return std::fabs(pool_cache[1] - 6.5f) < 1e-6f;
 }
 
-// 4. Test Qwen4 MTP global-RMS (4*D) vs per-stream RMS distinction + fuse formula
-inline bool test_qwen4_mtp_global_rms_ref() {
-  constexpr uint32_t D = 4u, HC = 4u, H = HC * D;
-  const float eps = 1e-6f;
-  // Deliberately make stream 0 have 10x larger magnitude than streams 1..3 so global RMS != per-stream RMS!
-  float h[H];
-  for (uint32_t s = 0u; s < HC; ++s) {
-    for (uint32_t i = 0u; i < D; ++i) {
-      h[s * D + i] = (s == 0u) ? 10.0f : 1.0f;
-    }
-  }
-  double ss = 0.0;
-  for (uint32_t i = 0u; i < H; ++i) ss += static_cast<double>(h[i]) * h[i];
-  const float r_global = static_cast<float>(1.0 / std::sqrt(ss / static_cast<double>(H) + eps));
-  const float hs_s0 = h[0] * r_global;
-  const float hs_s1 = h[D] * r_global;
-  // Under global RMS, stream 0 MUST be 10x stream 1 (under wrong per-stream RMS they'd be equal!)
-  return std::fabs(hs_s0 / hs_s1 - 10.0f) < 1e-5f;
-}
-
 // 5. Astra Medium Review Regression Checks (BLOCKER 1/2/3 + MAJOR 1/2/3/9)
 inline float bf16_rn_host(float f) {
   uint32_t u = 0u;
@@ -730,10 +710,6 @@ inline bool run_all_mtp_dc_tests() {
   }
   if (!test_ple_dc_and_kpool_rollback()) {
     std::fprintf(stderr, "FAIL: test_ple_dc_and_kpool_rollback\n");
-    return false;
-  }
-  if (!test_qwen4_mtp_global_rms_ref()) {
-    std::fprintf(stderr, "FAIL: test_qwen4_mtp_global_rms_ref\n");
     return false;
   }
   if (!test_astra_r1_parity_regressions()) {

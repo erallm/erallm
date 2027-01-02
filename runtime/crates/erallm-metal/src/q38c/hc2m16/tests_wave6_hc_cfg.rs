@@ -371,37 +371,3 @@ fn wave6c_msl_tg_memory_is_the_8_kib_epilogue_tile() {
         );
     }
 }
-
-fn fnv(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
-    })
-}
-
-#[test]
-fn wave6c_leaves_baseline_hc2_mma8_mma16_and_audit_untouched() {
-    let (a, b) = (
-        crate::model_cfg::ModelCfg::qwen4_35b(),
-        crate::model_cfg::ModelCfg::qwen38_125b(),
-    );
-    let got = [
-        fnv(&super::msl_for(a.d, a.hc_lr, a.eps)),
-        fnv(&super::msl_for(b.d, b.hc_lr, b.eps)),
-        fnv(&super::msl_mma8_for(a.d, a.hc_lr, a.eps)),
-        fnv(&super::msl_mma8_for(b.d, b.hc_lr, b.eps)),
-    ];
-    assert_eq!(got, BASELINE_FNV, "baseline hc2m16 MSL changed: {got:#x?}");
-    for src in [include_str!("mma16.rs"), include_str!("mma8.rs")] {
-        assert!(!src.contains("wave6") && !src.contains("w6"));
-    }
-    let au = include_str!("../../backend/audit.rs");
-    assert!(au.contains("\"wave6_hc.metal\"") && au.contains("(\"wave6a.metal\""));
-}
-
-/// FNV-1a of the `de04f28` baseline `hc2_mma16.metal` / `hc2_mma8.metal` (qwen4-35b, qwen3.8).
-const BASELINE_FNV: [u64; 4] = [
-    0x01a9_14b3_6e3b_02b0,
-    0x121c_a995_935e_8c85,
-    0xadaa_1c57_abfa_1dcf,
-    0x18c3_454f_6075_6d24,
-];

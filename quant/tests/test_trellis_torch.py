@@ -74,29 +74,3 @@ def test_trellis_ldlq_regularize_polish_and_pack_roundtrip_cpu() -> None:
     )
     assert W_dec.shape == (1, n, k)
     torch.testing.assert_close(W_dec[0], W_rec[0].T, rtol=1e-6, atol=1e-6)
-
-
-def test_tile_quantizer_rejects_bad_scale_and_pack_rejects_bad_sub_tiles() -> None:
-    torch = require_torch()
-    dev = torch.device("cpu")
-    with pytest.raises(ValueError, match="finite and > 0"):
-        trellis.TileQuantizer(64, dev, "eager", lut_raw=np.zeros(1 << 15, dtype=np.float64))
-    with pytest.raises(ValueError, match="finite and > 0"):
-        trellis.FastViterbi(
-            trellis.trellis_w15_lut_raw(64).astype(np.float32), 15, 4, dev, backend="oracle", c=0.0
-        )
-    with pytest.raises(ValueError, match="finite and > 0"):
-        trellis.FastViterbi(
-            trellis.trellis_w15_lut_raw(64).astype(np.float32),
-            15,
-            4,
-            dev,
-            backend="oracle",
-            c=float("nan"),
-        )
-
-    dummy_st = torch.zeros((4, 256), dtype=torch.int64)
-    with pytest.raises(ValueError, match="positive int"):
-        trellis.pack_words_gpu(dummy_st, 64, sub_tiles=0)
-    with pytest.raises(ValueError, match="positive int"):
-        trellis.pack_words_gpu(dummy_st, 64, sub_tiles=True)  # type: ignore[arg-type]

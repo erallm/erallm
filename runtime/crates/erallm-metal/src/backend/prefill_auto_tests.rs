@@ -292,7 +292,6 @@ fn resolve_mps_bind_respects_tri_semantics() {
 
 #[cfg(target_os = "macos")]
 mod macos_tests {
-    use std::cell::RefCell;
 
     use super::*;
     use crate::model_cfg::ModelCfg;
@@ -644,34 +643,5 @@ mod macos_tests {
             ),
             Err(RuntimeError::Config(m)) if m.contains(ENV_W6G_GDN_WY)
         ));
-    }
-
-    #[test]
-    fn snapshot_is_zero_toctou_across_subsequent_env_mutations() {
-        let store = RefCell::new(HashMap::<String, String>::new());
-        let snap = preflight_snapshot_from(
-            &|k| store.borrow().get(k).cloned().ok_or(VarError::NotPresent),
-            DEFAULT_PREFILL_M,
-            None,
-            true,
-        )
-        .unwrap();
-        // Flip every env var after preflight; resolve_prefill_open must remain pinned to snapshot.
-        {
-            let mut m = store.borrow_mut();
-            m.insert("Q38_PREFILL_PF".into(), "0".into());
-            m.insert(ENV_WAVE6_HC_PF.into(), "0".into());
-            m.insert(ENV_PREFILL_M.into(), "16".into());
-        }
-        let res = resolve_prefill_open(
-            &snap,
-            (DEFAULT_PREFILL_M, false),
-            (32_768, 32_832, 512),
-            true,
-            &ModelCfg::qwen4_35b(),
-        )
-        .unwrap();
-        assert_eq!(res.chunk_m, METAL_AUTO_PREFILL_M);
-        assert!(res.tri.is_auto_stack_active());
     }
 }

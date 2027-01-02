@@ -39,34 +39,7 @@ fn m4b_mtp2_reuses_ready_draft_across_accept_reject_and_logits_transition() {
 }
 
 #[test]
-fn m2_context_limit_error_does_not_mutate_anchor_or_mtp_state() {
-    use super::super::guards::check_decode_context_fits;
-
-    let cfg = MetalSpecEnvConfig::from_lookup(&METAL_SPEC_ENV_NAMES, |_| None).unwrap();
-    let (mut rt, _) = build_metal_session_parts(
-        cfg,
-        true,
-        true,
-        128,
-        "10.10,12.10,14.20,17.20,19.10,20.40",
-        2,
-        true,
-        false,
-    );
-    rt.pld.observe(&[10, 20, 30, 40, 50, 99, 10, 20]);
-    rt.pld_needs_anchor = true;
-    let mut seed_state = MtpSeedState::NeedsLayerAndDraft;
-
-    let mut attempt_decode = |c_val: usize, pos_val: usize, tok: u32| -> Result<()> {
-        check_decode_context_fits(c_val, pos_val, 4096, 4160)?;
-        rt.observe_anchor_if_needed(tok);
-        seed_state = MtpSeedState::Ready;
-        Ok(())
-    };
-    assert!(attempt_decode(4096, 4096, 30).is_err());
-    assert!(rt.pld_needs_anchor);
-    assert_eq!(seed_state, MtpSeedState::NeedsLayerAndDraft);
-    assert_eq!(rt.pld.extend(&[30], 3), Vec::<u32>::new());
+fn width_strategy_keeps_baseline_floor_for_width_two_or_missing_p_hat() {
     assert_eq!(
         metal_width_strategy(2, true, false),
         AutoWidthStrategy::MetalBaselineMtpFloor

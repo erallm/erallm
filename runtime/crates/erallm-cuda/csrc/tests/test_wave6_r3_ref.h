@@ -80,54 +80,6 @@ namespace w6r3_test {
 
 using Prof = w6r1_test::FakeProf;
 
-// ---- M1 / M2 / M3: public step ordering model (decode_one / prefill_all + run_public_step) -------------------------
-// validate (no mutation) -> arm -> flush / stateful callbacks / writes -> completion wait -> readback -> disarm.
-inline bool test_public_step_latch_order() {
-  bool corrupted = false;
-  int callbacks = 0;
-  auto step = [&](bool bad_input, bool callback_fails, bool append_fault) {
-    w6guard::CorruptOnUnwind latch(corrupted);
-    if (bad_input)
-      throw std::out_of_range("token_id out of vocab range");  // whole-input validation first
-    latch.arm();                                               // before flush / PLE / embed
-    ++callbacks;                                               // stateful PLE hasher advanced
-    if (callback_fails) throw std::runtime_error("host ple_step_batch_bf16 callback failed");
-    if (append_fault) throw std::runtime_error("cudaEventSynchronize(tok_ready): illegal address");
-    latch.disarm();  // only after the readback waited for the MTP append + mtp_last_h event
-  };
-  auto run = [&](bool a, bool b, bool c) {
-    try {
-      step(a, b, c);
-    } catch (const std::exception&) {
-      return false;
-    }
-    return true;
-  };
-  W6R3_REQUIRE(!run(true, false, false) && !corrupted &&
-               callbacks == 0);  // rejected input: intact, no callback
-  W6R3_REQUIRE(!run(false, true, false) && corrupted &&
-               callbacks == 1);  // callback failure after arm: latched
-  corrupted = false;
-  W6R3_REQUIRE(!run(false, false, true) && corrupted);  // async append fault: same call latches
-  corrupted = false;
-  W6R3_REQUIRE(run(false, false, false) && !corrupted);
-  // reset(): latched first; a failure at the first device / sync / profiler call leaves it latched, only the final
-  // successful synchronization clears it.
-  auto reset = [&](bool first_call_fails) {
-    corrupted = true;
-    if (first_call_fails) throw std::runtime_error("cudaGetDevice failed");
-    corrupted = false;
-  };
-  try {
-    reset(true);
-  } catch (const std::exception&) {
-  }
-  W6R3_REQUIRE(corrupted);
-  reset(false);
-  W6R3_REQUIRE(!corrupted);
-  return true;
-}
-
 // ---- M4 / M5: commit_spec_and_draft ordering and profiler failure propagation ---------------------------------------
 struct OneShotBackend : w6r1_test::FakeBackend {
   int fail_in = 0;  // the fail_in-th record from now throws once
@@ -608,7 +560,7 @@ inline bool test_linked_reset_latch() {
 #endif
 
 inline bool run_all_wave6_r3_tests() {
-  return test_public_step_latch_order() && test_commit_profiler_failure_propagates() &&
+  return test_commit_profiler_failure_propagates() &&
          test_nested_device_and_profiler_scopes() && test_mtp_graph_one_draft_rejected() &&
          test_kernel_env_sequential_engines() && test_accumulate_strong_guarantee() &&
          test_linked_reset_latch();

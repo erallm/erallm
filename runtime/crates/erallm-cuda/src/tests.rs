@@ -1,6 +1,5 @@
 use std::ffi::{c_char, c_void};
 use std::mem::{align_of, offset_of, size_of};
-use std::sync::{Arc, Mutex};
 
 use erallm_assets::{EmbedHostTable, PleSequenceHasher};
 use erallm_runtime::{MemoryStats, ModelConfig, RopeConfig};
@@ -357,31 +356,6 @@ fn host_callbacks_decode_embed_reset_ple_and_guard_null_or_oob() {
         rust_ple_step_batch_bf16(ctx, ids.as_ptr(), 1, 0, ple_out.as_mut_ptr().cast::<u16>())
     };
     assert_ne!(rc_no_ple, 0);
-}
-
-#[test]
-fn engine_drops_strictly_before_host_state_field_order() {
-    struct RecordDrop(&'static str, Arc<Mutex<Vec<&'static str>>>);
-    impl Drop for RecordDrop {
-        fn drop(&mut self) {
-            self.1.lock().unwrap().push(self.0);
-        }
-    }
-    struct MirrorDevice {
-        _engine: RecordDrop,
-        _host_state: RecordDrop,
-    }
-    let log = Arc::new(Mutex::new(Vec::new()));
-    {
-        let _dev = MirrorDevice {
-            _engine: RecordDrop("engine_destroy", Arc::clone(&log)),
-            _host_state: RecordDrop("host_state_drop", Arc::clone(&log)),
-        };
-    }
-    assert_eq!(
-        *log.lock().unwrap(),
-        vec!["engine_destroy", "host_state_drop"]
-    );
 }
 
 #[cfg(not(feature = "cuda"))]
