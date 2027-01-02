@@ -295,6 +295,28 @@ def dequant_exported_dense_or_affine(
     return dequant_affine_to_bf16_u16_chunked(w, sc, bi, bits=inferred[1], group_size=inferred[0])
 
 
+def _validate_expert_group(
+    reader: capture.ShardedSafetensorsReader, sw: str, gi: int, d: int, mi: int
+) -> int:
+    """Check the shapes and rates normally enforced by decoding into the expert buffers."""
+    count = None
+    for proj, k, n in (("gate", d, mi), ("up", d, mi), ("down", mi, d)):
+        base = f"{sw}{proj}_proj.g{gi}"
+        eg, tk, tn, rate = reader.validated_shape(f"{base}.trellis", "U16", 4)
+        su = reader.validated_shape(f"{base}.suh", "F16", 2)
+        sv = reader.validated_shape(f"{base}.svh", "F16", 2)
+        if count is None:
+            count = eg
+        if eg != count or eg <= 0 or (tk * trellis.TILE, tn * trellis.TILE) != (k, n):
+            raise ValueError(f"{base}: invalid expert group shape {(eg, tk, tn)}")
+        if k % 128 or n % 128 or min(k, n) <= 0 or su != (eg, k) or sv != (eg, n):
+            raise ValueError(f"{base}: invalid expert dimensions or suh/svh shape {su}/{sv}")
+        trellis.trellis_w15_pair_strict(rate)
+        trellis._check_pack_nw(rate)
+    assert count is not None
+    return count
+
+
 def load_exported_layer_host(
     reader: capture.ShardedSafetensorsReader,
     layer_idx: int,
@@ -305,6 +327,8 @@ def load_exported_layer_host(
     stq_cache: StqTorchDecodeCache | None = None,
     batch_chunk: int = 32,
     col_chunk: int = 8192,
+    *,
+    load_experts: bool = True,
 ) -> dict[str, Any]:
     """Decode one exported checkpoint layer into host BF16 uint16 dict (folded norms -> `delta=False`)."""
     lp = f"language_model.model.layers.{int(layer_idx)}."
@@ -349,12 +373,16 @@ def load_exported_layer_host(
         "mix": {},
         "ple": None,
     }
-    W_gu = np.empty((ne, 2 * mi, d), dtype=np.uint16)
-    W_dn = np.empty((ne, d, mi), dtype=np.uint16)
+    W_gu = np.empty((ne, 2 * mi, d), dtype=np.uint16) if load_experts else None
+    W_dn = np.empty((ne, d, mi), dtype=np.uint16) if load_experts else None
     sw = f"{lp}mlp.switch_mlp."
     gi = 0
     e_cur = 0
     while f"{sw}gate_proj.g{gi}.trellis" in reader.weight_map:
+        if W_gu is None or W_dn is None:
+            e_cur += _validate_expert_group(reader, sw, gi, d, mi)
+            gi += 1
+            continue
         tr_g = reader.read_tensor(f"{sw}gate_proj.g{gi}.trellis", "U16")
         su_g = reader.read_tensor(f"{sw}gate_proj.g{gi}.suh", "F16")
         sv_g = reader.read_tensor(f"{sw}gate_proj.g{gi}.svh", "F16")
@@ -406,8 +434,9 @@ def load_exported_layer_host(
         gi += 1
     if e_cur != ne:
         raise AssertionError(f"L{layer_idx:02d} decoded {e_cur} != {ne} experts")
-    host["W_gu"] = W_gu
-    host["W_dn"] = W_dn
+    if load_experts:
+        host["W_gu"] = W_gu
+        host["W_dn"] = W_dn
 
     if is_linear:
         for p in ("in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj"):

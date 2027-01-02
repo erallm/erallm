@@ -380,10 +380,14 @@ def capture_and_advance_layer(
     use_triton: bool = True,
     capture_moe: bool = True,
     advance_hidden: bool = False,
+    replace_experts: bool = False,
     allowed_read_roots: Iterable[str | Path] = (),
 ) -> tuple[capture.LayerMoeInputs | None, dict[str, Any]]:
     """Load quantized layer `layer_idx` (with optional Stage B dense override), optionally capture `mm_q` using
-    the separately saved BF16 router `w_rtr_bf16_dev`, and optionally advance `state.h_q` in-place using `codes_path`."""
+    the separately saved BF16 router `w_rtr_bf16_dev`, and optionally advance `state.h_q` in-place using `codes_path`.
+
+    Set `replace_experts` only when the caller supplies W_gu and W_dn before propagation.
+    """
     if torch_mod is None:
         torch_mod = require_torch()
     dev = device if device is not None else torch_mod.device("cpu")
@@ -400,6 +404,7 @@ def capture_and_advance_layer(
         device=dev,
         stq_cache=stq_cache,
         col_chunk=8192,
+        load_experts=advance_hidden or not replace_experts,
     )
     sb_l_sha: str | None = None
     if override_stage_b_dir is not None:
@@ -407,7 +412,8 @@ def capture_and_advance_layer(
         ov_real = check_read_path(
             ov_p, allowed_read_roots, f"dense_L{int(layer_idx):02d}.safetensors"
         )
-        sb_l_sha = _sha256_file(ov_real)[:16]
+        if advance_hidden:
+            sb_l_sha = _sha256_file(ov_real)[:16]
         q_hlw = load_stage_b_override_layer_host(
             ov_real,
             q_hlw,

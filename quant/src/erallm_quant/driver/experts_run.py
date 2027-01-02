@@ -544,6 +544,7 @@ def run_experts(
                             use_triton=use_tr,
                             capture_moe=need_quant_now,
                             advance_hidden=False,
+                            replace_experts=True,  # _advance_seq_quant_layer installs fresh codes.
                             allowed_read_roots=allowed_r,
                         )
                         if seq_moe is not None:
