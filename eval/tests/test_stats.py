@@ -18,6 +18,7 @@ from erallm_eval import (
     holm_bonferroni,
     paired_bootstrap_diff,
     paired_bootstrap_ratio,
+    stats,
 )
 from erallm_eval.cli import main as cli_main
 
@@ -400,3 +401,14 @@ def test_paired_bootstrap_ratio_validates_inputs_and_denominators() -> None:
     # Invalid seed
     with pytest.raises(ValueError, match="seed"):
         paired_bootstrap_ratio(np.array([1.0, 2.0]), np.array([1.0, 2.0]), seed=True)
+
+
+@pytest.mark.parametrize("n", [1, 7, 128, 1001])
+@pytest.mark.parametrize("n_boot", [1, 31, 32, 33, 100])
+def test_batched_resampling_matches_single_draw_bit_for_bit(n: int, n_boot: int) -> None:
+    data = np.random.default_rng(n)
+    a, b = data.normal(size=n), data.normal(size=n)
+    idx = np.random.default_rng(5).integers(0, n, size=(n_boot, n))
+    got_a, got_b = stats._resample_means(np.random.default_rng(5), n_boot, a, b)
+    assert np.array_equal(got_a, a[idx].mean(axis=1))
+    assert np.array_equal(got_b, b[idx].mean(axis=1))

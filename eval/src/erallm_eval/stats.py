@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 DEFAULT_BOOTSTRAP_RESAMPLES = 2000
+_RESAMPLE_BATCH = 32
 DEFAULT_BOOTSTRAP_SEED = 20261207
 
 
@@ -165,6 +166,23 @@ def _to_1d_ratio_float(
     return arr
 
 
+def _resample_means(
+    rng: np.random.Generator, n_boot: int, *columns: np.ndarray
+) -> tuple[np.ndarray, ...]:
+    """Mean of each column over `n_boot` shared resamples, drawn in batches to bound memory.
+
+    Batches consume `rng` in the same order as one `(n_boot, n)` draw, so results are bit-identical.
+    """
+    n = columns[0].size
+    means = tuple(np.empty(n_boot, dtype=np.float64) for _ in columns)
+    for start in range(0, n_boot, _RESAMPLE_BATCH):
+        stop = min(start + _RESAMPLE_BATCH, n_boot)
+        idx = rng.integers(0, n, size=(stop - start, n))
+        for out, column in zip(means, columns, strict=True):
+            out[start:stop] = column[idx].mean(axis=1)
+    return means
+
+
 def paired_bootstrap_ratio(
     candidate: Sequence[float | int] | np.ndarray,
     reference: Sequence[float | int] | np.ndarray,
@@ -188,10 +206,8 @@ def paired_bootstrap_ratio(
     if not math.isfinite(cand_mean):
         raise ValueError("candidate mean must be finite")
     rng = np.random.default_rng(seed)
-    idx = rng.integers(0, cand.size, size=(n_boot, cand.size))
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-        ref_boot = ref[idx].mean(axis=1)
-        cand_boot = cand[idx].mean(axis=1)
+        ref_boot, cand_boot = _resample_means(rng, n_boot, ref, cand)
     if np.any(ref_boot == 0.0) or not np.all(np.isfinite(ref_boot)):
         raise ValueError("bootstrap ratio produced a zero or non-finite reference mean")
     if not np.all(np.isfinite(cand_boot)):
@@ -237,8 +253,8 @@ def paired_bootstrap_diff(
         if not np.all(np.isfinite(diff)):
             raise ValueError("bootstrap diff produced a non-finite value")
         rng = np.random.default_rng(seed)
-        idx = rng.integers(0, diff.size, size=(n_boot, diff.size))
-        boots = diff[idx].mean(axis=1) * scale_f
+        (boots,) = _resample_means(rng, n_boot, diff)
+        boots *= scale_f
         point = float(diff.mean()) * scale_f
     if not np.all(np.isfinite(boots)) or not math.isfinite(point):
         raise ValueError("bootstrap diff produced a non-finite value")
