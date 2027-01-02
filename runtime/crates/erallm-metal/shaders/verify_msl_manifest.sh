@@ -43,15 +43,19 @@ if ! diff -u "$root/manifest_paths.txt" "$root/discovered_paths.txt"; then
 fi
 (cd "$root" && shasum -a 256 -c expected.sha256 --quiet)
 echo "sha256: $(wc -l < "$root/expected.sha256" | tr -d ' ') files match"
-fail=0
-while read -r _ rel; do
-  extra=()
+compile_one() {
+  local rel="$1" extra=()
   case "$(basename "$rel" .metal)" in gdnw | main) extra=(-Wno-unused-parameter) ;; esac
   if ! xcrun -sdk macosx metal -std=metal3.2 -Wall -Wextra -Werror -fno-fast-math \
     "${extra[@]+"${extra[@]}"}" -c "$root/$rel" -o "$root/air/${rel//\//_}.air"; then
     echo "compile FAIL: $rel" >&2
-    fail=1
+    return 1
   fi
-done < "$root/expected.sha256"
+}
+export -f compile_one
+export root
+fail=0
+awk '{print $2}' "$root/expected.sha256" |
+  xargs -P "$(sysctl -n hw.ncpu)" -I{} bash -c 'compile_one "$1"' _ {} || fail=1
 [ "$fail" -eq 0 ] && echo "xcrun metal: all files compile with -Werror"
 exit "$fail"
