@@ -400,7 +400,9 @@ impl Scr {
             sg: nb("sg", 4),
             fp: nb(
                 "fp",
-                prod("fp_mix", &[4, mix_proj]).max(prod("fp_egu", &[mm, crate::moe_bpu::EGU_PART])),
+                // Legacy expert partials: batched prefill requires STQ experts, so only verify / batch rows get here.
+                prod("fp_mix", &[4, mix_proj])
+                    .max(prod("fp_egu", &[bmax_rows, crate::moe_bpu::EGU_PART])),
             ),
             ctr: nb("ctr", 4),
             emb: nbp("emb", &[mm, cfg.ple_dim]),

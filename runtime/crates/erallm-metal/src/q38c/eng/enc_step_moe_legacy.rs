@@ -10,6 +10,10 @@ impl<'a> Enc<'a> {
         let (d, h) = (mcfg.d, mcfg.h());
         let (topk, inter, sh_i, pds) = (mcfg.topk, mcfg.inter, mcfg.sh_inter, mcfg.pd_slots());
         let mt = st.m;
+        assert!(
+            (4 * crate::moe_bpu::EGU_PART * mt) as u64 <= s.fp.length(),
+            "legacy MoE at M = {mt}: expert partial scratch holds fewer rows"
+        );
         let a: &BufferRef = &ly.a;
         if ly.sep && mcfg.is_125b_legacy() {
             // Track 9 lossless FRT4a experts on SEP: egu partials -> sum + act -> edn into pd[0..10], shared down into pd[10]
