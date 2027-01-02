@@ -479,12 +479,30 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_cuda.ps1 -InstallDir C:\cuda\v12.8 -SkipMsvcEnv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Identify the runner image (host compiler version)
+        id: image
+        shell: pwsh
+        run: |
+          "id=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      # Kernel objects depend only on these inputs. release-binaries.yml always compiles from source.
+      - name: Cache the compiled CUDA archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/ref_audit/cuda-archive
+          key: win-cuda-archive-v1-sm_89-${{ steps.image.outputs.id }}-${{ hashFiles('runtime/crates/erallm-cuda/csrc/src/**', 'runtime/crates/erallm-cuda/csrc/include/**', 'runtime/crates/erallm-cuda/build.rs', 'runtime/crates/erallm-cuda/build_support.rs', 'scripts/setup_windows_cuda.ps1') }}
       - name: Build erallm.exe with --features cuda (NVCC + MSVC, sm_89) beside the 0-GPU C++ CPU component tests
         shell: pwsh
         env:
           CUDA_ARCH: sm_89
           NVCC_JOBS: "4"
         run: |
+          $archive = Join-Path $PWD.Path "target\ref_audit\cuda-archive"
+          $cached = Test-Path -LiteralPath (Join-Path $archive "erallm_cuda.lib")
+          if ($cached) {
+            Write-Host "Reusing CUDA archive compiled from identical sources"
+            $env:ERALLM_CUDA_LIB_DIR = $archive
+            "ERALLM_CUDA_LIB_DIR=$archive" >> $env:GITHUB_ENV
+          }
           $log = "target\ref_audit\cuda_build.log"
           New-Item -ItemType Directory -Force -Path target\ref_audit | Out-Null
           # The single-arch build ends on one long nvcc unit; the MSVC CPU tests fill the idle cores.
@@ -509,6 +527,12 @@ jobs:
           $cpuOut | ForEach-Object { Write-Host $_ }
           Write-Host "::endgroup::"
           if ($buildExit -ne 0) { exit $buildExit }
+          if (-not $cached) {
+            $built = @(Get-ChildItem target\release\build -Recurse -Filter erallm_cuda.lib)
+            if ($built.Count -ne 1) { throw "expected one erallm_cuda.lib, found $($built.Count)" }
+            New-Item -ItemType Directory -Force -Path $archive | Out-Null
+            Copy-Item -LiteralPath $built[0].FullName -Destination $archive
+          }
           if ($cpuOut[-1] -ne "test_cpu_components.exe exit=0") { throw "C++ CPU component tests failed: $($cpuOut[-1])" }
           if (Select-String -Path $log -Pattern "LNK4098" -Quiet) {
             throw "mixed C runtimes in erallm.exe (LNK4098); keep +crt-static in .cargo/config.toml"
@@ -573,6 +597,16 @@ jobs:
           key: linux-cuda-12.8.1-redist-v1
       - name: Provision CUDA 12.8.1 Linux redist toolkit
         run: bash scripts/setup_linux_cuda.sh "${RUNNER_TEMP}/cuda-v12.8"
+      - name: Identify the runner image (host compiler version)
+        id: image
+        run: |
+          echo "id=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+      # Kernel objects depend only on these inputs. release-binaries.yml always compiles from source.
+      - name: Cache the compiled CUDA archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/ref_audit/cuda-archive
+          key: linux-cuda-archive-v1-sm_89-${{ steps.image.outputs.id }}-${{ hashFiles('runtime/crates/erallm-cuda/csrc/src/**', 'runtime/crates/erallm-cuda/csrc/include/**', 'runtime/crates/erallm-cuda/build.rs', 'runtime/crates/erallm-cuda/build_support.rs', 'scripts/setup_linux_cuda.sh') }}
       - name: Build erallm with --features cuda (NVCC + g++, sm_89) and run 0-GPU C++ CPU tests
         env:
           CUDA_ARCH: sm_89
@@ -586,7 +620,19 @@ jobs:
             runtime/crates/erallm-cuda/csrc/tests/test_cpu_components.cpp \
             -o target/ref_audit/test_cpu_components
           ./target/ref_audit/test_cpu_components
+          archive="${PWD}/target/ref_audit/cuda-archive"
+          if [ -f "$archive/liberallm_cuda.a" ]; then
+            echo "Reusing CUDA archive compiled from identical sources"
+            export ERALLM_CUDA_LIB_DIR="$archive"
+            echo "ERALLM_CUDA_LIB_DIR=$archive" >> "$GITHUB_ENV"
+          fi
           cargo build --locked --release -p erallm --features cuda --bin erallm
+          if [ -z "${ERALLM_CUDA_LIB_DIR:-}" ]; then
+            mapfile -t built < <(find target/release/build -name liberallm_cuda.a)
+            [ "${#built[@]}" -eq 1 ] || { echo "::error::expected one liberallm_cuda.a, found ${#built[@]}"; exit 1; }
+            mkdir -p "$archive"
+            cp "${built[0]}" "$archive/"
+          fi
       - name: Verify ELF linkage (static cudart, $ORIGIN RPATH, isolated runtime dir smoke)
         run: |
           dyn="$(readelf -d target/release/erallm)"
