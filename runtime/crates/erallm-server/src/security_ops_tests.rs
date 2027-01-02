@@ -746,3 +746,37 @@ fn configurable_max_body_bytes_rejects_content_length_and_chunked_with_413() {
     let (st, _, _) = send_raw_once(&state, &req_ok);
     assert_eq!(st, 200);
 }
+
+#[test]
+fn blocking_accept_handles_sequential_requests_without_poll_delay_and_shuts_down_cleanly() {
+    let state = make_state("accept-perf-mock", "ok");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let srv_shutdown = Arc::clone(&shutdown);
+    let srv_handle = std::thread::spawn(move || {
+        serve_listener_with_shutdown(listener, state, srv_shutdown, Duration::from_secs(2))
+            .expect("serve_listener_with_shutdown");
+    });
+
+    // 20 sequential requests over fresh sockets; non-blocking 25ms polling takes >=500ms.
+    let t0 = Instant::now();
+    for _ in 0..20 {
+        let (st, _, _) = raw_roundtrip(addr, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert_eq!(st, 200);
+    }
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "20 sequential health checks took {elapsed:?}, expected blocking accept (<250ms)"
+    );
+
+    let t_sd = Instant::now();
+    shutdown.store(true, Ordering::Release);
+    srv_handle.join().unwrap();
+    assert!(t_sd.elapsed() < Duration::from_secs(1));
+    assert!(
+        TcpStream::connect(addr).is_err(),
+        "listener must be closed after shutdown"
+    );
+}

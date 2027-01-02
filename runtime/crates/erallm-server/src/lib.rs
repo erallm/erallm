@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(test)]
+mod accept_tests;
+#[cfg(test)]
 mod api_parity_edge_tests;
 #[cfg(test)]
 mod api_parity_tests;
@@ -26,9 +28,9 @@ mod wire;
 mod wire_compliance_tests;
 
 use std::io::{self, Read};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use erallm_runtime::{GenerationDefaults, GenerationDriver, Result};
@@ -63,8 +65,10 @@ pub const MAX_CONCURRENT_CONNS: usize = 64;
 pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Poll interval for the background peer-disconnect `peek` watcher (`SO_RCVTIMEO` only).
 const PEER_POLL_INTERVAL: Duration = Duration::from_millis(25);
-/// Poll interval while waiting for incoming TCP connections in non-blocking accept mode.
+/// Poll interval for non-blocking accept fallback and cooperative shutdown wake checks.
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(25);
+/// Per-attempt connect timeout for the cooperative loopback shutdown wake socket.
+const WAKE_CONNECT_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// Shared immutable server state passed to every HTTP connection handler.
 #[derive(Clone)]
@@ -505,25 +509,176 @@ fn try_acquire_conn(active: &AtomicUsize, limit: usize) -> bool {
         .is_ok()
 }
 
+fn shutdown_wake_addrs_for_addr(local: std::net::SocketAddr) -> Vec<std::net::SocketAddr> {
+    let ip = local.ip();
+    let port = local.port();
+    if ip.is_loopback() {
+        return vec![local];
+    }
+    if ip.is_unspecified() {
+        return match ip {
+            IpAddr::V4(_) => vec![std::net::SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                port,
+            )],
+            // Try IPv6 loopback first (works for both IPV6_V6ONLY=1 and dual-stack); fall back
+            // to IPv4 loopback only if ::1 is absent/unreachable on a dual-stack host.
+            IpAddr::V6(_) => vec![
+                std::net::SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+                std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+            ],
+        };
+    }
+    Vec::new()
+}
+
+fn shutdown_wake_addrs(listener: &TcpListener) -> Vec<std::net::SocketAddr> {
+    listener
+        .local_addr()
+        .map(shutdown_wake_addrs_for_addr)
+        .unwrap_or_default()
+}
+
+fn is_transient_accept_err(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::Interrupted
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+    )
+}
+
+struct ShutdownWatcher {
+    done: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ShutdownWatcher {
+    fn spawn(
+        wake_addrs: Vec<std::net::SocketAddr>,
+        listener: TcpListener,
+        shutdown: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let done_bg = Arc::clone(&done);
+        let handle = std::thread::Builder::new()
+            .name("erallm-shutdown-watch".into())
+            .spawn(move || {
+                let (lock, cv) = &*done_bg;
+                let mut listener_opt = Some(listener);
+                loop {
+                    if *lock.lock().unwrap_or_else(|e| e.into_inner()) {
+                        break;
+                    }
+                    if shutdown.load(Ordering::Acquire) {
+                        if let Some(l) = listener_opt.take() {
+                            let _ = l.set_nonblocking(true);
+                            drop(l);
+                        }
+                        for addr in &wake_addrs {
+                            if *lock.lock().unwrap_or_else(|e| e.into_inner()) {
+                                return;
+                            }
+                            match TcpStream::connect_timeout(addr, WAKE_CONNECT_TIMEOUT) {
+                                Ok(_) => break,
+                                Err(err)
+                                    if matches!(
+                                        err.kind(),
+                                        io::ErrorKind::AddrNotAvailable
+                                            | io::ErrorKind::NetworkUnreachable
+                                    ) =>
+                                {
+                                    continue;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if *guard {
+                        break;
+                    }
+                    let (guard, _) = cv
+                        .wait_timeout(guard, ACCEPT_POLL_INTERVAL)
+                        .unwrap_or_else(|e| e.into_inner());
+                    if *guard {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            done,
+            handle: Some(handle),
+        })
+    }
+
+    fn signal_stop(&self) {
+        let (lock, cv) = &*self.done;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = true;
+        cv.notify_all();
+    }
+
+    fn join(mut self) {
+        self.signal_stop();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Serve HTTP/SSE requests on an already-bound [`TcpListener`] with cooperative graceful
 /// shutdown and bounded active connections.
 ///
-/// Polls `listener` in non-blocking mode while `shutdown` is `false`, rejecting connections
-/// beyond [`ServerState::max_concurrent_conns`] with HTTP 503. Once `shutdown` flips to `true`,
-/// stops accepting new connections and waits up to `drain_timeout` for in-flight handlers to finish.
+/// Blocks on `listener.accept()` while `shutdown` is `false` (using a loopback wake connection
+/// when `shutdown` flips to `true`, falling back to non-blocking polling for non-loopback,
+/// non-unspecified bind addresses), rejecting connections beyond
+/// [`ServerState::max_concurrent_conns`] with HTTP 503. Once `shutdown` flips to `true`, stops
+/// accepting new connections and waits up to `drain_timeout` for in-flight handlers to finish.
 pub fn serve_listener_with_shutdown(
     listener: TcpListener,
     state: ServerState,
     shutdown: Arc<AtomicBool>,
     drain_timeout: Duration,
 ) -> io::Result<()> {
-    listener.set_nonblocking(true)?;
+    if shutdown.load(Ordering::Acquire) {
+        drop(listener);
+        return Ok(());
+    }
+
+    let wake_addrs = shutdown_wake_addrs(&listener);
+    let watcher = if !wake_addrs.is_empty() {
+        match listener
+            .try_clone()
+            .and_then(|cloned| ShutdownWatcher::spawn(wake_addrs, cloned, Arc::clone(&shutdown)))
+        {
+            Ok(w) => {
+                if let Err(e) = listener.set_nonblocking(false) {
+                    w.join();
+                    return Err(e);
+                }
+                Some(w)
+            }
+            Err(_) => {
+                listener.set_nonblocking(true)?;
+                None
+            }
+        }
+    } else {
+        listener.set_nonblocking(true)?;
+        None
+    };
+
     let active = Arc::new(AtomicUsize::new(0));
     let max_conns = state.max_concurrent_conns().max(1);
 
     while !shutdown.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((mut stream, _)) => {
+                if shutdown.load(Ordering::Acquire) {
+                    drop(stream);
+                    break;
+                }
                 // On BSD/macOS, accepted sockets inherit O_NONBLOCK from the listener; restore
                 // blocking I/O before handing the socket to the timeout-based HTTP handler.
                 let _ = stream.set_nonblocking(false);
@@ -558,18 +713,25 @@ pub fn serve_listener_with_shutdown(
                     eprintln!("erallm-server: failed to spawn connection thread: {e}");
                 }
             }
-            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(ACCEPT_POLL_INTERVAL);
-            }
-            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(ref e) if is_transient_accept_err(e) => continue,
             Err(_) => {
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
                 std::thread::sleep(ACCEPT_POLL_INTERVAL);
             }
         }
     }
 
-    // Stop accepting new connections immediately while in-flight connections drain.
+    // Prevent new wake connects before releasing the listening port, then close the listener
+    // (RSTing any in-flight wake connect under full backlog) before joining the watcher thread.
+    if let Some(w) = &watcher {
+        w.signal_stop();
+    }
     drop(listener);
+    if let Some(w) = watcher {
+        w.join();
+    }
 
     let deadline = Instant::now().checked_add(drain_timeout);
     while active.load(Ordering::Acquire) > 0 {
